@@ -93,12 +93,14 @@ func newSpeedRig(t testing.TB, w, h int) *speedRig {
 	t.Cleanup(st.Close)
 	scr := pages.New(st)
 	r := &speedRig{t: t, st: st, loop: loop, ref: state.ChatRef{Project: pid, Chat: "chat-1"}}
-	d := state.Docked{Kind: "page", Key: pagespeed.Page, Filters: pagespeed.Filters}
 	shown := false
 	tt, err := kit.NewTester(func(c *kit.Context) {
 		kit.Root(c, func() {
 			kit.Column(c).Grow(1).AlignItems(kit.Stretch).Children(func() {
-				if shown {
+				// What the chat docks, as the shell draws it: a filter change
+				// writes its values back there (P3-10), and a page drawn with
+				// other filters than its own is another open.
+				if d, ok := st.Shell.Open[r.ref]; shown && ok && d.Kind == "page" {
 					scr.View(c, r.ref.Project, r.ref.Chat, d, nil)
 				}
 			})

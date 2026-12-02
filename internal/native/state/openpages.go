@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/amir-saatchi/jenab/internal/agent"
 	"github.com/amir-saatchi/jenab/internal/app"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/project"
@@ -62,8 +63,9 @@ const PageChanged = "The page changed; nothing was done."
 type OpenPage struct {
 	Ref ChatRef
 	ID  string
-	// Filters is the open_page filters it was opened with, a JSON object
-	// or "", which Show compares to see a new open.
+	// Filters are its filter values as a JSON object, or "" for the
+	// defaults: those it was opened with, then those the user set, as the
+	// chat's dock has them. Show compares them to see a new open.
 	Filters string
 	// Page is the page as last read; nil while it is read the first time,
 	// or when it can't be.
@@ -89,7 +91,19 @@ type OpenPage struct {
 
 	run  int // counts the runs; answers of an older one are dropped
 	read int // counts the reads of the page's config
+	// tell is what the chat's agent is to be told once a run bound the
+	// filters: the user opened the page, or changed its filters (5.9).
+	tell tellKind
 }
+
+// tellKind is a page notice waiting for the filters' values.
+type tellKind int
+
+const (
+	tellNone tellKind = iota
+	tellOpen
+	tellChanged
+)
 
 // PageBlock is one data block of an open page.
 type PageBlock struct {
@@ -159,6 +173,72 @@ type OpenPages struct {
 	// page. The Stores' reads the Shell. Changed and written close the
 	// pages it doesn't, should one stay open, and run nothing for them.
 	docked func(ref ChatRef, page string) bool
+
+	// Told gets what to tell a chat's agent of its page: the user opened
+	// it, or changed its filters, with the values they bound (SPEC 5.9);
+	// nil tells nothing. tells are the opens the user asked for, by chat,
+	// that Show starts with a notice.
+	Told  func(ref ChatRef, v agent.PageView)
+	tells map[ChatRef]string
+	// Filtered gets a page's filter values as a JSON object after the
+	// user changed one, so the chat's layout keeps them (P3-10); Gone is
+	// asked about a page that isn't there as it is read, and closes it
+	// when it returns true. The Stores set them; nil for none.
+	Filtered func(ref ChatRef, page, filters string)
+	Gone     func(ref ChatRef, page string) bool
+	// Closed is told a page closed next to the chat, so a notice of it
+	// still waiting goes (P3-10 review); nil for none.
+	Closed func(ref ChatRef)
+}
+
+// Tell makes the next Show of page next to ref tell the chat's agent the
+// user opened it (SPEC 5.9).
+func (s *OpenPages) Tell(ref ChatRef, page string) {
+	if s.tells == nil {
+		s.tells = map[ChatRef]string{}
+	}
+	s.tells[ref] = page
+}
+
+// told tells the chat's agent what p.tell says, with the values the
+// filters bound, the user's own in place of what a run bound before. With
+// no values bound, as when the first run failed, they are the user's or
+// the page's defaults.
+func (s *OpenPages) told(p *OpenPage, own bool) {
+	if p.tell == tellNone {
+		return
+	}
+	v := agent.PageView{Page: p.ID, Changed: p.tell == tellChanged}
+	add := func(param string, val any) {
+		if x, ok := p.Values[param]; own && ok {
+			val = x
+		}
+		v.Filters = append(v.Filters, agent.PageFilter{Param: param, Value: val})
+	}
+	switch {
+	case len(p.Bound) > 0:
+		for _, f := range p.Bound {
+			add(f.Param, f.Value)
+		}
+	case p.Page != nil:
+		// No run bound them: the page's filters with their defaults.
+		for _, f := range p.Page.Filters {
+			add(f.Param, f.Default)
+		}
+	}
+	p.tell = tellNone
+	if s.Told != nil {
+		s.Told(p.Ref, v)
+	}
+}
+
+// TellNow tells the chat's agent of its page now, if a notice waits for
+// the page's run, with the values known: the user sends a message, and the
+// notice goes with it (5.9).
+func (s *OpenPages) TellNow(ref ChatRef) {
+	if p := s.Open[ref]; p != nil {
+		s.told(p, true)
+	}
 }
 
 // NewOpenPages makes the store. Without views it runs nothing, and every
@@ -200,6 +280,12 @@ func (s *OpenPages) Show(ref ChatRef, pid, filters string) *OpenPage {
 	}
 	s.Close(ref)
 	p := &OpenPage{Ref: ref, ID: pid, Filters: filters, Values: viewrun.Values{}, Blocks: map[string]*PageBlock{}}
+	if t, ok := s.tells[ref]; ok {
+		delete(s.tells, ref)
+		if t == pid {
+			p.tell = tellOpen
+		}
+	}
 	if filters != "" {
 		if err := json.Unmarshal([]byte(filters), &p.Values); err != nil || p.Values == nil {
 			p.Values = viewrun.Values{}
@@ -219,11 +305,29 @@ func (s *OpenPages) Close(ref ChatRef) {
 	if s.views != nil {
 		s.views.Stop(runKey(ref))
 	}
+	if s.Closed != nil {
+		s.Closed(ref)
+	}
+}
+
+// Forget drops what the chat's agent was still to be told of its page:
+// the chat was archived (P3-10 review).
+func (s *OpenPages) Forget(ref ChatRef) {
+	delete(s.tells, ref)
+	if p := s.Open[ref]; p != nil {
+		p.tell = tellNone
+	}
 }
 
 // Keep closes the pages no longer docked: those open next to a chat that
-// docks no page, or another one.
+// docks no page, or another one. An open still to tell for a page
+// no longer docked goes too, so a later restore isn't told as the user's.
 func (s *OpenPages) Keep(docked map[ChatRef]Docked) {
+	for ref, page := range s.tells {
+		if d, ok := docked[ref]; !ok || d.Kind != "page" || d.Key != page {
+			delete(s.tells, ref)
+		}
+	}
 	for ref, p := range s.Open {
 		if d, ok := docked[ref]; !ok || d.Kind != "page" || d.Key != p.ID {
 			s.Close(ref)
@@ -256,6 +360,9 @@ func (s *OpenPages) load(p *OpenPage) {
 				}
 			}
 			switch {
+			case gone(err) && s.Gone != nil && s.Gone(ref, pid):
+				s.Close(ref)
+				return
 			case gone(err):
 				p.Err = fmt.Sprintf("There is no page %s.", pid)
 				return
@@ -340,6 +447,7 @@ func (s *OpenPages) answer(p *OpenPage, run int, a viewrun.Answer) {
 	}
 	if a.Block == nil {
 		p.Bound = a.Filters
+		s.told(p, false)
 		return
 	}
 	// A block that isn't there, or shows another view, is of the page as
@@ -363,6 +471,9 @@ func (s *OpenPages) ended(p *OpenPage, run int, err error) {
 	if !s.current(p, run) || errors.Is(err, context.Canceled) {
 		return
 	}
+	// A run that ended without binding the filters, as when it failed,
+	// still tells, with the values known.
+	s.told(p, true)
 	if err != nil {
 		if gone(err) {
 			p.Err = fmt.Sprintf("There is no page %s.", p.ID)
@@ -390,6 +501,16 @@ func (s *OpenPages) SetFilter(ref ChatRef, param string, value any) {
 		return
 	}
 	p.Values[param] = value
+	// The chat's layout keeps the values, and Show sees the page it has.
+	if b, err := json.Marshal(p.Values); err == nil {
+		p.Filters = string(b)
+		if s.Filtered != nil {
+			s.Filtered(ref, p.ID, p.Filters)
+		}
+	}
+	if p.tell == tellNone {
+		p.tell = tellChanged
+	}
 	only := []string{}
 	for place, b := range p.Blocks {
 		if b.Block != nil && slices.Contains(b.Block.Params, param) {
@@ -398,8 +519,9 @@ func (s *OpenPages) SetFilter(ref ChatRef, param string, value any) {
 		}
 	}
 	// None binds it and none waits: a run would only stop the one on its
-	// way.
+	// way, so the agent is told now.
 	if len(only) == 0 && len(p.waiting()) == 0 {
+		s.told(p, true)
 		return
 	}
 	s.run(p, only)

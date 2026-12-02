@@ -60,6 +60,11 @@ type API struct {
 	Views   ViewsAPI
 	Configs PageConfigAPI
 	Forms   FormsAPI
+	// Layouts keeps the chats' layouts (P3-10), and PageList lists the
+	// Pages tab's pages; nil when Chats and Configs have them, as the
+	// services do.
+	Layouts  LayoutsAPI
+	PageList PageListAPI
 }
 
 // Toast is a message for the window's toasts: a project notice, or an
@@ -97,8 +102,10 @@ type Stores struct {
 	Hosts    *Hosts
 	Exports  *Exports
 	Pages    *Pages
-	// OpenPages are the saved pages open next to the chats (P3-09).
+	// OpenPages are the saved pages open next to the chats (P3-09), and
+	// PageList the Pages tab's list (P3-10).
 	OpenPages *OpenPages
+	PageList  *PageList
 	// Updates is the update status (TASK-059); main gives its API.
 	Updates *Updates
 	// Toasts wait for the window to show them; the kit takes them with
@@ -120,6 +127,8 @@ type Stores struct {
 	links   LinksAPI
 	states  map[id.Chat]chat.State // each busy chat's last state, to see when it starts to wait
 	reloads chan id.Project
+	serial  *serialQueue // calls that keep their order, as the layout saves and page notices
+	lay     layouts
 	stop    chan struct{}
 	closing sync.Once
 	opening int // counts the OpenProject calls, so only the latest one moves
@@ -134,8 +143,19 @@ func NewStores(api API, post Post) *Stores {
 		post:         post, system: api.System,
 		states:  map[id.Chat]chat.State{},
 		reloads: make(chan id.Project, 64),
+		serial:  newSerialQueue(),
 		stop:    make(chan struct{}),
 	}
+	lays := api.Layouts
+	if lays == nil {
+		lays, _ = api.Chats.(LayoutsAPI)
+	}
+	s.lay = newLayouts(lays)
+	list := api.PageList
+	if list == nil {
+		list, _ = api.Configs.(PageListAPI)
+	}
+	s.PageList = NewPageList(list, post)
 	s.Projects = NewProjects(api.Projects, post)
 	s.Threads = NewThreads(api.Chats, post, s.Error)
 	s.Chats = NewChats(api.Chats, post, s.Threads)
@@ -187,14 +207,32 @@ func NewStores(api API, post Post) *Stores {
 		return ok && d.Kind == "page" && d.Key == page
 	}
 	s.Shell.Undocked = func() { s.OpenPages.Keep(s.Shell.Open) }
+	// The layout per chat (P3-10).
+	s.Shell.Touched = s.touched
+	s.OpenPages.Told, s.OpenPages.Filtered, s.OpenPages.Gone = s.pageTold, s.pageFiltered, s.pageGone
+	s.OpenPages.Closed, s.Files.Missing, s.Actions.Sending = s.pageClosed, s.fileGone, s.sending
+	s.Nav.DockOf = func(r ChatRef) Docked { return s.Shell.Open[r] }
+	s.Nav.Landed = s.landed
 	go s.runReloads()
+	go s.serial.loop(s.stop)
 	return s
 }
 
-// Close stops the stores' goroutine. A second call does nothing.
+// serially runs fn off the UI thread after the calls given before it,
+// in place of the call still waiting under the same kind and chat.
+func (s *Stores) serially(kind string, ref ChatRef, fn func()) {
+	s.serial.put(serialKey{kind, ref}, fn)
+}
+
+// Close saves the layouts that changed and the page notices still
+// waiting, at once, then stops the stores' goroutines. The app calls it
+// as it quits, when nothing runs on the UI thread any more. A second
+// call does nothing.
 func (s *Stores) Close() {
 	s.closing.Do(func() {
+		s.FlushLayouts()
 		close(s.stop)
+		s.serial.drain()
 		s.Bar.Stop()
 	})
 }
@@ -212,6 +250,8 @@ func (s *Stores) listed(p id.Project, chats []id.Chat, stamp int) {
 	s.Threads.Gone(p, keep)
 	s.Nav.Prune(p, keep)
 	s.Shell.Prune(p, keep) // closes the pages of the chats gone too
+	s.pruneLayouts(p, keep)
+	s.archived(p)
 	for _, fn := range s.OnPrune {
 		fn(p, keep)
 	}
@@ -255,6 +295,7 @@ func (s *Stores) Apply(name string, data any) {
 	case app.EventPart:
 		if e, ok := data.(chat.PartDone); ok {
 			s.Threads.Part(e)
+			s.openPageNotice(e)
 		}
 	case app.EventOpen:
 		if o, ok := data.(app.Open); ok {
@@ -272,9 +313,11 @@ func (s *Stores) Apply(name string, data any) {
 			for _, ch := range c.Changes {
 				if ch.Kind == store.KindPage && ch.Op == "delete" {
 					s.Shell.ClosePage(c.Project, ch.ID)
+					s.Nav.Undock(c.Project, "page", ch.ID)
 				}
 			}
 			s.OpenPages.Changed(c)
+			s.PageList.Changed(c)
 		}
 	case app.EventLinks:
 		if c, ok := data.(project.LinksChanged); ok {
@@ -390,37 +433,59 @@ func (s *Stores) notify(st chat.Status) {
 }
 
 // OpenProject opens a project at chat, or else at the chat used last in
-// it, or its Mother chat. It stays put when another project was asked for
-// or the place changed while the project was opening.
+// it, this session or before (its layouts say), or its Mother chat. The
+// chats' layouts are read first, so the chat opens as it was left. It
+// stays put when another project was asked for or the place changed while
+// the project was opening.
 func (s *Stores) OpenProject(p id.Project, c id.Chat) {
 	s.opening++
 	seq := s.opening
 	from := s.Nav.Current()
+	var fromPlace Place
+	if from != nil {
+		fromPlace = *from
+	}
+	// What the chat docks may change meanwhile, as its layout is read: only
+	// another view, project or chat counts.
+	moved := func() bool {
+		now := s.Nav.Current()
+		if seq != s.opening || (from != nil) != (now != nil) {
+			return true
+		}
+		return from != nil && (now.View != fromPlace.View || now.Project != fromPlace.Project || now.Chat != fromPlace.Chat || now.Section != fromPlace.Section)
+	}
 	s.Projects.Open(p, func(op app.OpenedProject, err error) {
 		if err != nil {
 			s.Error(err)
 			return
 		}
-		if now := s.Nav.Current(); seq != s.opening || (from != now && !SamePlace(from, now)) {
+		if moved() {
 			return
 		}
 		s.Links.Keep(p)
-		if c == "" {
-			c = op.Mother
-			if i := slices.IndexFunc(s.Nav.MRU, func(m ChatRef) bool { return m.Project == p }); i >= 0 {
-				c = s.Nav.MRU[i].Chat
+		s.loadLayouts(p, func() {
+			if moved() {
+				return
 			}
-		}
-		s.OpenChat(p, c)
-		if _, ok := s.Chats.ByProject[p]; !ok {
-			s.report(s.Chats.Load(p))
-		}
+			if c == "" {
+				c = op.Mother
+				if i := slices.IndexFunc(s.Nav.MRU, func(m ChatRef) bool { return m.Project == p }); i >= 0 {
+					c = s.Nav.MRU[i].Chat
+				} else if last, ok := s.lastUsed(p); ok {
+					c = last
+				}
+			}
+			s.OpenChat(p, c)
+			if _, ok := s.Chats.ByProject[p]; !ok {
+				s.report(s.Chats.Load(p))
+			}
+		})
 	})
 }
 
-// OpenChat shows a chat.
+// OpenChat shows a chat, with what it has docked.
 func (s *Stores) OpenChat(p id.Project, c id.Chat) {
-	s.Nav.Go(ChatPlace(p, c))
+	s.Nav.Go(s.Nav.chatPlace(ChatRef{p, c}))
 	s.Shell.LeftOverlay = false
 	s.report(s.Threads.Open(p, c))
 }
@@ -475,4 +540,7 @@ var (
 	_ HostsAPI      = (*app.ProjectService)(nil)
 	_ ExportsAPI    = (*app.ProjectService)(nil)
 	_ ChatExportAPI = (*app.ChatService)(nil)
+
+	_ LayoutsAPI  = (*app.ChatService)(nil)
+	_ PageListAPI = (*app.ConfigService)(nil)
 )

@@ -7,6 +7,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/store"
+	"github.com/amir-saatchi/jenab/internal/view"
 )
 
 // ConfigService reads a project's views and pages (SPEC 5) for the native
@@ -21,17 +22,28 @@ type ConfigService struct {
 
 // ConfigItem is a view or a page in a list, without its YAML.
 type ConfigItem struct {
-	Kind      store.ConfigKind `json:"kind"`
-	ID        string           `json:"id"`
-	Type      string           `json:"type"` // table, chart, stat, form; page for a page
-	Title     string           `json:"title"`
-	Revision  int              `json:"revision"`
-	UpdatedAt time.Time        `json:"updated_at"`
-	UpdatedBy id.Source        `json:"updated_by"`
+	Kind  store.ConfigKind `json:"kind"`
+	ID    string           `json:"id"`
+	Type  string           `json:"type"` // table, chart, stat, form; page for a page
+	Title string           `json:"title"`
+	// Description is a page's description, for the Pages tab (5.9); ""
+	// for a view, and for a page that doesn't parse.
+	Description string    `json:"description,omitempty"`
+	Revision    int       `json:"revision"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	UpdatedBy   id.Source `json:"updated_by"`
 }
 
+// configItem is c in a list: a page with its description, read from its
+// YAML, whichever kinds were asked for (a view has none).
 func configItem(c store.Config) ConfigItem {
-	return ConfigItem{Kind: c.Kind, ID: c.ID, Type: c.Type, Title: c.Title, Revision: c.Revision, UpdatedAt: c.UpdatedAt, UpdatedBy: c.UpdatedBy}
+	it := ConfigItem{Kind: c.Kind, ID: c.ID, Type: c.Type, Title: c.Title, Revision: c.Revision, UpdatedAt: c.UpdatedAt, UpdatedBy: c.UpdatedBy}
+	if c.Kind == store.KindPage {
+		if p, err := view.ParsePage(view.Default, []byte(c.YAML)); err == nil {
+			it.Description = p.Description
+		}
+	}
+	return it
 }
 
 // checkKind refuses a kind other than view and page; "" means both when

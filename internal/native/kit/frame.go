@@ -280,3 +280,7 @@ func itoa(n int) string {
 // CurrentPage marks the element of a set that is the place shown, as
 // Element.Current takes it.
 const CurrentPage = ui.CurrentPage
+
+// RoleList names a column of rows as a list for assistive technology, as
+// the Pages tab's pages.
+const RoleList = ui.RoleList

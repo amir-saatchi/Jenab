@@ -316,6 +316,8 @@ func run() (err error) {
 			if !quitting.Load() {
 				e.PreventDefault()
 				win.Hide()
+				// The layouts save now, not after their wait (P3-10).
+				mailbox.Post(stores.FlushLayouts)
 			}
 		})
 		stores.WindowActive = func() bool { return win.IsVisible() && !win.IsMinimized() && win.IsFocused() }
@@ -333,6 +335,9 @@ func run() (err error) {
 	})
 
 	err = mygo.App.Run()
+	// The UI is done: the layouts and page notices still waiting are saved
+	// while the projects are open, before the shutdown closes them.
+	stores.Close()
 	_ = lifecycle.Shutdown{ // logged inside
 		Refuse: []func(){orch.Refuse},
 		Cancel: cancel,

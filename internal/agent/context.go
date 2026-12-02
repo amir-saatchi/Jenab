@@ -203,6 +203,7 @@ func (r *runner) request(ctx context.Context, t *turn, last bool) (provider.Requ
 		changes = r.cardChange(ctx, t)
 		r.joinTableTools(ctx, t)
 		r.memoryNotices(ctx, t)
+		r.pageNotice(ctx, t)
 		r.spikeNotices(ctx, t)
 	}
 	if d := today(r.o.d.Now()); w.date != "" && d != w.date {

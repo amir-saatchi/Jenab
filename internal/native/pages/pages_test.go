@@ -174,6 +174,10 @@ func openPage(t *testing.T, dark bool, w, h int, y string, files func(f *statete
 	tt, err := kit.NewTester(func(c *kit.Context) {
 		kit.Root(c, func() {
 			kit.Column(c).Grow(1).AlignItems(kit.Stretch).Children(func() {
+				// What the chat docks, as the shell draws it.
+				if d, ok := x.st.Shell.Open[state.ChatRef{Project: x.p, Chat: x.ch}]; ok {
+					x.docked = d
+				}
 				x.scr.View(c, x.p, x.ch, x.docked, nil)
 			})
 		})
@@ -544,7 +548,7 @@ func TestNarrowStacks(t *testing.T) {
 // A page that isn't there says so in place of its rows.
 func TestMissingPage(t *testing.T) {
 	x := open(t, false, 1000, 700)
-	x.docked = state.Docked{Kind: "page", Key: "nothing"}
+	x.st.OpenPage(x.p, x.ch, "nothing", "")
 	x.draw()
 	if !kit.Shows(x.tt, "There is no page nothing.") {
 		t.Fatalf("a missing page: %q", x.tt.Texts())

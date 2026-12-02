@@ -85,6 +85,17 @@ type Fake struct {
 	// Links is the projects' saved links (links.go).
 	Links FakeLinks
 	admin ProjectAdmin // the project screens' part (fake_project.go)
+	// Pages are the saved pages (pages.go); layouts the chats' saved
+	// layouts, layoutSaves counts the saves, and told the page notices.
+	Pages       FakePages
+	layouts     map[id.Chat]string
+	layoutSaves int
+	told        []Told
+	// failSaves fails that many layout saves; closed are the chats whose
+	// page notice was dropped, and shown what Shown was told last.
+	failSaves int
+	closed    []id.Chat
+	shown     ShownChat
 }
 
 // New makes an empty Fake.
@@ -96,7 +107,8 @@ func New() *Fake {
 
 // API is the stores' services, all of them f.
 func (f *Fake) API() state.API {
-	return state.API{Projects: projects{f}, Chats: f, Settings: f, System: f, Actions: f, Bucket: bucket{f}, Status: status{f}, Links: links{f}}
+	return state.API{Projects: projects{f}, Chats: f, Settings: f, System: f, Actions: f, Bucket: bucket{f}, Status: status{f}, Links: links{f},
+		Views: pageViews{f}, Configs: pageConfigs{f}, Layouts: f}
 }
 
 // AddProject adds a project with its Mother chat and returns both.

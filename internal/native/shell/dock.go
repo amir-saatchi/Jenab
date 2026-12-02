@@ -11,16 +11,27 @@ import (
 // the React app's shell/dock, right-sidebar and bottom-bar (TASK-056).
 
 // chatArea is a chat, with what it has open next to it (app-shell.tsx's
-// ChatArea, dock.tsx's Dock): a file for now. With nothing open it is the
-// chat alone. With a file, the file fills the area and the chat sits in a
-// resizable dock on the project's side, at least state.MinDock wide and a
-// third to start; the user can swap the side, hide the chat, or close the
-// file to get the full chat back.
+// ChatArea, dock.tsx's Dock): a saved page or a file. With nothing open
+// it is the chat alone. With a page or a file, it fills the area and the
+// chat sits in a resizable dock on the chat's side, at least
+// state.MinDock wide and a third to start; the user can swap the side,
+// hide the chat, or close the page to get the full chat back (SPEC 5.9).
+// Below 900 px the chat is a drawer over it.
 func (s *Shell) chatArea(c *kit.Context, p id.Project, ch id.Chat) {
 	sh := s.Stores.Shell
 	ref := state.ChatRef{Project: p, Chat: ch}
 	d, ok := sh.Open[ref]
-	docked := ok && d.Kind == "file" && s.Files != nil
+	var view func(controls func())
+	closeLabel, label := "", ""
+	switch {
+	case ok && d.Kind == "file" && s.Files != nil:
+		closeLabel, label = "Close the file", "The file and the chat"
+		view = func(controls func()) { s.Files.View(c, p, ch, d.Key, controls) }
+	case ok && d.Kind == "page" && s.Pages != nil:
+		closeLabel, label = "Close the page", "The page and the chat"
+		view = func(controls func()) { s.Pages.View(c, p, ch, d, controls) }
+	}
+	docked := view != nil
 	fileEnd, chatEnd := s.chatEnds(ref, docked)
 	narrow := kit.Narrow(c)
 	if narrow {
@@ -31,22 +42,22 @@ func (s *Shell) chatArea(c *kit.Context, p id.Project, ch id.Chat) {
 		s.chatView(c, p, ch, chatEnd)
 		return
 	}
-	file := func() {
-		s.Files.View(c, p, ch, d.Key, func() {
-			s.dockControls(c, ref, "Close the file")
+	main := func() {
+		view(func() {
+			s.dockControls(c, ref, closeLabel)
 			s.barEnd(c, fileEnd)
 		})
 	}
 	if narrow {
-		s.drawer(c, p, ch, file)
+		s.drawer(c, p, ch, main)
 		return
 	}
 	if sh.ChatHidden[ref] {
-		file()
+		main()
 		return
 	}
 	width := float32(sh.Width[p])
-	kit.Split(c, &width, state.MinDock, sh.Side[p] == state.DockLeft, "The file and the chat", file, func() {
+	kit.Split(c, &width, state.MinDock, sh.Side[p] == state.DockLeft, label, main, func() {
 		s.chatView(c, p, ch, chatEnd)
 	})
 	if int(width) != sh.Width[p] {
@@ -91,17 +102,18 @@ func (s *Shell) dockControls(c *kit.Context, ref state.ChatRef, closeLabel strin
 		}
 	}
 	if kit.BarIconButton(c, kit.IconX, closeLabel).Clicked() {
-		sh.Close(ref)
+		s.Stores.CloseDock(ref)
 	}
 }
 
 // rightSidebar holds the project's Pages, Pipelines, Files and Links
-// (right-sidebar.tsx). Pages and pipelines come in later phases; Files is
-// the bucket; Links is the saved links (P3-11). A jenab:// link in the chat switches to Files. It is at the
-// window's end edge, so its bar has the tabs' icons (TASK-063); its tab
-// shows as a small title over its content, or as the Files panel's path
-// bar.
-func (s *Shell) rightSidebar(c *kit.Context, p id.Project) {
+// (right-sidebar.tsx). Pages are the saved pages, which open next to the
+// chat ch (P3-10); pipelines come in Phase 4; Files is the bucket; Links
+// is the saved links (P3-11). A jenab:// link in the chat switches to
+// Files. It is at the window's end edge, so its bar has the tabs' icons
+// (TASK-063); its tab shows as a small title over its content, or as the
+// Files panel's path bar.
+func (s *Shell) rightSidebar(c *kit.Context, p id.Project, ch id.Chat) {
 	sh := s.Stores.Shell
 	kit.EndPanel(c, "Project", func() {
 		kit.PanelHead(c, func() { s.barEnd(c, endTabs) }).Justify(kit.End)
@@ -121,9 +133,49 @@ func (s *Shell) rightSidebar(c *kit.Context, p id.Project) {
 				s.Links.Panel(c, p)
 			}
 		default:
-			nothing(c, "No pages yet", "Pages are built by the agent. Ask in the chat to add one.")
+			s.pagesTab(c, p, ch)
 		}
 	})
+}
+
+// pagesTab lists the project's saved pages, with their titles and
+// descriptions, live as they change (SPEC 5.9); a click opens one next to
+// the chat. Saved views aren't listed: they are building blocks.
+func (s *Shell) pagesTab(c *kit.Context, p id.Project, ch id.Chat) {
+	st := s.Stores
+	st.PageList.Ensure(p)
+	items, read := st.PageList.ByProject[p]
+	open := st.Shell.Open[state.ChatRef{Project: p, Chat: ch}]
+	switch {
+	case st.PageList.Err[p] != "" && !read:
+		nothing(c, "Pages can't be listed", st.PageList.Err[p])
+	case !read:
+		kit.Column(c).Padding(16).AlignItems(kit.Center).Children(func() { kit.Spinner(c, "Loading the pages") })
+	case len(items) == 0:
+		nothing(c, "No pages yet", "Pages are built by the agent. Ask in the chat to add one.")
+	default:
+		kit.Scroll(c).Grow(1).Shrink(1).MinHeight(0).Children(func() {
+			kit.Column(c).Gap(2).Padding(4, 8).AlignItems(kit.Stretch).Role(kit.RoleList).Label("Pages").Children(func() {
+				for _, it := range items {
+					title := it.Title
+					if title == "" {
+						title = it.ID
+					}
+					active := open.Kind == "page" && open.Key == it.ID
+					row := kit.NavItem(c, "Open the page "+title, active, func() {
+						kit.Icon(c, kit.IconPagesTab).Size(16, 16).Shrink(0).TextColor(kit.TokensOf(c).MutedForeground)
+						kit.Lines(c, title, it.Description, kit.Neutral)
+					}).Key(it.ID)
+					if it.Description != "" {
+						kit.Tooltip(row, it.Description)
+					}
+					if row.Clicked() {
+						st.OpenPage(p, ch, it.ID, "")
+					}
+				}
+			})
+		})
+	}
 }
 
 func nothing(c *kit.Context, title, text string) {

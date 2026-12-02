@@ -277,10 +277,25 @@ func TestOpenPage(t *testing.T) {
 	ct := newConfigTurn(t)
 	ct.ok(t, "save_view", cfg(chartYAML))
 	ct.ok(t, "save_page", cfg(pageYAML))
+	// With no DockPage, as in a subagent, the chip opens the page.
 	r := ct.ok(t, "open_page", cid("bitcoin"))
-	contains(t, r.Text, "open the page bitcoin")
-	if len(r.Notices) != 1 || r.Notices[0].Kind != chat.NoticeOpenPage || r.Notices[0].Target != "page:bitcoin" || r.Notices[0].Details != "" {
+	contains(t, r.Text, "The page bitcoin is ready to open from the chip in this chat.")
+	if len(r.Notices) != 1 || r.Notices[0].Kind != chat.NoticeOpenPage || r.Notices[0].Target != "page:bitcoin" || r.Notices[0].Details != "" || r.Notices[0].Dock {
 		t.Errorf("chip: %+v", r.Notices)
+	}
+	// The agent says no: the chip again.
+	asked := 0
+	ct.env.DockPage = func() bool { asked++; return false }
+	r = ct.ok(t, "open_page", cid("bitcoin"))
+	if !strings.HasPrefix(r.Text, "The page bitcoin is ready") || r.Notices[0].Dock || asked != 1 {
+		t.Errorf("refused: %q %+v, asked %d", r.Text, r.Notices, asked)
+	}
+	// It says yes: the page docks, and the result says so.
+	ct.env.DockPage = func() bool { return true }
+	r = ct.ok(t, "open_page", cid("bitcoin"))
+	contains(t, r.Text, "Opened the page bitcoin next to this chat.")
+	if len(r.Notices) != 1 || !r.Notices[0].Dock {
+		t.Errorf("docked: %+v", r.Notices)
 	}
 	r = ct.ok(t, "open_page", map[string]any{"id": "bitcoin", "filters": map[string]any{"from_date": "2026-01-01"}})
 	if len(r.Notices) != 1 || r.Notices[0].Details != `{"from_date":"2026-01-01"}` {

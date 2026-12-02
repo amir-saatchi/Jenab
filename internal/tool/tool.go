@@ -218,6 +218,12 @@ type Env struct {
 	// the early-stop notice after a failed save (10, chat.NoticeEarlyStop).
 	// The agent sets it; nil where there is no turn.
 	BeforeAnswer func(kind chat.NoticeKind, check func() string)
+	// DockPage asks whether open_page may dock its page next to the chat
+	// now (SPEC 5.9): only for the chat shown, in its own turn, before the
+	// turn read outside data, once a turn. The agent sets it for the
+	// chat's own turns; nil, as in subagents and the turns the app starts,
+	// leaves the page to its chip.
+	DockPage func() bool
 	// Model is the turn's model, "provider/id", for what a call records
 	// of who made it.
 	Model string

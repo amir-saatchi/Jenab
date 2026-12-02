@@ -90,12 +90,21 @@ type Shell struct {
 	// so what was open there can close too; nil for nothing. The Stores
 	// close the pages no chat docks any more (OpenPages.Keep).
 	Undocked func()
+	// Touched is called with each chat whose dock changed, so its layout
+	// is saved (P3-10); nil for none.
+	Touched func(ChatRef)
 }
 
 // undocked calls Undocked.
 func (s *Shell) undocked() {
 	if s.Undocked != nil {
 		s.Undocked()
+	}
+}
+
+func (s *Shell) touched(c ChatRef) {
+	if s.Touched != nil {
+		s.Touched(c)
 	}
 }
 
@@ -130,15 +139,22 @@ func (s *Shell) ToggleRight(t RightTab, narrow bool) {
 	}
 }
 
-// Dock shows d next to the chat. Docking into a chat with nothing docked
-// hides the chat list again.
+// Dock shows d next to the chat shown. Docking into a chat with nothing
+// docked hides the chat list again.
 func (s *Shell) Dock(c ChatRef, d Docked) {
-	old, ok := s.Open[c]
-	if !ok {
+	if _, ok := s.Open[c]; !ok {
 		s.ListShown = false
 	}
+	s.DockAside(c, d)
+}
+
+// DockAside docks d next to a chat not shown (P3-10 review): the chat
+// list's choice, which is the chat shown's, stays.
+func (s *Shell) DockAside(c ChatRef, d Docked) {
+	old, ok := s.Open[c]
 	s.Open[c] = d
 	s.Drawer[c] = false
+	s.touched(c)
 	if ok && (old.Kind != d.Kind || old.Key != d.Key) {
 		s.undocked()
 	}
@@ -149,6 +165,7 @@ func (s *Shell) Close(c ChatRef) {
 	delete(s.Open, c)
 	s.ChatHidden[c] = false
 	s.Drawer[c] = false
+	s.touched(c)
 	s.undocked()
 }
 
@@ -183,6 +200,8 @@ func (s *Shell) closeDocked(p id.Project, kind, key string) {
 	for c, d := range s.Open {
 		if d.Kind == kind && d.Key == key && c.Project == p {
 			delete(s.Open, c)
+			s.ChatHidden[c] = false
+			s.touched(c)
 		}
 	}
 	s.undocked()

@@ -1102,16 +1102,21 @@ rows:
   - The user can swap the dock to the left, hide it, or close the page to get the full chat back.
   - The agent puts views on a page even when a project needs only one.
 - **Layout per chat:** pages belong to the project, and any chat can open any page. Each chat remembers its own layout:
-  - Saved: the open page or pipeline, its filter values, the dock side, and the right-sidebar tab. They are stored in `chats.ui_state`. This is UI state, not project state, so it isn't in the change log.
+  - Saved: the open page, pipeline or file, its filter values, whether the chat is hidden, the dock side and width, the right-sidebar tab, whether the chat list shows, and when the chat was last used: a project opens at the chat used last that is not archived. They are stored in `chats.ui_state`. This is UI state, not project state, so it isn't in the change log.
   - Switching chats restores that chat's layout.
   - Opening a project opens its last active chat; the first time, that is Mother (8.6). So a page is always shown next to a chat.
   - A new chat starts full width, or with its `default_page` (8.6). The dock side defaults to the project's last choice.
   - The same page can be open in several chats, each with its own filter values.
-  - A page changed by another chat refreshes live. A deleted page closes, and the chat goes back to full width.
+  - A page changed by another chat refreshes live. A deleted page closes, and the chat goes back to full width; it leaves the back and forward history. A layout naming a page or file that is gone opens the chat full width.
+  - A layout is saved 300 ms after its last change, and at once when the window closes or the app quits; a failed save is tried again after 1 s, 5 s and 30 s, then every 30 s (P3-10).
   - Each block loads, refreshes and fails on its own. A page filter re-runs only the blocks that use it. A run that fails as a whole shows its error over the blocks, which keep what they showed, with *Refresh*. A page stops running when its dock closes (P3-09).
   - Every committed save, delete, undo or redo of a view or page sends `project:configs`, with the IDs, kinds, ops and new revisions, in commit order (P3-01).
 - **The agent knows the open page:** opening a page or changing its filters adds a notice to the chat (3.1), e.g. `[user opened page bitcoin: from_date = 2026-07-01]`, so questions like "why did this chart drop?" work.
+  - The notice is `[user opened page <id>: <param> = <value>, …]`, or `[user changed the filters of page <id>: …]`, with the values the page bound after its first run (the known values if that run fails).
+  - Values are cleaned: `[` and `]` become `(` and `)`, control and format characters (Unicode Cf: bidi controls, zero-width spaces, tag characters) are removed, ZWNJ and ZWJ kept, each value is cut at 100 characters, and a notice carries at most 10 filters and 600 characters.
+  - Only the latest notice per chat waits for the next request; sending a message sends it first. Closing the page or archiving the chat before then drops it, and an archived chat gets none. Reopening a page with the same values, a `default_page`, a restored layout and `open_page` add no notice (P3-10).
 - **`open_page(id, filters)`:** the agent can open a page in its own chat, e.g. after building or changing it (8.1). It shows as a chip with *Open*, which docks the page.
+  - It docks at once only when the agent's chat is the one shown (still, when the notice arrives), the call is from a turn the user started in that chat with a message or *Retry* (not a subagent or a turn the app starts), the turn has read no outside data (8.8), it is the turn's first, and no file the user opened is docked there. Otherwise nothing moves. The result tells the agent which happened; it can be a frame stale, and the chip then docks the page (P3-10).
   - Each filter value is one scalar that fits the filter's control: a `date` takes `YYYY-MM-DD` or a relative date, a `number` a JSON number, a `checkbox` true or false. The values are at most 4 KiB in all (P3-03).
 
 ### 5.10 Block registry and `stat`
@@ -1181,11 +1186,11 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
   - Start side: this project's work ("2 working · 1 waiting", opens the chat), its commands ("1 command running" or "Waiting for memory", a list with *Stop*, 8.5), and its pipelines (the running one with its time, or the next scheduled run; opens the Pipelines tab).
   - End side: how full the open chat's context is, e.g. `41% of context` (3.1), while the model shows in the composer's chip (3.9); memory, e.g. `Memory 5.4 GB free`, amber below 1 GB and red below the 500 MB hard stop. It is what the OS can still hand out, so on Windows it counts the page file too; the tooltip gives the RAM and the page file. No total is shown, since on Windows it would read as the RAM size; and provider problems while they last, e.g. "Z.ai rate-limited, retry in 30 s" (3.8).
   - Memory is the same free-memory reading as 8.5, read about every 2 s while the window is visible. There is no CPU reading: nothing in the app acts on it.
-- **No tabs:** the main area shows one chat, with its page if one is open. Each chat keeps its own layout (5.9), and the agent is told which page is open, so tabs would add a second, competing idea of what is open.
+- **No tabs:** the main area shows one chat, with its page if one is open. Each chat keeps its own layout (5.9), and the agent is told which page is open, so tabs would add a second, competing idea of what is open. Every page or file the user opens or closes next to the chat shown is a step for *Alt+←*/*Alt+→*; docks made by the agent, a `default_page` or a restore are not (P3-10).
   - *Ctrl+Tab* goes to the last chat used, with its page; pressing *Tab* again while holding *Ctrl* goes further back.
   - *Alt+←* and *Alt+→* (*⌘[* and *⌘]* on macOS) go back and forward through the chats and pages opened.
   - Two pages side by side is a later option (a split view, R-122).
-- **Dock:** one dock for everything opened in the main area: files now, pages and pipelines later (5.9). The dock can be resized. It starts at about a third of the main area, is at least 320 px wide, and its width is saved with the dock side. While something is docked, the chat list moves to the rail until the user shows it.
+- **Dock:** one dock for everything opened in the main area: files now, pages and pipelines later (5.9). The dock can be resized. It starts at about a third of the main area, is at least 320 px wide, and its width is saved with the dock side, per chat (5.9). While something is docked, the chat list moves to the rail until the user shows it.
 - **Files tab:** one folder of the bucket at a time, with a path bar back to the top. A folder opens in place; a long one loads 100 entries at a time as the list scrolls. `cache/` isn't listed with the user's folders: it is last, as *App cache* (fetched pages and long tool results, 4.4). Rows show a file's original name or page title from its metadata, in any script, under its key.
   - A file opens in the main area with the chat in the dock. Text and Markdown show as in the chat, and images, audio and video play; other types show their name, type and size. Below, its versions (4.3): size, who and when. Old versions are listed, not opened.
   - Each file has *Copy link*, *Open with the system app* (4.7) when its type allows, and *Delete*. A delete is a change by `user` and can be undone from its notice while the change is in the undo window (2.6, 4.4).

@@ -42,7 +42,7 @@ const validateDescription = `Check a view or a page without saving it: the same 
 
 const readConfigDescription = `Read a saved view or page by its id: its YAML as stored, with its revision. Read one before you change it, then save the whole changed config.`
 
-const openPageDescription = `Ask the app to open a saved page for the user, with filter values if you give them (filters: the page's filter params and their values). The user sees a chip with Open in the chat.`
+const openPageDescription = `Open a saved page for the user, with filter values if you give them (filters: the page's filter params and their values). It opens next to this chat when the user has this chat in front; otherwise the chat shows a chip with Open. The result says which.`
 
 const deleteConfigDescription = `Delete a saved view or page by its id. Only when the user asked to remove it: taking a view off a page doesn't need a delete. A view still on a page, or opened by a page's button or a table's row action, is not deleted; the result names what uses it. Undo turn brings it back.`
 
@@ -487,7 +487,14 @@ func runOpenPage(ctx context.Context, env *Env, a openPageArgs) (Result, error) 
 		}
 		n.Details = string(b)
 	}
-	return Result{Text: "Asked the app to open the page " + c.ID + "; the user opens it from the chip.", Notices: []chat.Notice{n}}, nil
+	// The page docks at once only next to the chat the user has in front,
+	// in its own turn, before the turn read outside data, once a turn
+	// (5.9); otherwise the chip opens it. The result says which.
+	if env.DockPage != nil && env.DockPage() {
+		n.Dock = true
+		return Result{Text: "Opened the page " + c.ID + " next to this chat.", Notices: []chat.Notice{n}}, nil
+	}
+	return Result{Text: "The page " + c.ID + " is ready to open from the chip in this chat.", Notices: []chat.Notice{n}}, nil
 }
 
 func runDeleteConfig(ctx context.Context, env *Env, a idArgs) (Result, error) {

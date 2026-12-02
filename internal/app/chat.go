@@ -245,9 +245,13 @@ func (s *ChatService) SetModel(ctx context.Context, p id.Project, c id.Chat, mod
 // Archive archives the chat, or brings it back.
 func (s *ChatService) Archive(ctx context.Context, p id.Project, c id.Chat, archived bool) (err error) {
 	defer s.guard("chat.archive", &err)
-	return s.write(ctx, p, c, func(proj *project.Project) (uint64, error) {
+	err = s.write(ctx, p, c, func(proj *project.Project) (uint64, error) {
 		return proj.Chats.Archive(ctx, c, archived)
 	})
+	if err == nil && archived {
+		s.orch.PageClosed(p, c) // its page notice waits for no request
+	}
+	return err
 }
 
 // UndoState says what Undo turn and Redo turn would revert now for the

@@ -42,6 +42,8 @@ type runner struct {
 	o  *Orchestrator
 	cs *chatState
 	p  *project.Project
+	// byUser: the turn running is one the user started (chatState.byUser).
+	byUser bool
 }
 
 // turn is one turn's state.
@@ -70,6 +72,11 @@ type turn struct {
 	// checks run when the model answers without calls
 	// (tool.Env.BeforeAnswer), such as the desktop reminder (8.11).
 	checks []answerCheck
+	// byUser: the user started the turn in the chat; only such a turn's
+	// open_page may dock its page (Env.DockPage).
+	byUser bool
+	// docked: an open_page call of the turn docked its page (autoDock).
+	docked bool
 }
 
 // ended runs what the turn's calls asked to run at its end, such as a
@@ -87,7 +94,7 @@ func (t *turn) ended() {
 // normally.
 func (r *runner) turn(ctx context.Context, n int) (*turn, bool) {
 	cs := r.cs
-	t := &turn{n: n, set: r.o.d.Settings()}
+	t := &turn{n: n, set: r.o.d.Settings(), byUser: r.byUser}
 	t.trace = r.o.d.Traces.begin(r.cs.key.p, r.cs.key.c, n)
 	defer r.o.d.Traces.end(t.trace)
 	defer t.ended()
@@ -666,6 +673,7 @@ func (r *runner) runTool(ctx context.Context, t *turn, tm *toolMsg, msg id.Messa
 		AtTurnEnd:    func(f func()) { t.atEnd = append(t.atEnd, f) },
 		BeforeAnswer: func(k chat.NoticeKind, f func() string) { t.checks = append(t.checks, answerCheck{k, f}) },
 		Model:        t.model,
+		DockPage:     r.dockPage(t),
 		Priority:     limit.Interactive, PreviewTokens: t.set.Context.ToolPreviewTokens, ChatStatus: r.o.ChatStatus,
 		Ask: func(ctx context.Context, q chat.Question) (chat.Question, error) {
 			p, err := r.await(ctx, tm, chat.Part{Kind: chat.PartQuestion, Question: &q})

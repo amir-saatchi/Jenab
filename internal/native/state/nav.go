@@ -27,6 +27,10 @@ type Place struct {
 	Chat    id.Chat
 	Section string
 	Turn    int
+	// Dock is what a chat's place has docked next to it, a page or a
+	// file, so back, forward and Ctrl+Tab include pages (P3-10); Kind ""
+	// for the chat alone.
+	Dock Docked
 }
 
 // ChatPlace is the place of a chat.
@@ -46,7 +50,7 @@ func SamePlace(a, b *Place) bool {
 	}
 	switch a.View {
 	case ViewChat:
-		return a.Project == b.Project && a.Chat == b.Chat
+		return a.Project == b.Project && a.Chat == b.Chat && a.Dock.Kind == b.Dock.Kind && a.Dock.Key == b.Dock.Key
 	case ViewProjectSettings:
 		return a.Project == b.Project && a.Section == b.Section
 	case ViewSettings:
@@ -129,6 +133,12 @@ type Nav struct {
 	// rail, as while a page is open (5.12).
 	SidebarHidden bool
 
+	// DockOf is what a chat has docked, for the places Ctrl+Tab opens;
+	// Landed applies a place's dock once back, forward or Ctrl+Tab landed
+	// on it. The Stores set them; nil for none.
+	DockOf func(ChatRef) Docked
+	Landed func(Place)
+
 	// ticks counts the chats that came into MRU; entered is the tick each
 	// one in it came at. Prune keeps a chat that came after the list it
 	// gets was read: that list may predate the chat.
@@ -189,6 +199,50 @@ func (n *Nav) moved(h History) {
 		n.use(ChatRef{p.Project, p.Chat})
 	}
 	n.noCycle()
+	n.landed()
+}
+
+// landed calls Landed with the place shown.
+func (n *Nav) landed() {
+	if p := n.Current(); p != nil && n.Landed != nil {
+		n.Landed(*p)
+	}
+}
+
+// chatPlace is the place of chat r with what it has docked.
+func (n *Nav) chatPlace(r ChatRef) Place {
+	pl := ChatPlace(r.Project, r.Chat)
+	if n.DockOf != nil {
+		pl.Dock = n.DockOf(r)
+	}
+	return pl
+}
+
+// Undock takes kind and key out of the places of project p, as after
+// their page or file was deleted: back lands on the chat alone, and a
+// step that becomes the same place as the one before it goes.
+func (n *Nav) Undock(p id.Project, kind, key string) {
+	h := n.History
+	if !slices.ContainsFunc(h.Places, func(pl Place) bool {
+		return pl.View == ViewChat && pl.Project == p && pl.Dock.Kind == kind && pl.Dock.Key == key
+	}) {
+		return
+	}
+	var places []Place
+	index := h.Index
+	for i, pl := range h.Places {
+		if pl.View == ViewChat && pl.Project == p && pl.Dock.Kind == kind && pl.Dock.Key == key {
+			pl.Dock = Docked{}
+		}
+		if len(places) > 0 && SamePlace(&places[len(places)-1], &pl) {
+			if i <= h.Index {
+				index--
+			}
+			continue
+		}
+		places = append(places, pl)
+	}
+	n.History = History{Places: places, Index: index}
 }
 
 // NextChat is Ctrl+Tab (by 1) and Ctrl+Shift+Tab (by -1). It starts from
@@ -219,7 +273,8 @@ func (n *Nav) NextChat(by int) {
 		from = *n.cycleFrom
 	}
 	n.Cycle, n.cycleFrom = at, &from
-	n.History = Push(from, ChatPlace(n.MRU[at].Project, n.MRU[at].Chat))
+	n.History = Push(from, n.chatPlace(n.MRU[at]))
+	n.landed()
 }
 
 // Keep is what a chat list of project p, read from stamp (Stamp) on,
@@ -263,4 +318,14 @@ func (n *Nav) EndCycle() {
 	}
 	n.use(n.MRU[n.Cycle])
 	n.noCycle()
+}
+
+// Replace puts p in place of the place shown, as when what its chat
+// docks changed with no step of its own.
+func (n *Nav) Replace(p Place) {
+	if n.History.At() == nil {
+		return
+	}
+	n.History.Places = slices.Clone(n.History.Places)
+	n.History.Places[n.History.Index] = p
 }

@@ -74,7 +74,7 @@ func (s *Shell) overlays(c *kit.Context, place *state.Place, chatOpen bool) {
 		return
 	}
 	kit.Sheet(c, &sh.RightOverlay, true, "Pages, pipelines, files and links", func() {
-		kit.Row(c).Grow(1).MinHeight(0).AlignItems(kit.Stretch).Children(func() { s.rightSidebar(c, place.Project) })
+		kit.Row(c).Grow(1).MinHeight(0).AlignItems(kit.Stretch).Children(func() { s.rightSidebar(c, place.Project, place.Chat) })
 	})
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/native/files"
 	"github.com/amir-saatchi/jenab/internal/native/kit"
 	"github.com/amir-saatchi/jenab/internal/native/links"
+	"github.com/amir-saatchi/jenab/internal/native/pages"
 	"github.com/amir-saatchi/jenab/internal/native/projects"
 	"github.com/amir-saatchi/jenab/internal/native/state"
 )
@@ -46,6 +47,9 @@ type Shell struct {
 	Files *files.Screen
 	// Links shows the Links tab's saved links (P3-11); nil shows none.
 	Links *links.Screen
+	// Pages shows a saved page opened next to the chat (P3-09, P3-10);
+	// nil shows none.
+	Pages *pages.Screen
 	// Settings is the Settings view (TASK-055); nil shows a placeholder.
 	Settings SettingsScreen
 	// Post runs work on the UI thread, as the stores' does.
@@ -66,7 +70,8 @@ type SettingsScreen interface {
 
 // New makes the shell's view.
 func New(stores *state.Stores, screen ChatScreen, post state.Post) *Shell {
-	return &Shell{Stores: stores, Chat: screen, Files: files.New(stores), Links: links.New(stores), Post: post, Projects: projects.New(stores, post)}
+	return &Shell{Stores: stores, Chat: screen, Files: files.New(stores), Links: links.New(stores), Pages: pages.New(stores),
+		Post: post, Projects: projects.New(stores, post)}
 }
 
 // Start loads what the window shows first, on the UI thread.
@@ -93,7 +98,11 @@ func (s *Shell) View(c *kit.Context) {
 	if s.Links != nil {
 		defer s.Links.EndFrame()
 	}
+	// The chat shown has its own layout (SPEC 5.9): it comes back before
+	// the frame is built, and a changed one is saved.
+	s.Stores.SyncLayout()
 	kit.Root(c, func() {
+		s.keys(c)
 		for _, t := range s.Stores.TakeToasts() {
 			kind := kit.ToastInfo
 			switch {
@@ -136,7 +145,7 @@ func (s *Shell) View(c *kit.Context) {
 				s.main(c, place)
 			})
 			if !narrow && chatOpen && !s.Stores.Shell.RightHidden {
-				s.rightSidebar(c, place.Project)
+				s.rightSidebar(c, place.Project, place.Chat)
 			}
 		})
 		if narrow {

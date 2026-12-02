@@ -64,6 +64,10 @@ type Actions struct {
 	// project p, before Attach's then: the stores have the Files panel
 	// list it.
 	OnStored func(p id.Project)
+	// Sending is told, on the UI thread, that the user sends a message to
+	// the chat; the func it returns, if not nil, runs before the message
+	// goes. The Stores send the chat's page notice with it (5.9).
+	Sending func(p id.Project, c id.Chat) func()
 }
 
 // NewActions makes the actions. onError shows the errors no caller takes.
@@ -99,7 +103,16 @@ func done(a *Actions, fn func(ctx context.Context) error, then func(error)) {
 
 // Send sends a message, with the quote it replies to or nil.
 func (a *Actions) Send(p id.Project, c id.Chat, text string, quote *chat.Quote, then func(id.Message, error)) {
-	call(a, func(ctx context.Context) (id.Message, error) { return a.api.Send(ctx, p, c, text, quote) }, then)
+	var before func()
+	if a.Sending != nil {
+		before = a.Sending(p, c)
+	}
+	call(a, func(ctx context.Context) (id.Message, error) {
+		if before != nil {
+			before()
+		}
+		return a.api.Send(ctx, p, c, text, quote)
+	}, then)
 }
 
 // Stop cancels the chat's turn (SPEC 8.3).

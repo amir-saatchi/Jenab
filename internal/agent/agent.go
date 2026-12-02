@@ -161,6 +161,11 @@ type Orchestrator struct {
 	parts map[id.Project]partsCount
 	busy  int           // calls in progress and runners
 	idle  chan struct{} // closed when busy drops to 0
+	// pages are the page notices waiting for each chat's next request
+	// (pages.go).
+	pages map[key]PageView
+	// shown is the chat the user has in front (Shown).
+	shown shownChat
 }
 
 type key struct {
@@ -203,6 +208,10 @@ type chatState struct {
 	lastUser id.Message    // the newest message from Send
 	runner   bool          // a runner is alive
 	queued   bool          // turn waits for the runner
+	// byUser: the queued turn is one the user started in the chat, with a
+	// message or *Retry*; only those may dock a page (open_page, 5.9).
+	// Turns the app starts (8.3) will leave it false.
+	byUser   bool
 	running  bool
 	stopping bool // Stop was called for the running turn
 	gen      int  // counts runners, so a finished one leaves a newer one alone
@@ -349,6 +358,7 @@ func (o *Orchestrator) Send(ctx context.Context, p id.Project, c id.Chat, m User
 	}
 	if !join {
 		cs.turn, cs.queued, cs.failed = turn, true, false
+		cs.byUser = true
 		if !cs.runner && !cs.refresh.on { // a refresh starts the runner at its end
 			o.startRunner(cs, proj)
 			proj = nil
@@ -400,6 +410,7 @@ func (o *Orchestrator) Retry(ctx context.Context, p id.Project, c id.Chat) error
 		return ErrNoRetry
 	}
 	cs.failed, cs.queued = false, true
+	cs.byUser = true
 	if !cs.runner {
 		o.startRunner(cs, proj)
 		proj = nil
@@ -457,6 +468,7 @@ func (o *Orchestrator) Delete(ctx context.Context, p id.Project, c id.Chat) erro
 	}
 	o.mu.Lock()
 	delete(o.chats, key{p, c})
+	delete(o.pages, key{p, c})
 	o.mu.Unlock()
 	if o.d.ChatReset != nil {
 		o.d.ChatReset(p, c)
@@ -838,6 +850,7 @@ func (o *Orchestrator) run(cs *chatState, proj *project.Project, gen int) {
 				return
 			}
 			n := cs.turn
+			r.byUser, cs.byUser = cs.byUser, false
 			cs.queued, cs.running, cs.stopping, cs.cancel = false, true, false, tcancel
 			cs.started, cs.active, cs.requests, cs.retry = time.Now(), time.Now(), 0, nil
 			cs.mu.Unlock() // the status is already "working"

@@ -87,6 +87,7 @@ func (s *Stores) DeleteFile(p id.Project, key string) {
 				return
 			}
 			s.Shell.CloseFile(p, key)
+			s.Nav.Undock(p, "file", key)
 			s.Shell.Changed(p)
 			t := Toast{Text: "Deleted " + NameOf(key), Action: "Undo"}
 			if strings.HasPrefix(key, Cache) {
@@ -155,9 +156,9 @@ func (s *Stores) docked() bool {
 
 // OpenPage opens a saved page in the main area with the chat in the dock,
 // with filters, a JSON object of filter values, or "" for the page's
-// defaults: the Open of a page's chip (P3-03). The shell draws pages from
-// P3-10 on; until then the request is kept and the chat stays as it is.
+// defaults, as the user asked: a row of the Pages tab, the Open of a
+// page's chip (P3-03) or a page's open_page button. The chat's agent is
+// told once the page's filters are bound (SPEC 5.9).
 func (s *Stores) OpenPage(p id.Project, c id.Chat, page, filters string) {
-	s.Shell.RightTab, s.Shell.RightOverlay, s.Shell.RightHidden = TabPages, false, false
-	s.Shell.Dock(ChatRef{p, c}, Docked{Kind: "page", Key: page, Filters: filters})
+	s.dockPage(ChatRef{p, c}, page, filters, true)
 }

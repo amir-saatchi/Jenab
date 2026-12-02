@@ -298,6 +298,10 @@ type FileView struct {
 type Files struct {
 	Folders map[id.Project]*FolderView
 	Views   map[FileRef]*FileView
+	// Missing is told, on the UI thread, of a file that isn't there as it
+	// is read for the main area; the Stores close a dock restored from a
+	// layout that names it (P3-10 review). nil for none.
+	Missing func(p id.Project, key string)
 
 	api  BucketAPI
 	post Post
@@ -419,6 +423,9 @@ func (f *Files) View(p id.Project, key string, rev int) *FileView {
 					v.Object, v.Data, v.Loaded, v.Versions = nil, nil, false, nil
 					v.NotFound = isNotFound(err)
 					v.Err = errorText(err)
+					if v.NotFound && f.Missing != nil {
+						f.Missing(p, key)
+					}
 				}
 			})
 			return

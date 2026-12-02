@@ -190,6 +190,9 @@ type Notice struct {
 	// change ID or, for user memory, the entry in registry.db's log.
 	Target string `json:"target,omitempty"`
 	Change string `json:"change,omitempty"`
+	// Dock: an open_page chip whose page docked in the chat at once
+	// (SPEC 5.9); without it, the chip's Open docks it.
+	Dock bool `json:"dock,omitempty"`
 	// Edits are a memory_refreshed chip's edits.
 	Edits []MemoryDiff `json:"edits,omitempty"`
 	// Note is a memory chip's line under its text, such as that the edit

@@ -654,6 +654,11 @@ func queryError(err error) error {
 	return errors.New(msg)
 }
 
+// ParamName reports whether s can be a named parameter, as the
+// validator checks a filter's param: the page notices check them too
+// (P3-10).
+func ParamName(s string) bool { return paramName(s) }
+
 // paramName reports whether s can be a named parameter (2.2): a letter,
 // then letters, digits or _.
 func paramName(s string) bool {
