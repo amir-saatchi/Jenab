@@ -32,6 +32,17 @@ type Table struct {
 	Page     int // the page shown, from 0
 	PageSize int
 	Sort     Sort // the sort the rows are in
+	// Actions are the view's row actions, in its order, as the kit's
+	// RowAction: their index is what FormService.RowAction takes (P3-09).
+	Actions []RowAction
+}
+
+// RowAction is a row action as the table shows it: its label, whether it
+// takes many rows, and whether it deletes (shown as destructive).
+type RowAction struct {
+	Label  string
+	Bulk   bool
+	Delete bool
 }
 
 // ManyRows is a Table's Total when its count took too long: it shows
@@ -125,6 +136,9 @@ func (r *Runner) table(ctx context.Context, v *view.View, t *view.Table, args []
 		return nil, "", err
 	}
 	out := &Table{Page: page, PageSize: size, Sort: sort, Columns: make([]Column, len(t.Columns))}
+	for _, a := range t.RowActions {
+		out.Actions = append(out.Actions, RowAction{Label: a.Label, Bulk: a.Bulk, Delete: a.Delete})
+	}
 	for i, c := range t.Columns {
 		out.Columns[i] = Column{Field: c.Field, Label: cmpOr(c.Label, c.Field), Format: cmpOr(c.Format, FormatText),
 			Options: formatOptions(c.FormatOptions), Align: c.Align}

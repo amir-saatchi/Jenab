@@ -1,6 +1,24 @@
 package kit
 
-import "golang.org/x/text/unicode/bidi"
+import (
+	"github.com/egoist/mygo/ui"
+	"golang.org/x/text/unicode/bidi"
+)
+
+// dirText is ui.Text showing s in its own direction, as dir="auto": a
+// Persian s is shaped right to left, and its lines start on the right of
+// its box.
+func dirText(c *Context, s string) Element {
+	t := ui.Text(c, s)
+	if RightToLeft(s) {
+		t.Direction(ui.RightToLeft)
+	}
+	return t
+}
+
+// Paragraph is text that wraps, in its own direction: a Persian page
+// description starts on the right.
+func Paragraph(c *Context, s string) Element { return dirText(c, s) }
 
 // RightToLeft reports whether s reads right to left: whether its first
 // strong character, by its Unicode bidi class, is right to left (R or AL:

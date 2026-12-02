@@ -162,7 +162,7 @@ func Bar(c *Context, fn func()) Element {
 // Title is a bar's or a row's main line: medium weight, one line cut with
 // an ellipsis, in the direction of its words.
 func Title(c *Context, s string) Element {
-	return ui.Text(c, s).FontWeight(500).SingleLine().Shrink(1)
+	return dirText(c, s).FontWeight(500).SingleLine().Shrink(1)
 }
 
 // Muted is a second line under a title, or any quiet text: small, in the

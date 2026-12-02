@@ -85,6 +85,18 @@ type Shell struct {
 	// so the panel lists the folder again.
 	Folder map[id.Project]string
 	Rev    map[id.Project]int
+
+	// Undocked is called after something docked was closed or replaced,
+	// so what was open there can close too; nil for nothing. The Stores
+	// close the pages no chat docks any more (OpenPages.Keep).
+	Undocked func()
+}
+
+// undocked calls Undocked.
+func (s *Shell) undocked() {
+	if s.Undocked != nil {
+		s.Undocked()
+	}
 }
 
 // NewShell is the shell as the app starts.
@@ -121,11 +133,15 @@ func (s *Shell) ToggleRight(t RightTab, narrow bool) {
 // Dock shows d next to the chat. Docking into a chat with nothing docked
 // hides the chat list again.
 func (s *Shell) Dock(c ChatRef, d Docked) {
-	if _, ok := s.Open[c]; !ok {
+	old, ok := s.Open[c]
+	if !ok {
 		s.ListShown = false
 	}
 	s.Open[c] = d
 	s.Drawer[c] = false
+	if ok && (old.Kind != d.Kind || old.Key != d.Key) {
+		s.undocked()
+	}
 }
 
 // Close closes what is docked next to the chat.
@@ -133,6 +149,7 @@ func (s *Shell) Close(c ChatRef) {
 	delete(s.Open, c)
 	s.ChatHidden[c] = false
 	s.Drawer[c] = false
+	s.undocked()
 }
 
 // Prune drops what the shell keeps for the chats of project p not in keep
@@ -152,6 +169,7 @@ func (s *Shell) Prune(p id.Project, keep []id.Chat) {
 			delete(s.Open, c)
 		}
 	}
+	s.undocked()
 }
 
 // CloseFile closes key wherever it is open in project, as after a delete.
@@ -167,6 +185,7 @@ func (s *Shell) closeDocked(p id.Project, kind, key string) {
 			delete(s.Open, c)
 		}
 	}
+	s.undocked()
 }
 
 // Swap moves the project's dock to the other side.

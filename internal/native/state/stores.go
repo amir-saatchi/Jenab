@@ -55,6 +55,11 @@ type API struct {
 	Memory ProjectMemoryAPI
 	// Links is the Links tab's saved links (P3-11); nil shows none.
 	Links LinksAPI
+	// Views, Configs and Forms are what the page screen runs, reads and
+	// writes through (P3-09); nil shows no page.
+	Views   ViewsAPI
+	Configs PageConfigAPI
+	Forms   FormsAPI
 }
 
 // Toast is a message for the window's toasts: a project notice, or an
@@ -92,6 +97,8 @@ type Stores struct {
 	Hosts    *Hosts
 	Exports  *Exports
 	Pages    *Pages
+	// OpenPages are the saved pages open next to the chats (P3-09).
+	OpenPages *OpenPages
 	// Updates is the update status (TASK-059); main gives its API.
 	Updates *Updates
 	// Toasts wait for the window to show them; the kit takes them with
@@ -170,6 +177,16 @@ func NewStores(api API, post Post) *Stores {
 	if s.Pages.memory == nil {
 		s.Pages.memory, _ = api.Projects.(ProjectMemoryAPI)
 	}
+	s.OpenPages = NewOpenPages(api.Views, api.Configs, api.Forms, post,
+		func(t Toast) { s.Toasts = append(s.Toasts, t) },
+		func(ref ChatRef, page string) { s.OpenPage(ref.Project, ref.Chat, page, "") })
+	// A page closes with its dock: closing it, docking another thing in its
+	// place, a deleted page or chat (P3-09 review).
+	s.OpenPages.docked = func(ref ChatRef, page string) bool {
+		d, ok := s.Shell.Open[ref]
+		return ok && d.Kind == "page" && d.Key == page
+	}
+	s.Shell.Undocked = func() { s.OpenPages.Keep(s.Shell.Open) }
 	go s.runReloads()
 	return s
 }
@@ -194,7 +211,7 @@ func (s *Stores) listed(p id.Project, chats []id.Chat, stamp int) {
 	keep := s.Nav.Keep(p, chats, shown, stamp)
 	s.Threads.Gone(p, keep)
 	s.Nav.Prune(p, keep)
-	s.Shell.Prune(p, keep)
+	s.Shell.Prune(p, keep) // closes the pages of the chats gone too
 	for _, fn := range s.OnPrune {
 		fn(p, keep)
 	}
@@ -248,14 +265,16 @@ func (s *Stores) Apply(name string, data any) {
 			s.Exports.Event(pr)
 		}
 	case app.EventConfigs:
-		// A deleted page closes in every chat (5.9). Pages are drawn from
-		// P3-10, which reads a changed one again.
+		// A deleted page closes in every chat (5.9); an open page that
+		// changed is read again, and the blocks whose views changed run
+		// again (P3-09).
 		if c, ok := data.(project.ConfigsChanged); ok {
 			for _, ch := range c.Changes {
 				if ch.Kind == store.KindPage && ch.Op == "delete" {
 					s.Shell.ClosePage(c.Project, ch.ID)
 				}
 			}
+			s.OpenPages.Changed(c)
 		}
 	case app.EventLinks:
 		if c, ok := data.(project.LinksChanged); ok {

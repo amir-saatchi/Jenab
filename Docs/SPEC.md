@@ -1070,8 +1070,8 @@ rows:
 | Field | Required | Description |
 |---|---|---|
 | `version`, `id`, `title`, `description` | as in 5.1 | |
-| `filters` | no | Page filters (5.2). Each one binds to the parameter of the same name in every block that has it. A block's own filter for that parameter is hidden on the page |
-| `actions` | no | Buttons in the page header, as in 5.6, plus `open_page` and `open_form` |
+| `filters` | no | Page filters (5.2). Each one binds to the parameter of the same name in every block that has it. A block's own filter for that parameter is hidden on the page. A filter shown by a `filter` block is left out of the header |
+| `actions` | no | Buttons in the page header, as in 5.6, plus `open_page` and `open_form`. Until Phase 4, `run_pipeline` says "Pipelines can't run yet." With `confirm` the page asks "<pipeline>?" or "<label>?" first, its Yes button named for the action |
 | `rows` | yes | A list of rows; each row is a list of 1–4 blocks |
 
 **Blocks:**
@@ -1083,14 +1083,14 @@ rows:
 | `text` | `text` (Markdown), `span` | Static text, rendered like chat Markdown, with no raw HTML |
 | `card` | `card` (title), `rows`, `span` | A titled frame around rows of blocks, e.g. a stat and a chart. Its rows follow the same rules, on a 12-column grid inside the card. A card can't contain a card |
 | `filter` | `filter` (the `param` of a page filter), `span` | Shows that page filter here, e.g. a search box above a table, instead of in the header |
-| `button` | `button` (label), one of `run_pipeline`, `open_page`, `open_form`; `tone`, `confirm`, `span` | The "already running" rule of 5.5 applies |
-| `image` | `image` (a bucket key), `alt`, `span` | Shown through `<img>`, as in 4.7 |
+| `button` | `button` (label), one of `run_pipeline`, `open_page`, `open_form`; `tone`, `confirm`, `span` | The "already running" rule of 5.5 applies. `confirm` and `run_pipeline` work as in the header's `actions` |
+| `image` | `image` (a bucket key), `alt`, `span` | Read through the bucket service as the file view reads a picture (4.7) and drawn by the kit, at most 480 px tall. A missing key, a file that is no picture, or one too large to show gives a warning in its place |
 
 - **Page header:** the page's `title`, `description`, filters and `actions` are drawn at the top, so pages don't need a heading block for their title.
 - **Writing data** stays with `form` views and row actions; `filter` blocks only set query parameters.
 
 - **Span:** 1–12 columns. The spans of a row add up to at most 12. A block without a span shares what the others leave: [`span: 8`, no span] gives 8 and 4, and when it doesn't divide, the first blocks get one more. If nothing is left for a block without a span, the row fails validation (P3-02).
-- **Narrow windows:** below about 900 px, rows stack into one column, and the chat becomes a drawer over the page (5.12).
+- **Narrow windows:** below about 900 px of window width, rows stack into one column, and the chat becomes a drawer over the page (5.12).
 - **No other layout:** no CSS and no positions. Simple shapes are what models write reliably (SPIKE-021).
 - **Where pages open:**
   - The right sidebar has four tabs: Pages, Pipelines (6.10), Files and Links. Saved views aren't listed; they are building blocks.
@@ -1104,6 +1104,7 @@ rows:
   - A new chat starts full width, or with its `default_page` (8.6). The dock side defaults to the project's last choice.
   - The same page can be open in several chats, each with its own filter values.
   - A page changed by another chat refreshes live. A deleted page closes, and the chat goes back to full width.
+  - Each block loads, refreshes and fails on its own. A page filter re-runs only the blocks that use it. A run that fails as a whole shows its error over the blocks, which keep what they showed, with *Refresh*. A page stops running when its dock closes (P3-09).
   - Every committed save, delete, undo or redo of a view or page sends `project:configs`, with the IDs, kinds, ops and new revisions, in commit order (P3-01).
 - **The agent knows the open page:** opening a page or changing its filters adds a notice to the chat (3.1), e.g. `[user opened page bitcoin: from_date = 2026-07-01]`, so questions like "why did this chart drop?" work.
 - **`open_page(id, filters)`:** the agent can open a page in its own chat, e.g. after building or changing it (8.1). It shows as a chip with *Open*, which docks the page.
@@ -1112,8 +1113,8 @@ rows:
 ### 5.10 Block registry and `stat`
 
 **Block registry:**
-- Each block type is one unit: a kit component in Go (5.8), a JSON Schema and a Go validator.
-  - Data blocks (saved views): `table`, `chart`, `stat`, `form`.
+- Each block type is one unit: a component in Go, in `internal/native/pages`, built from the kit (5.8), which `pages.Register` puts in the unit's `Component` slot; a JSON Schema; and a Go validator. A type with no component shows a warning in its place.
+  - Data blocks (saved views): `table`, `chart`, `stat`, `form`. A table's row actions reach the screen as `viewrun.Table.Actions` (label, bulk, delete), in the view's order.
   - Page blocks: `heading`, `text`, `card`, `filter`, `button`, `image`.
 - The page screen looks the type up in a registry. A new block type is added by registering one unit, with no change to pages.
   - The registry is `internal/view` (P3-02). A page-block type can't be named `span`, `rows` or another block's field, and a block's fields can't be block types.

@@ -19,6 +19,9 @@ filters:
   - { param: status, control: select, label: Status, options: { query: "SELECT DISTINCT status FROM big ORDER BY status" } }
 default_sort: { field: amount, direction: desc }
 rows_from: { table: big, key: id }
+row_actions:
+  - { label: Archive, set: { status: "done" } }
+  - { label: Delete, delete: true, confirm: true, bulk: true }
 columns:
   - { field: name, label: Name }
   - { field: amount, label: Amount, format: currency, format_options: { currency: USD, decimals: 2 } }
@@ -46,6 +49,10 @@ func TestTable(t *testing.T) {
 	t.Logf("10,000-row table, first page by amount desc, with its count: %v (block %v)", took, b.Took)
 	if tb.Total != bigRows || len(tb.Rows) != 50 || tb.PageSize != 50 || tb.Page != 0 || tb.Sort != (Sort{"amount", true}) {
 		t.Fatalf("total %d, %d rows, page size %d, page %d, sort %+v", tb.Total, len(tb.Rows), tb.PageSize, tb.Page, tb.Sort)
+	}
+	// Its row actions, as the table shows them (P3-09).
+	if !reflect.DeepEqual(tb.Actions, []RowAction{{Label: "Archive"}, {Label: "Delete", Bulk: true, Delete: true}}) {
+		t.Errorf("row actions %+v", tb.Actions)
 	}
 	if b.Notice != "" || len(b.Params) != 1 || b.Params[0] != "status" {
 		t.Errorf("notice %q, params %v", b.Notice, b.Params)

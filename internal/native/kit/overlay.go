@@ -39,7 +39,11 @@ func Dialog(c *Context, open *bool, title string, fn func()) Element {
 // Heading is a dialog's or a section's title, as shadcn's DialogTitle:
 // text-lg, semibold, a heading to assistive technology.
 func Heading(c *Context, title string) Element {
-	return ui.Text(c, title).FontSize(18).FontWeight(600).Role(ui.RoleHeading).Level(2)
+	h := dirText(c, title).FontSize(18).FontWeight(600).Role(ui.RoleHeading).Level(2)
+	if RightToLeft(title) {
+		h.AlignSelf(ui.End) // a Persian title starts on the right
+	}
+	return h
 }
 
 // AlertDialog asks about something important while *open, as shadcn's

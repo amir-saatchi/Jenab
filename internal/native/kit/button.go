@@ -17,7 +17,7 @@ const (
 // shadcn's. Clicked on it reports a click, or Enter or Space.
 func Button(c *Context, label string, v Variant) Element {
 	b := button(c, v).PaddingX(16)
-	return b.Children(func() { ui.Text(c, label).SingleLine() })
+	return b.Children(func() { dirText(c, label).SingleLine() })
 }
 
 // IconButton is a square button showing only icon: label names it for
