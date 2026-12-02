@@ -341,6 +341,21 @@ func Narrower(c *Context, e Element, w float32) bool {
 	return was
 }
 
+// LaidOutHeight is the height the last frame laid e out at, 0 before the
+// first, so a box can size what it holds by the room it has, as a page
+// its tables by its visible height. When the frame being painted lays e
+// out at another height, as after the window was resized, it asks for
+// another frame, which reads the new height.
+func LaidOutHeight(c *Context, e Element) float32 {
+	was := e.LayoutBounds().H
+	e.Draw(func(_ *ui.Painter, r ui.Rect) {
+		if r.H != was {
+			c.Invalidate()
+		}
+	})
+	return was
+}
+
 // ComposerKeys has the composer's text area send with Enter and break the
 // line with Shift+Enter: send gets the text and reports whether it sent
 // it, which clears the text. Escape calls escape, which reports whether it

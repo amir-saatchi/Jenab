@@ -905,11 +905,12 @@ An `ORDER BY` inside a table query is ignored and produces a validation warning.
 - Any shown column can sort the table, except `image` and `file` columns.
 - The count runs only when the page tells no total, with its own 2 s: after a full page, or a page cut by the 8 MiB result cap, which also shows a notice.
 - A page past the last shows the last.
+- Changing a page filter, or a block's own filter, shows the first page again (P3-12).
 - An `image` or `file` key that isn't in the bucket shows blank. When the bucket can't be checked within 2 s, all of them show blank, with a notice on the block.
 
-**Transfer and rendering** (SPIKE-022):
-- Rows reach a page as column names plus array rows, not objects. In SPIKE-022 that was 36 % smaller: a 500-row page was about 83 KB and took about 10 ms.
-- The table renders virtual rows. It scrolled 10,000 rows × 12 columns at 60 fps.
+**Transfer and rendering** (P3-12, measured on the six-block page of `internal/pagespeed` at 1280×800):
+- Rows come from a query worker over its pipe in a binary frame (column names, then rows of tagged values), at most `ResultCap`, and reach the page as Go values: no JSON and no webview. A 500-row page of 12 columns took 22–43 ms in Go with its count, under 50 ms, apart from rare stalls under load.
+- The table renders virtual rows: it builds only the rows in view, and 2 more on each side. On a page a table block shows at most 15 rows, fewer in a short window (5.9), and scrolls the rest itself. It scrolled 10,000 rows × 12 columns at 52–60 fps, about 8–9 ms of work a frame.
 
 **Formats:** `text`, `number`, `currency`, `percent`, `date`, `datetime`, `url`, `boolean`, `badge`, `image`, `file`. `image` and `file` expect a bucket key and show a thumbnail or a link, each opening the file view. Format options go in `format_options`, e.g. `{ currency: USD, decimals: 2 }`.
 
@@ -957,7 +958,7 @@ row_actions:
   - Zero and empty values are skipped. Negative values are an error shown on the block, naming the slice.
 - **Size rules** (P3-08, measured on MyGo's chart package). The runtime applies these from the data size; they aren't config fields.
   - **The 10,000-row limit** stays, with its notice. It holds back memory and query time, not drawing.
-  - **No downsampling.** A line keeps each pixel column's lowest and highest value, so its shape and peaks are exact at any width. Scatter draws every point. A 10,000-point line took 1.7 ms to draw and a 10,000-point scatter about 5 ms; on the GPU every chart stayed inside a 60 fps frame at p95, with new data every frame.
+  - **No downsampling.** A line keeps each pixel column's lowest and highest value, so its shape and peaks are exact at any width. Scatter draws every point. A 10,000-point line took 1.7 ms to draw and a 10,000-point scatter about 5 ms; on the GPU every chart stayed inside a 60 fps frame at p95, with new data every frame. On a six-block page (P3-12) the 10,000-point line chart's block was ready 27–39 ms after the click when warm, and drew within the page's 6–14 ms frames.
   - **No animation.** Dots on a line show only when there is room for them, about 12 px a point, decided at each width.
   - **Bar charts above 1,000 bars:** the first 1,000 bars, counting each series' bars, are shown, with a notice to aggregate in the query, like the 10,000-row notice. 1,000 bars took about 1 ms a frame; 10,000 bars took about 20 ms to resize, and at that size the bars are thinner than a pixel.
   - Resizing the window costs about 20 ms for any chart, most of it MyGo resizing the window's surface.
@@ -1092,6 +1093,7 @@ rows:
 - **Writing data** stays with `form` views and row actions; `filter` blocks only set query parameters.
 
 - **Span:** 1–12 columns. The spans of a row add up to at most 12. A block without a span shares what the others leave: [`span: 8`, no span] gives 8 and 4, and when it doesn't divide, the first blocks get one more. If nothing is left for a block without a span, the row fails validation (P3-02).
+- **Tables on a page** show at most 15 rows, and at most the rows that fit in 60 % of the page's visible height, but never under 6, then scroll the rest inside the block. The next block shows below a table, and the wheel scrolls the page once the table's rows end (P3-12).
 - **Narrow windows:** below about 900 px of window width, rows stack into one column, and the chat becomes a drawer over the page (5.12).
 - **No other layout:** no CSS and no positions. Simple shapes are what models write reliably (SPIKE-021).
 - **Where pages open:**

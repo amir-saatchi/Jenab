@@ -177,9 +177,9 @@ Numbers with "measured" come from the spikes and the Phase 1 bench.
 |---|---|---|
 | N-01 | Chat streams at 60 fps at 100 tokens/s, with key → paint under 50 ms while streaming (measured 14 ms, max 44 ms) | SPEC 5.8, SPIKE-022 |
 | N-02 | Opening a chat with 200 messages doesn't block input for more than 100 ms (measured 74–85 ms in the built app, only on the first open) | SPEC 5.8, P1-18 |
-| N-03 | Tables of 10,000 rows scroll at 60 fps; a 500-row page arrives from Go in under 50 ms (measured 8–10 ms) | SPEC 5.3 |
-| N-04 | A chart with 10,000 result rows draws in under 1 s (measured 126–333 ms with the size rules) | SPEC 5.4 |
-| N-05 | A page with 6 blocks paints in under 1.5 s | SPEC 5.9 |
+| N-03 | Tables of 10,000 rows scroll at 60 fps; a 500-row page arrives from Go in under 50 ms (measured 8–10 ms in SPIKE-022; in the native app 22–43 ms, scrolling at 52–60 fps, P3-12) | SPEC 5.3 |
+| N-04 | A chart with 10,000 result rows draws in under 1 s (measured 126–333 ms with the size rules; on a six-block page 27–39 ms warm, 71–195 ms cold, P3-12) | SPEC 5.4 |
+| N-05 | A page with 6 blocks paints in under 1.5 s (measured 49–81 ms warm, 136–254 ms cold, P3-12) | SPEC 5.9 |
 | N-06 | View queries time out after 2 s per block and never wait for the writer | SPEC 5.7, 7.1 |
 | N-07 | Cold start to first paint under 1.5 s, not counting the first start, when WebView2 makes its profile (measured 0.90–0.95 s) | SPIKE-022, P1-18 |
 | N-08 | A 5,000-row upsert with the change log takes under 1 s; undoing a 5,000-row run under 1 s (measured 0.3 s) | SPEC 2.6 |

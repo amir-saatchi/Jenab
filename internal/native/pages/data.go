@@ -44,7 +44,7 @@ func tableBlock(b Block) {
 		tv.state.ClearChosen()
 	}
 	spec := kit.TableSpec{Label: cmpOr(d.Block.Title, d.View), Rows: t.Rows, Total: t.Total, PageSize: t.PageSize,
-		State: kit.BlockState{Notice: d.Block.Notice}}
+		State: kit.BlockState{Notice: d.Block.Notice}, MaxHeight: TableHeight(s.view)}
 	for _, col := range t.Columns {
 		spec.Columns = append(spec.Columns, kit.BlockColumn{Field: col.Field, Label: col.Label,
 			Format: kit.CellFormat(col.Format), Options: formatOptions(col.Options), Align: align(col.Align)})

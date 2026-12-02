@@ -296,6 +296,10 @@ func run() (err error) {
 			win.Hide() // so a slow shutdown shows no frozen window
 		}
 	})
+	content := sh.View
+	if benchContent != nil {
+		content = benchContent(stores, content)
+	}
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title: appinfo.Name, Width: 1280, Height: 800,
@@ -305,7 +309,7 @@ func run() (err error) {
 			// buttons (TASK-063). macOS and Linux keep the system's until
 			// TASK-060.
 			TitleBarStyle: titleBarStyle(),
-			Content:       kit.View(sh.View),
+			Content:       kit.View(content),
 		})
 		win.SetWindowButtonsTheme(kit.ThemeSourceOf(live.Get().UI.Theme))
 		win.OnClose(func(e *mygo.CloseEvent) {
@@ -381,6 +385,11 @@ func notifier(win func() *mygo.Window, pub *app.Publisher) func(app.Notification
 // benchHook is set by a build with the bench tag (bench.go), to let
 // cmd/jenab-bench drive the app.
 var benchHook func(*state.Stores, state.Post, *mygo.Window)
+
+// benchContent is set by a build with the bench tag (bench_page.go): it
+// may draw the window's content otherwise than the shell does, as the
+// page screen alone for the page-speed benchmark (P3-12).
+var benchContent func(st *state.Stores, shell func(*kit.Context)) func(*kit.Context)
 
 // appNotify and updateService are the notifier and the updater, which the
 // bench build drives too (TASK-059).

@@ -382,7 +382,8 @@ func (s *OpenPages) ended(p *OpenPage, run int, err error) {
 }
 
 // SetFilter gives the page filter param a value, and runs again only the
-// blocks whose queries bind it.
+// blocks whose queries bind it, their tables from the first page, as
+// SetBlockFilter does: fewer rows may not reach the page shown (P3-12).
 func (s *OpenPages) SetFilter(ref ChatRef, param string, value any) {
 	p := s.Open[ref]
 	if p == nil || p.Page == nil {
@@ -393,6 +394,7 @@ func (s *OpenPages) SetFilter(ref ChatRef, param string, value any) {
 	for place, b := range p.Blocks {
 		if b.Block != nil && slices.Contains(b.Block.Params, param) {
 			only = append(only, place)
+			b.Table.Page = 0
 		}
 	}
 	// None binds it and none waits: a run would only stop the one on its

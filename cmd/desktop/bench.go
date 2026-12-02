@@ -84,6 +84,9 @@ func (k *memKeyring) Delete(name string) error {
 	return nil
 }
 
+// benchRoutes add more routes, from the bench's other files.
+var benchRoutes []func(*bench, *http.ServeMux)
+
 type bench struct {
 	st   *state.Stores
 	post state.Post
@@ -132,6 +135,9 @@ func startBench(st *state.Stores, post state.Post, win *mygo.Window) {
 	})
 	mux.HandleFunc("POST /file", b.file)
 	b.updateRoutes(mux)
+	for _, add := range benchRoutes {
+		add(b, mux)
+	}
 	mux.HandleFunc("POST /quit", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		go b.post(mygo.App.Quit)
@@ -142,14 +148,30 @@ func startBench(st *state.Stores, post state.Post, win *mygo.Window) {
 	go b.until(func() bool { return st.Projects.Loaded }, func() { mark("projects loaded") })
 }
 
-// ui runs fn on the UI thread and waits for it.
+// ui runs fn on the UI thread and waits for it, so the caller reads what
+// fn wrote only once it has finished. A UI thread that doesn't run it in
+// uiWait is stuck: the run failed, and benchStuck ends the bench app.
+// ui never returns while fn may still run (P3-12 review).
 func (b *bench) ui(fn func()) {
 	done := make(chan struct{})
 	b.post(func() { fn(); close(done) })
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(uiWait):
+		benchStuck(uiWait)
+		<-done
 	}
+}
+
+// uiWait is how long ui waits for the UI thread.
+var uiWait = 10 * time.Second
+
+// benchStuck says the UI thread didn't run a bench request in wait and
+// ends the app, a failed run: jenab-bench's request fails and it stops.
+// A variable for the test.
+var benchStuck = func(wait time.Duration) {
+	log.Printf("bench: the UI thread didn't run a request in %v; the run failed", wait)
+	os.Exit(3)
 }
 
 // until checks cond on the UI thread every millisecond, then runs then
@@ -317,8 +339,7 @@ func (b *bench) key(w http.ResponseWriter, r *http.Request) {
 	if ch != "" {
 		vk = int(ch[0] &^ 0x20) // the letter's key
 	}
-	cls, _ := syscall.UTF16PtrFromString("MyGoSurface")
-	surface, _, _ := procFindWindowEx.Call(b.win.NativeHandle(), 0, uintptr(unsafe.Pointer(cls)), 0)
+	surface := b.surface()
 	if surface == 0 {
 		http.Error(w, "no surface", http.StatusInternalServerError)
 		return
@@ -334,4 +355,12 @@ func (b *bench) key(w http.ResponseWriter, r *http.Request) {
 		procPostMessage.Call(surface, wmKeyUp, uintptr(vk), 1|3<<30)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// surface is the window's MyGo surface, which gets the keyboard and the
+// mouse; 0 when it has none.
+func (b *bench) surface() uintptr {
+	cls, _ := syscall.UTF16PtrFromString("MyGoSurface")
+	surface, _, _ := procFindWindowEx.Call(b.win.NativeHandle(), 0, uintptr(unsafe.Pointer(cls)), 0)
+	return surface
 }

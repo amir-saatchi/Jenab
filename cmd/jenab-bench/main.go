@@ -9,6 +9,11 @@
 //	go build -tags bench -o bin/jenab-bench-app.exe ./cmd/desktop
 //	go run ./cmd/jenab-bench -app bin/jenab-bench-app.exe
 //
+// With -page it measures the six-block page of internal/pagespeed instead
+// (P3-12): opening it, its table, its filter, resizing and memory.
+//
+//	go run ./cmd/jenab-bench -page
+//
 // Keep the app's window visible and leave the machine alone during a run:
 // a hidden window gets fewer frames.
 package main
@@ -58,6 +63,10 @@ func run() (err error) {
 	holdChat := flag.String("hold-chat", "History 200", "the chat -hold opens")
 	devTools := flag.Bool("dev-tools", false, "with -hold: turn the developer tools on; a message with \"use a tool\" in it gets two tool calls first")
 	gemini := flag.String("gemini", "", "with -hold: also connect Gemini with this model and make it the default, with the key in GEMINI_API_KEY, kept in the app's memory")
+	page := flag.Bool("page", false, "measure the six-block page of internal/pagespeed (P3-12) instead of the chat")
+	pageOpens := flag.Int("page-opens", 5, "with -page: times the page is opened")
+	surface := flag.String("surface", "page", "with -page: what the window draws while the page is docked: page, the page screen alone; shell, the app's shell (once it docks pages, P3-10)")
+	shots := flag.String("shots", "", "with -page: a folder for pictures of the window, the page open and scrolled")
 	flag.StringVar(&o.history, "history", "mixed", "what the 200-message chat's answers hold: "+strings.Join(historyKinds, ", "))
 	flag.Parse()
 	if !slices.Contains(historyKinds, o.history) {
@@ -96,7 +105,10 @@ func run() (err error) {
 	if err := h.writeSettings(model.url); err != nil {
 		return err
 	}
-	if err := h.seed(ctx, o.history, *withSamples); err != nil {
+	if *page && *surface == "page" {
+		h.surface = "page"
+	}
+	if err := h.seed(ctx, o.history, *withSamples, *page); err != nil {
 		return fmt.Errorf("seed: %w", err)
 	}
 	if err := os.MkdirAll(o.out, 0o755); err != nil {
@@ -105,6 +117,8 @@ func run() (err error) {
 	switch {
 	case *hold > 0:
 		return holdNative(o, o.app, h, *holdChat, *hold)
+	case *page:
+		return runPage(o, o.app, h, *pageOpens, *shots)
 	case *withSamples:
 		return runSamples(o, o.app, h)
 	default:

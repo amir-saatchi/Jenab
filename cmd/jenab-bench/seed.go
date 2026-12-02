@@ -14,6 +14,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
+	"github.com/amir-saatchi/jenab/internal/pagespeed"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/store"
 )
@@ -33,6 +34,10 @@ type home struct {
 	gemini string // a Gemini model the settings connect (-gemini), or ""
 	// devTools turns the developer tools on (-dev-tools).
 	devTools bool
+	// surface is what the window draws while a page is docked
+	// (JENAB_BENCH_SURFACE): "page" for the page screen alone, or "" for
+	// the shell.
+	surface string
 }
 
 func (h home) env() []string {
@@ -42,6 +47,7 @@ func (h home) env() []string {
 		"APPDATA=" + filepath.Join(h.dir, "roaming"),
 		"TEMP=" + filepath.Join(h.dir, "temp"),
 		"TMP=" + filepath.Join(h.dir, "temp"),
+		"JENAB_BENCH_SURFACE=" + h.surface,
 	}
 }
 
@@ -83,8 +89,9 @@ func (h home) writeSettings(modelURL string) error {
 }
 
 // seed makes the project "Bench" with its chats, before the app starts.
-// kind is what the 200-message chat holds (historyKinds).
-func (h home) seed(ctx context.Context, kind string, withSamples bool) error {
+// kind is what the 200-message chat holds (historyKinds). withPage adds
+// the page-speed page and its data (internal/pagespeed).
+func (h home) seed(ctx context.Context, kind string, withSamples, withPage bool) error {
 	p := h.paths()
 	if err := os.MkdirAll(p.Root, 0o755); err != nil {
 		return err
@@ -105,6 +112,11 @@ func (h home) seed(ctx context.Context, kind string, withSamples bool) error {
 		return err
 	}
 	defer pr.Release()
+	if withPage {
+		if err := pagespeed.Fill(ctx, pr.DB.DB); err != nil {
+			return fmt.Errorf("the page: %w", err)
+		}
+	}
 	titles := []string{busyChat}
 	for i := range otherChats {
 		titles = append(titles, fmt.Sprint("Call ", i+1))

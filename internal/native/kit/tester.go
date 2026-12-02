@@ -87,6 +87,22 @@ var roles = map[string]ui.Role{
 	"link": ui.RoleLink,
 	// P3-11: the Links tab's rows.
 	"treeitem": ui.RoleTreeItem,
+	// P3-12: a table block's rows.
+	"table": ui.RoleTable,
+}
+
+// RoleBounds is where the element named name in role (as HasRole) was
+// laid out in the last frame: x, y, width and height in points.
+func RoleBounds(tt *Tester, role, name string) (x, y, w, h float32, ok bool) {
+	r, known := roles[role]
+	if !known {
+		return 0, 0, 0, 0, false
+	}
+	a, found := tt.AccessByRole(r, name)
+	if !found {
+		return 0, 0, 0, 0, false
+	}
+	return a.Bounds.X, a.Bounds.Y, a.Bounds.W, a.Bounds.H, true
 }
 
 // WindowsButtons gives the tester's window the room of Windows 11's

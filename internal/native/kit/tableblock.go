@@ -62,7 +62,33 @@ type TableSpec struct {
 	// OpenLink opens a url cell's link, which SafeLink allows; nil opens
 	// it in the system.
 	OpenLink func(url string)
+	// MaxHeight is the most the table takes, with its headings and its
+	// border, as TableRowsHeight gives it; 0 for no limit. In a parent
+	// that scrolls, as a page, a table with no limit is as tall as all its
+	// rows and builds every one each frame; with one it scrolls its rows
+	// itself and builds only those in view (P3-12). A table with fewer
+	// rows stays as tall as they are.
+	MaxHeight float32
 }
+
+// A TableBlock's table: rows of tableRowHeight under tableHeadHeight of
+// headings and the line under them, in a border of 1 px. The headings
+// are MyGo's ui.Table header, its theme's Space(8), 32 px in the kit's
+// themes; TestTableRowsHeight checks the sum.
+const (
+	tableRowHeight  = 36
+	tableHeadHeight = 32 + 1
+	tableFrame      = tableHeadHeight + 2
+)
+
+// TableRowsHeight is the height of a TableBlock's table that shows n
+// rows whole and no more: its headings, the rows and its border. Give it
+// as MaxHeight.
+func TableRowsHeight(n int) float32 { return float32(n)*tableRowHeight + tableFrame }
+
+// TableRowsIn is how many whole rows a TableBlock's table shows when it
+// is h tall, under its headings: 0 when not one fits.
+func TableRowsIn(h float32) int { return max(int((h-tableFrame)/tableRowHeight), 0) }
 
 // TableSort is how a TableBlock's rows are sorted: by the column of
 // Field, ascending unless Descending.
@@ -154,7 +180,9 @@ const (
 //     the table acts on them.
 //   - Loading, an error, a notice and no rows show by the state.
 //
-// The table grows in its parent; give the block a height.
+// The table grows in its parent; give the block a height, or, in a parent
+// that scrolls, cap the table with MaxHeight, so that it scrolls its own
+// rows and builds only those in view.
 func TableBlock(c *Context, st *TableState, spec TableSpec) TableResult {
 	res := TableResult{Action: -1}
 	if st.chosen == nil {
@@ -197,7 +225,7 @@ func rowsTable(c *Context, st *TableState, spec TableSpec, bulk bool, size int, 
 	k := TokensOf(c)
 	page := c.Theme()
 	cols := tableColumns(c, spec, bulk)
-	st.rows.Selected, st.rows.RowHeight = &st.cursor, 36
+	st.rows.Selected, st.rows.RowHeight = &st.cursor, tableRowHeight
 	st.rows.Label = func(i int) string { return rowLabel(c, spec, i) }
 	st.rows.HeaderCell = func(_ ui.Element, col int) {
 		switch id := cols[col].ID; id {
@@ -239,6 +267,9 @@ func rowsTable(c *Context, st *TableState, spec TableSpec, bulk bool, size int, 
 				Children(func() { tableCell(c, st, spec, cols[col].ID, row, col, bulk, res) })
 		})
 		table.Label(spec.Label).Direction(dir).Grow(1).MinHeight(144).Border(1, k.Border).Radius(Radius * 0.8)
+		if spec.MaxHeight > 0 {
+			table.MaxHeight(spec.MaxHeight)
+		}
 	})
 }
 

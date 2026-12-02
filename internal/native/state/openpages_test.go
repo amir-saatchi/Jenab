@@ -340,6 +340,32 @@ func TestOpenPagesBlockFilterAndTableRunOneBlock(t *testing.T) {
 	}
 }
 
+// A page filter runs its tables from the first page, keeping their sort:
+// a filter that leaves fewer rows could leave a table past its end
+// (P3-12 review). A block that doesn't bind the filter keeps its page.
+func TestOpenPagesFilterStartsTablesAtTheFirstPage(t *testing.T) {
+	f := newPageFixture(t)
+	p := f.open(t, "")
+	f.answer(f.views.last(), allPlaces)
+	until(t, f.l, func() bool { return !p.Blocks["1.0.0.0"].Loading && !p.Blocks["0.0"].Loading })
+	sort := &viewrun.Sort{Field: "date", Desc: true}
+	for _, place := range []string{"0.0", "1.0.0.0"} {
+		f.store.SetTable(f.ref, place, viewrun.TableRequest{Page: 7, Sort: sort})
+		f.answer(f.views.last(), map[string][]string{place: allPlaces[place]})
+		until(t, f.l, func() bool { return !p.Blocks[place].Refreshing })
+	}
+
+	f.store.SetFilter(f.ref, "coin", "BTC")
+	r := f.views.last()
+	req := r.req.Blocks["1.0.0.0"]
+	if !slices.Equal(r.req.Only, []string{"1.0.0.0"}) || req.Table.Page != 0 || req.Table.Sort == nil || *req.Table.Sort != *sort {
+		t.Fatalf("the filter ran %v with %+v; want 1.0.0.0 from page 0, sorted", r.req.Only, req)
+	}
+	if got := p.Blocks["0.0"].Table.Page; got != 7 {
+		t.Fatalf("a block that doesn't bind coin went to page %d, want 7", got)
+	}
+}
+
 func TestOpenPagesDropsAnswersOfAStoppedRun(t *testing.T) {
 	f := newPageFixture(t)
 	p := f.open(t, "")

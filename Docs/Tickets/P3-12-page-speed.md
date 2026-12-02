@@ -1,6 +1,6 @@
 # P3-12 — Page speed: six blocks in under 1.5 s
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 3 (Phase 3)
 **Needs:** P3-09
 **Requirements:** N-03, N-04, N-05
@@ -16,3 +16,21 @@ Measure Phase 3's numbers in the native app and keep them in tests: a page with 
 
 ## Done when
 - The six-block page paints in under 1.5 s, or the report shows what takes the time and a fix is filed.
+
+## Result
+Done on 2026-12-02. Report: [P3-12-report](reports/P3-12-report.md).
+
+- **Speed:** a page of six blocks over 10,000 rows shows every block filled 49–81 ms after the click when warm, and 136–254 ms cold, against the 1.5 s goal. The page has a 500-row table of 12 columns, a 10,000-point line chart, a stat, a bar chart, a form and a text block, with a page filter. Measured on the SPIKE-022/SPIKE-048 laptop at 1280×800. "Shown" is the end of the first frame whose build saw every block filled, found by polling.
+- **The fix:** inside the page's scroll, the table block laid out and built all 500 rows every frame. That held scrolling at 17 fps and the app at 650 MB after the page closed. A table on a page now shows at most 15 rows, fewer in a short window (60 % of the visible height, at least 6), and scrolls the rest itself. Afterwards:
+  - scrolling ran at 52–60 fps;
+  - a filter change took about 40–80 ms;
+  - memory after close was about 320 MB;
+  - a 500-row table page took 22–43 ms in Go;
+  - the 10,000-point chart's block took about 30 ms warm.
+- **Kit:** `kit.TableRowsHeight`, `TableRowsIn`, `TableSpec.MaxHeight` and `LaidOutHeight`. A page filter now starts the tables it reruns from the first page.
+- **Tools:** `go run ./cmd/jenab-bench -page` (the app built with `-tags bench`) reruns the measures and fails when the page shows the wrong data. `TestPageSpeed` and `TestPageTableCap` keep the content, the cap and loose limits in CI.
+- **Left for later:**
+  - Rerun the bench with `-surface shell` now that pages dock in the shell (P3-10).
+  - The memory explanations are hypotheses; a 100-cycle run or a heap profile would test them.
+  - At 640×480 the 6-row floor leaves 29 px of the next block showing.
+- **Review:** four Medium points (the bench counted failed blocks as filled; the cap trapped the wheel in short windows; report numbers; copied kit sizes) and six Low ones are fixed.

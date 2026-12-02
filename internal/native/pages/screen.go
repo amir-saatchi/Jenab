@@ -20,6 +20,30 @@ import (
 // picture.
 const PictureHeight = 480
 
+// A table block on a page shows at most TableRows rows, then scrolls its
+// own rows, so it builds only those in view: as tall as all its rows, a
+// 500-row page built every row each frame and scrolled at about 17
+// frames a second (P3-12). In a short window it shows fewer, at most
+// tableShare of the page's visible height but never under MinTableRows,
+// so the next block shows below it and the wheel, which turns the
+// innermost scroller that can still move, reaches it once the table's
+// rows end.
+const (
+	TableRows    = 15
+	MinTableRows = 6
+	tableShare   = 0.6
+)
+
+// TableHeight is the most a table block's table takes on a page whose
+// rows are shown view high, 0 before the first frame laid them out.
+func TableHeight(view float32) float32 {
+	rows := TableRows
+	if view > 0 {
+		rows = min(TableRows, max(MinTableRows, kit.TableRowsIn(view*tableShare)))
+	}
+	return kit.TableRowsHeight(rows)
+}
+
 // Screen draws the open pages.
 type Screen struct {
 	st  *state.Stores
@@ -29,6 +53,10 @@ type Screen struct {
 	charts map[blockKey]*chartView
 	forms  map[blockKey]*formView
 	md     map[blockKey]*kit.Markdown
+
+	// view is how high the page drawn now shows its rows, as the last
+	// frame laid them out; the tables take their height from it.
+	view float32
 }
 
 // blockKey is a block of the page open next to a chat: its place, or ""
@@ -77,7 +105,9 @@ func (s *Screen) View(c *kit.Context, p id.Project, ch id.Chat, d state.Docked, 
 			}
 		})
 	})
-	kit.Scroll(c).Grow(1).Shrink(1).MinHeight(0).Children(func() {
+	scroll := kit.Scroll(c).Grow(1).Shrink(1).MinHeight(0)
+	s.view = kit.LaidOutHeight(c, scroll)
+	scroll.Children(func() {
 		kit.Column(c).Gap(24).Padding(24).AlignItems(kit.Stretch).Children(func() {
 			switch {
 			case pg.Err != "":
