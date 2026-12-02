@@ -1,6 +1,6 @@
 # P3-14 — The `save_link` tool
 **Type:** Feature
-**Status:** Open
+**Status:** Done
 **Gate:** 3 (Phase 3)
 **Needs:** P3-11
 **Requirements:** R-72
@@ -24,3 +24,14 @@ The agent saves a source it used with `save_link(url, title, note, tags)`, and t
 - Tool tests: a new link, the same URL again (merge keeps the user's note), an unsafe URL refused, and undo of the turn.
 - The scenario passes on the reference models with 3 reps, or the failures are recorded.
 - The report lists the SPEC lines to change (8.1, 8.6).
+
+## Result
+Done on 2026-12-02. Report: [P3-14-report](reports/P3-14-report.md).
+
+- **Tool:** `save_link(url, title, note, tags)` sits next to `fetch_page`, for every chat and subagent. It saves through `SaveLink` with `Merge` and the turn's message source. The save is in the change log, is undone with its turn, and updates the Links tab at once. There is no approval card and no network call, and the call can carry the turn's answer.
+- **Saving again:** a URL saved already is updated. A title given replaces the title, tags are added, and a note is saved only when the link has none, so the user's note stays. The result gives the link's ID, whether it was new, and what it replaced, added and kept, from the link before and after the save.
+- **Safety:** the agent saves only http and https URLs with a host, and mailto URLs. Other schemes, a missing scheme or host, a backslash, and a user name before the host are refused with a message the model can act on. The store refuses a user name or password for every link, so the user's dialog does too. Hosts stay as written.
+- **Size:** the tool adds 799 characters to every tool list, or 1,054 with its `answer` argument; tests bound both.
+- **Scenarios:** `scenarios/links` reads a canned page and saves it (L1), and saves a user's link again with a title (L2).
+- **Live runs:** with the final code, gemini-3.5-flash-lite, mistral-large-4 and claude-haiku-5-5 each pass 6/6, every turn ending on the save in 2 requests. Before the fix, Haiku replaced the user's note in 4 of 6 runs. Haiku cost $0.0092 over all three rounds.
+- **Review:** two Medium points (the user's note and tags weren't protected; userinfo URLs were accepted) and six Low ones are fixed.

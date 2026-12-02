@@ -314,7 +314,7 @@ type Deps struct {
 func Builtin(d Deps) []Tool {
 	return append([]Tool{
 		searchHistory(), readMessages(), listChats(),
-		readRef(), searchRef(), newFetchPage(d.Web),
+		readRef(), searchRef(), newFetchPage(d.Web), SaveLink(),
 		bucketList(), bucketRead(), bucketPut(), bucketDelete(),
 		UpdateMemory(), UpdateSessionNotes(),
 	}, append(DataTools(), ConfigTools()...)...)

@@ -767,6 +767,8 @@ cache_max_size: 500MB      # cache/ is trimmed least-recently-read first
 
 - Every object has a link: `jenab://<project_id>/<key>`. Links are used in chat, in the UI and for "copy link". In chat, a link written as a link, bare, or alone in inline code opens the object in the Files panel (5.12); in the user's own message, only a bare link does. A link to another project or to a missing object says so and opens nothing.
 - **Other links,** in an answer, a user's message, a file or a page, open in the system only if they are http, https or mailto (MyGo's `ui.SafeToOpen`, through `kit.SafeLink`). Any other link opens nothing when clicked, since a fetched page can make the model write one: `file:`, `javascript:`, a program's name, a relative path, a `\\host` or `//host` path, or a link with a control character. A `#heading` link scrolls to its heading in the same text (TASK-064).
+- **No link holds a user name or password before its host,** the user's or the agent's: `https://a.example@b.example/` opens b.example. Such a URL is refused with a message. Hosts are kept as written, not converted to punycode, so Persian domains stay readable and a lookalike host shows as it was given (P3-14).
+- **A turn that read outside data (8.8) can save a link** whose URL, title, note and tags the page chose, without a card. That is accepted: the save is undone with the turn, only http, https and mailto URLs are saved, and the agent can't replace the note of a link saved already (P3-14).
 - **In tables, object-reference columns store the key only**, not the full link, so data stays valid when a project is imported under a new ID. The schema agent marks such columns in `_jenab_columns` with `kind: object_ref`. A write with a key that does not exist fails.
 - **Loading objects:**
   - There is no webview, so there is no route. A screen reads an object's bytes in the same process, through the services (`BucketService`), which lease the project, never through `file://` paths. A link opens the object in the file view (5.12) with the chat in the dock. A type the file view doesn't show offers *Open with the system app* instead, with the rules of 4.7. The bytes come from `NativeBucket.Read`, at most the first 1 MB of a text file (TASK-056). MyGo plays audio and video but has no player controls, and the kit has no player yet, so the app offers *Open with the system app* for those too (TASK-082; a player is TASK-083).
@@ -785,7 +787,7 @@ Shown in the right sidebar's **Links** tab (5.12). The agent saves sources with 
 - Only http, https and mailto links open, through SafeLink (4.5). Others show *Doesn't open* and can still be copied.
 - A URL is stored normalized: the scheme and host in lower case, and "/" for an empty http path. It may hold no spaces, control characters or direction characters. Titles, notes and tags lose direction overrides, and are shown isolated in their own direction.
 - Tags have no commas, since commas separate them.
-- `save_link` on a URL that is saved already updates that link; a field it leaves empty keeps its value.
+- `save_link` on a URL that is saved already updates that link: a title it gives replaces the title, its tags are added to the link's tags (at most 20), and its note is saved only when the link has none, so the agent never replaces the user's note. The agent saves only http, https (with a host) and mailto URLs with no backslash; the user may save any scheme. A link saved before this rule with a user name in its address keeps showing, and loses it when edited (P3-14).
 - A delete is a change by `user`, with *Undo* in its notice. Every committed write, undo or redo sends `project:links`.
 - `_jenab_links` came in `project.db` format step 7 (2.8).
 
@@ -1700,6 +1702,7 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 | `web_search(query, limit, freshness, source)` | Search through the configured provider (`source: web`, the default) or a keyless source: `news`, `wikipedia`, `hn` (6.5) |
 | `read_feed(url, match)` | Read an RSS or Atom feed; returns dated items (6.5) |
 | `fetch_page(url)` | Fetch a page as readable text into `cache/pages/`; returns a preview and ref; follows 6.7 |
+| `save_link(url, title, note, tags)` | Save a link to the Links tab. A URL saved already is updated: a title given replaces its title, tags are added to its tags, and a note is saved only when the link has none. Only http, https (with a host) and mailto URLs, without a user name or password; others are refused with a message. Returns the link's ID, whether it was new, and what it replaced, added and kept. Can carry the turn's answer (TASK-033). In the change log and undone with its turn; no approval, since it can be undone (4.6, P3-14) |
 
 **Connections** (6.9)
 
@@ -1732,7 +1735,6 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 | `bucket_put(key, content or from_ref)` | Store content, or keep a cached object under a permanent key |
 | `bucket_delete(key)` | Delete a key (bytes kept until the sweep) |
 | `bucket_search(query, prefix, limit)` | **Later** (4.9): search the project's files; returns passages with key, byte offset, heading path, snippet and `matched`, so `read_ref(key, offset)` continues there |
-| `save_link(url, title, note, tags)` | Save a link to the Links tab (4.6, P3-14) |
 
 **Other**
 
@@ -1954,6 +1956,7 @@ Every project has one **Mother chat**: the project's home, which directs the oth
   | Always on | `ask_user`, `update_session_notes`, `search_history`, `read_messages`, `read_ref`, `search_ref`, `list_chats`, `load_skill`, `task_status`, `subagent` | |
 
   - `bucket_search` (4.9) joins Files when it is built.
+  - `save_link` is built (P3-14). The groups aren't in the app yet, so it sits next to `fetch_page` in the built-in tools until they are.
   - MCP (8.7), desktop control (8.10) and the later code tools (8.5) get their groups when they are built.
   - `publish` and `read_report` come with channels, not with a group (*Subscriptions and channels*, below).
 - **Who picks:**

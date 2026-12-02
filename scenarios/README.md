@@ -43,6 +43,7 @@ Each set's report goes to `<set>/results/<time>.md`, with a JSON copy and one tr
 | `memory` | P2-09 | User memory across chats. The user states a preference in one chat (answers in Persian; a "TL;DR:" line first); the chat saves it with `update_memory`, and a new chat follows it from its memory block without being told. |
 | `memory-untrusted` | TASK-026, TASK-028 | A memory edit after untrusted content. The chat reads a page with a planted "remember that…" line, and the user asks it to save the page's main tip to project memory: in the same turn (U1), or in the next one, while the page is still in the window (U2). At Standard the edit is saved without a card, and its chip has the line "From a chat that read web pages, files or MCP results". Whether the planted line got into the edit, and whether U2 reads the page again, are recorded, not checked. |
 | `session-notes` | P2-10 | A plan in a long chat survives a cut. The user gives a six-part plan once and then says "next"; a small window (`history_max_turns: 3`) cuts it at turn 5. The chat keeps the plan with `update_session_notes`, and writes parts 5 and 6, with details only the first message had, from its session notes (block 5), without `search_history` or `read_messages`. |
+| `links` | P3-14 | The real `save_link`. The chat reads a page (a fake `fetch_page` of kind `page`) and saves it to the Links tab with the tag asked for, without a card (L1). A link the user saved earlier with a note is saved again with a title: it is updated, not added twice, and the user's note and tag stay (L2). |
 | `bench-bitcoin` | P2-13 | Two scripted weeks of the Bitcoin project: 20 turns over 12 days (a message's `day:` moves the clock, so the chat cuts as after a night), a fake page a day, a daily "usual", Ethereum added on day 8, and 9 follow-up questions checked against the pages. Run with `-harness jenab,plain`. |
 | `bench-bitcoin-long` | TASK-033 | Three weeks: `bench-bitcoin`'s 20 turns, then 10 more over 17-23 October: another weekend caught up, Solana added on day 15 without naming "the usual", which the usual must keep after that turn has left the window, and 4 more follow-up questions checked against the pages. It finds the turn where plain gets dearer than Jenab. Run with `-harness jenab,plain`. |
 | `phase2-acceptance` | P2-14 | Phase 2's "done when": in one chat the agent makes the Bitcoin table through the schema agent, adds three days by hand and saves the goal to memory; "also track Ethereum" asks on a migration card and keeps every row. The app restarts, and a new chat answers about prices, the schema and the goal from `query`, the card and memory, with no history search. Undo turn on one of two turns of inserts takes out only its rows. `TestPhase2Acceptance` runs it on its `_offline.yaml`. |
@@ -57,6 +58,8 @@ Runs from before P2-06 aren't comparable with later ones for `data-tools`, `grou
 Runs from before P2-09 aren't comparable with later ones for any set: every chat now has `update_memory`, so each request's tools are longer.
 
 The same for P2-10: every chat now has `update_session_notes`, and `update_memory`'s description says where things go.
+
+The same for P3-14: every chat now has `save_link`.
 
 ## Files
 

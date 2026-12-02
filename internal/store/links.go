@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -70,8 +71,10 @@ func LinkTarget(lid string) string { return "link:" + lid }
 
 // LinkSave is a save of one link. With ID "" it adds a link; a URL saved
 // already is ErrLinkTaken, unless Merge, as save_link does, which then
-// updates that link's title, note and tags. With an ID it edits that link,
-// its URL too.
+// updates that link as an agent may (SPEC 4.6): a title given replaces
+// its title, tags given are added to its tags, and a note is taken only
+// when the link has none, so the user's note stays. With an ID it edits
+// that link, its URL too.
 type LinkSave struct {
 	ID     string
 	URL    string
@@ -87,6 +90,12 @@ type LinkWrite struct {
 	Link   Link      `json:"link"` // after a save, before a delete
 	Op     string    `json:"op"`   // save or delete; "" when it changed nothing
 	Change id.Change `json:"change,omitempty"`
+	// Added: the save added a new link, rather than updating one or
+	// changing nothing (save_link says which, P3-14).
+	Added bool `json:"added,omitempty"`
+	// Before is the link as it was before a save that found it, changed
+	// or not; nil for a new link and for a delete.
+	Before *Link `json:"before,omitempty"`
 }
 
 // ErrLinkTaken is a save of a URL that another saved link has. It matches
@@ -160,8 +169,8 @@ func CleanLink(s LinkSave) (LinkSave, error) {
 // NormalLinkURL is how a URL is saved, so one address is one link: the
 // scheme and the host in lower case, and an http or https URL with no
 // path gets "/", as https://Example.com is https://example.com/. The rest
-// stays as written. A URL that doesn't parse, or has no scheme, is a
-// *LinkError.
+// stays as written. A URL that doesn't parse, has no scheme, or has a
+// user name or password before its host is a *LinkError.
 func NormalLinkURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	switch {
@@ -183,14 +192,17 @@ func NormalLinkURL(raw string) (string, error) {
 		end = len(rest)
 	}
 	auth, tail := rest[:end], rest[end:]
-	user, host := "", auth
-	if i := strings.LastIndex(auth, "@"); i >= 0 {
-		user, host = auth[:i+1], auth[i+1:]
+	if strings.Contains(auth, "@") {
+		// https://trusted.example@evil.example/ goes to evil.example: a
+		// user name or password before the host only hides where a link
+		// goes (P3-14).
+		return raw, linkErr("A URL has no user name or password: remove the part before the @ in its address.")
 	}
+	host := auth
 	if (scheme == "http" || scheme == "https") && !strings.HasPrefix(tail, "/") {
 		tail = "/" + tail
 	}
-	return scheme + "://" + user + strings.ToLower(host) + tail, nil
+	return scheme + "://" + strings.ToLower(host) + tail, nil
 }
 
 // isBidi tells the direction embeddings, overrides and isolates (U+202A
@@ -342,25 +354,26 @@ func SaveLinkTx(tx *sql.Tx, s LinkSave) (LinkWrite, error) {
 	case same != nil && cur != nil && same.ID != cur.ID, same != nil && cur == nil && !s.Merge:
 		return LinkWrite{}, fault("%w: %s", ErrLinkTaken, s.URL)
 	case same != nil && cur == nil:
-		// Merge, as save_link: what the save leaves empty stays as it is,
-		// so the agent saving a source again keeps the user's title, note
-		// and tags.
+		// Merge, as save_link: the agent saving a source again never
+		// takes away what the user wrote. A title given replaces the
+		// title; tags are added to the link's; a note is kept when the
+		// link has one (P3-14).
 		cur = same
 		if s.Title == "" {
 			s.Title = cur.Title
 		}
-		if s.Note == "" {
+		if cur.Note != "" {
 			s.Note = cur.Note
 		}
-		if len(s.Tags) == 0 {
-			s.Tags = cur.Tags
+		if s.Tags, err = unionTags(cur.Tags, s.Tags); err != nil {
+			return LinkWrite{}, err
 		}
 	}
 	next := Link{ID: id.New(), URL: s.URL, Title: s.Title, Note: s.Note, Tags: s.Tags, CreatedBy: s.Source, CreatedAt: now()}
 	if cur != nil {
 		next.ID, next.CreatedBy, next.CreatedAt = cur.ID, cur.CreatedBy, cur.CreatedAt
 		if sameLink(cur, &next) {
-			return LinkWrite{Link: *cur}, nil
+			return LinkWrite{Link: *cur, Before: cur}, nil
 		}
 	}
 	if err := putLink(tx, next); err != nil {
@@ -370,7 +383,31 @@ func SaveLinkTx(tx *sql.Tx, s LinkSave) (LinkWrite, error) {
 	if err != nil {
 		return LinkWrite{}, err
 	}
-	return LinkWrite{Link: next, Op: "save", Change: cid}, nil
+	w := LinkWrite{Link: next, Op: "save", Change: cid, Added: cur == nil}
+	if cur != nil {
+		w.Before = cur
+	}
+	return w, nil
+}
+
+// unionTags is a link's tags with more added after them, each kept once
+// as CleanLink keeps them (folded), at most MaxLinkTags.
+func unionTags(have, more []string) ([]string, error) {
+	out := slices.Clone(have)
+	seen := map[string]bool{}
+	for _, t := range have {
+		seen[FoldText(t)] = true
+	}
+	for _, t := range more {
+		if f := FoldText(t); !seen[f] {
+			seen[f] = true
+			out = append(out, t)
+		}
+	}
+	if len(out) > MaxLinkTags {
+		return nil, linkErr(fmt.Sprintf("A link has at most %d tags; this one has %d, so add at most %d.", MaxLinkTags, len(have), max(MaxLinkTags-len(have), 0)))
+	}
+	return out, nil
 }
 
 // DeleteLinkTx deletes a saved link in tx with its change-log entry, op

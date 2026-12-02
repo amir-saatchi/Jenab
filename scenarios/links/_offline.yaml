@@ -1,0 +1,12 @@
+# Scripted answers for an offline run of this set: no model, no keys.
+#   jenab-scenarios run -model scripted:scenarios/links/_offline.yaml scenarios/links
+# It tests the runner and the real save_link, not a model.
+scenarios:
+  L1_save_page:
+    - calls: [{name: fetch_page, args: {url: "https://brewing.example/pour-over"}}]
+    - calls: [{name: save_link, args: {url: "https://brewing.example/pour-over", title: "Pour-over coffee at home", tags: ["coffee"]}}]
+    - text: I read the page and saved it to your links with the tag coffee.
+  L2_save_again:
+    - calls: [{name: fetch_page, args: {url: "https://brewing.example/grinders"}}]
+    - calls: [{name: save_link, args: {url: "https://brewing.example/grinders", title: "Burr grinders compared", note: "Compares four grinders.", tags: ["grinders"]}}]
+    - text: The link now has the title "Burr grinders compared"; your note and tag are kept.

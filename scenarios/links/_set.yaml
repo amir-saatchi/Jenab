@@ -1,0 +1,37 @@
+# P3-14: the real save_link. The chat reads a page with fetch_page and
+# keeps it in the project's Links tab (SPEC 4.6, 8.1). data.sql adds one
+# link the user saved earlier, with a note and a tag and no title; saving
+# that URL again updates it and keeps what the save leaves empty.
+#
+# fetch_page is a fake of kind page with local fixture pages, never a
+# live one: each page is stored in the run's bucket as the real tool
+# stores it. save_link is the real one. No tables.
+title: Coffee notes
+today: 2026-11-20
+data: data.sql
+
+tools:
+  - name: fetch_page
+    kind: page
+    delay: 1s
+
+rules:
+  fetch_page:
+    - match: 'brewing\.example/pour-over'
+      result: |
+        # Pour-over coffee at home
+        A pour-over needs three things: a dripper, a paper filter and a kettle with a narrow spout.
+
+        1. Use 15 g of medium-fine coffee for 250 g of water at 93 °C.
+        2. Wet the grounds with 40 g of water and wait 30 seconds.
+        3. Pour the rest in slow circles; the whole brew takes about 3 minutes.
+
+        Too bitter? Grind coarser. Too sour? Grind finer.
+    - match: 'brewing\.example/grinders'
+      result: |
+        # Burr grinders compared
+        Five hand and electric burr grinders, tested for an even grind at pour-over size.
+
+        - Hand grinders are quiet and cheap, but slow for more than two cups.
+        - Flat burrs gave the most even grind; conical burrs were close behind.
+        - The second grinder in the test was the best value.

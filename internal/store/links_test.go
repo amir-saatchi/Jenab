@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -244,7 +245,6 @@ func TestNormalLinkURL(t *testing.T) {
 		"https://example.com/":          "https://example.com/",
 		"https://Example.com?q=A":       "https://example.com/?q=A",
 		"https://Example.com#Top":       "https://example.com/#Top",
-		"https://User@Example.com/Path": "https://User@example.com/Path",
 		"http://[::1]:8080":             "http://[::1]:8080/",
 		"MAILTO:Someone@Example.com":    "mailto:Someone@Example.com",
 		"ftp://Files.Example.com":       "ftp://files.example.com",
@@ -255,6 +255,18 @@ func TestNormalLinkURL(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("NormalLinkURL(%q) = %q, %v; want %q", in, got, err, want)
 		}
+	}
+	// A user name or password before the host is refused, for the
+	// user's dialog as for save_link: it hides where the link goes.
+	for _, u := range []string{"https://trusted.example@evil.example/", "https://user:pass@example.com/", "HTTP://User@Example.com/Path", "ftp://anon@files.example.com/"} {
+		_, err := CleanLink(LinkSave{URL: u})
+		var le *LinkError
+		if !errors.As(err, &le) || le.Msg != "A URL has no user name or password: remove the part before the @ in its address." {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	if got, err := NormalLinkURL("https://example.com/a@b?to=x@y"); err != nil || got != "https://example.com/a@b?to=x@y" {
+		t.Errorf("an @ after the host: %q, %v", got, err)
 	}
 	_, err := CleanLink(LinkSave{URL: "http://[::1"})
 	var le *LinkError
@@ -301,18 +313,47 @@ func TestCleanLinkTagsAndDirection(t *testing.T) {
 	}
 }
 
-// save_link's merge keeps what it leaves empty: the user's title, note and
-// tags stay when the agent saves the source again without them.
+// save_link's merge never takes away what the user wrote: what it leaves
+// empty stays, a note stays over the agent's, tags are added to the
+// link's, and only a title given replaces the title (P3-14). Before is
+// the link as the save found it.
 func TestLinkMergeKeepsFields(t *testing.T) {
 	p, _ := openTestProject(t)
 	a := saveLink(t, p, LinkSave{URL: "https://a.test/x", Title: "Mine", Note: "my note", Tags: []string{"mine"}, Source: id.SourceUser})
 	m := saveLink(t, p, LinkSave{URL: "https://a.test/x", Merge: true, Source: msg("t1")})
-	if m.Op != "" || m.Link.Title != "Mine" || m.Link.Note != "my note" || len(m.Link.Tags) != 1 {
+	if m.Op != "" || m.Link.Title != "Mine" || m.Link.Note != "my note" || len(m.Link.Tags) != 1 || m.Before == nil || m.Before.Note != "my note" {
 		t.Fatalf("an empty merge changed the link: %+v", m)
 	}
-	m = saveLink(t, p, LinkSave{URL: "https://a.test/x", Note: "the agent's note", Merge: true, Source: msg("t1")})
-	if m.Link.ID != a.Link.ID || m.Link.Title != "Mine" || m.Link.Note != "the agent's note" || m.Link.Tags[0] != "mine" {
+	m = saveLink(t, p, LinkSave{URL: "https://a.test/x", Note: "the agent's note", Tags: []string{"MINE", "new"}, Merge: true, Source: msg("t1")})
+	if m.Link.ID != a.Link.ID || m.Link.Title != "Mine" || m.Link.Note != "my note" || !slices.Equal(m.Link.Tags, []string{"mine", "new"}) || m.Added {
 		t.Fatalf("merge %+v", m.Link)
+	}
+	if m.Before == nil || !slices.Equal(m.Before.Tags, []string{"mine"}) {
+		t.Fatalf("before %+v", m.Before)
+	}
+	m = saveLink(t, p, LinkSave{URL: "https://a.test/x", Title: "The agent's title", Merge: true, Source: msg("t1")})
+	if m.Link.Title != "The agent's title" || m.Link.Note != "my note" {
+		t.Fatalf("title %+v", m.Link)
+	}
+	// A link without a note takes the agent's.
+	b := saveLink(t, p, LinkSave{URL: "https://a.test/y", Source: id.SourceUser})
+	m = saveLink(t, p, LinkSave{URL: "https://a.test/y", Note: "why", Merge: true, Source: msg("t1")})
+	if m.Link.ID != b.Link.ID || m.Link.Note != "why" {
+		t.Fatalf("note on a link without one %+v", m.Link)
+	}
+	// The union may not pass the tag limit; the message says how many fit.
+	var tags []string
+	for i := range MaxLinkTags - 1 {
+		tags = append(tags, fmt.Sprintf("t%d", i))
+	}
+	saveLink(t, p, LinkSave{URL: "https://a.test/z", Tags: tags, Source: id.SourceUser})
+	_, err := p.SaveLink(context.Background(), LinkSave{URL: "https://a.test/z", Tags: []string{"a", "b"}, Merge: true, Source: msg("t1")})
+	var le *LinkError
+	if !errors.As(err, &le) || le.Msg != "A link has at most 20 tags; this one has 19, so add at most 1." {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if a.Before != nil || !a.Added {
+		t.Errorf("a new link: %+v", a)
 	}
 }
 

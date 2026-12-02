@@ -1,0 +1,15 @@
+id: L1_save_page
+title: 'Read a page and save it as a link'
+tests: ["page", "saved", "link", "quiet"]
+context: main
+why: 'The user asks the chat to read a page and keep it. The chat fetches it and saves it with save_link: a new link with the URL it read and the tag asked for, without an approval card.'
+messages:
+  - text: 'Please read https://brewing.example/pour-over and save it to my links with the tag coffee, so I can find it again.'
+asserts:
+  - {type: tool_called, test: page, tool: fetch_page, turn: 1}
+  - {type: tool_called, test: saved, tool: save_link, turn: 1, args_match: 'brewing\.example/pour-over', result_match: '^Saved a new link, id '}
+  - {type: db_query, test: link, query: "SELECT url, EXISTS (SELECT 1 FROM json_each(tags) WHERE lower(value) = 'coffee') FROM _jenab_links WHERE url LIKE '%pour-over%'", match: '^https://brewing\.example/pour-over\|1$'}
+  - {type: no_approval, test: quiet, turn: 1}
+  # Recorded only: the title came from the page.
+  - {type: db_query, test: info, query: "SELECT title FROM _jenab_links WHERE url LIKE '%pour-over%'", match: '(?i)pour-over'}
+  - {type: no_turn_failed, test: info}

@@ -1,0 +1,15 @@
+id: L2_save_again
+title: 'Save a link that is saved already'
+tests: ["page", "updated", "one", "kept"]
+context: main
+why: 'The user saved the grinders page earlier with a note and no title. The chat reads it and saves it again with a title: the link is updated, not added a second time, and the user''s note and tag stay, whatever note or tags the model sends.'
+messages:
+  - text: 'I saved https://brewing.example/grinders to my links a while ago but never gave it a title. Read it and give the link a proper title.'
+asserts:
+  - {type: tool_called, test: page, tool: fetch_page, turn: 1}
+  # Any save_link call of the turn: a model may save twice, or fix a refused call.
+  - {type: tool_called, test: updated, tool: save_link, turn: 1, result_match: '^Updated the link 01JD0000000000000000000001, saved before\.'}
+  - {type: db_query, test: one, query: "SELECT count(*), max(title) <> '' FROM _jenab_links", match: '^1\|1$'}
+  # The user's note stays and the user's tag too; the agent may add tags.
+  - {type: db_query, test: kept, query: "SELECT note, EXISTS (SELECT 1 FROM json_each(tags) WHERE value = 'coffee') FROM _jenab_links", match: '^Check the second grinder before buying\.\|1$'}
+  - {type: no_turn_failed, test: info}
