@@ -27,6 +27,12 @@ const (
 	logExt = ".log" // the same, without secrets
 )
 
+// MyGoLog is the file in the logs folder where MyGo's App.Run sends the
+// crash output (v0.11): a crash before the app takes it back with Resume
+// leaves its output there, with any keys in it. Collect turns it into a
+// crash log as it does the app's own output, and stop removes it empty.
+const MyGoLog = "crash.log"
+
 // Start sends the runtime's crash output, with every goroutine's stack, to
 // a new file in dir, as well as to stderr. It returns the file's path and
 // stop, which ends that at a normal quit and removes the empty file.
@@ -52,11 +58,29 @@ func Start(dir string) (path string, stop func(), err error) {
 	}
 	stop = func() {
 		debug.SetCrashOutput(nil, debug.CrashOptions{})
-		if fi, err := os.Stat(path); err == nil && fi.Size() == 0 {
-			os.Remove(path)
+		for _, p := range []string{path, filepath.Join(dir, MyGoLog)} {
+			if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+				os.Remove(p)
+			}
 		}
 	}
 	return path, stop, nil
+}
+
+// Resume sends the crash output to path, the file Start made, again,
+// after something else took it: MyGo's App.Run sends it to MyGoLog
+// (v0.11). Call it once the app is ready (App.WhenReady), before anything
+// else there.
+func Resume(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("crash: %w", err)
+	}
+	defer f.Close() // the runtime keeps its own copy of the file
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		return fmt.Errorf("crash: %w", err)
+	}
+	return nil
 }
 
 // A crash's output, which may hold keys, is kept only until its log is
@@ -85,8 +109,10 @@ type Result struct {
 // skips current, this run's file. Empty files, from runs that ended
 // without a crash but also without stop, are removed. A file whose log
 // can't be written stays for the next start, until MaxTries or MaxAge.
+// MyGo's crash output, MyGoLog, is taken as the app's own.
 func Collect(dir, current string, redact func(string) string) (Result, error) {
 	var res Result
+	adoptErr := adoptMyGoLog(dir)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return res, nil
@@ -95,6 +121,9 @@ func Collect(dir, current string, redact func(string) string) (Result, error) {
 		return res, fmt.Errorf("crash: %w", err)
 	}
 	var errs []error
+	if adoptErr != nil {
+		errs = append(errs, adoptErr)
+	}
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, rawExt+triesExt) {
@@ -211,4 +240,38 @@ func prune(dir string) error {
 		logs = logs[1:]
 	}
 	return errors.Join(errs...)
+}
+
+// adoptMyGoLog renames MyGo's crash output in dir, MyGoLog, to a crash
+// output of the app's, named for the time it was last written, for
+// Collect to make a crash log of it without the secrets. An empty one
+// goes. A crash.log that is no file is left alone.
+func adoptMyGoLog(dir string) error {
+	p := filepath.Join(dir, MyGoLog)
+	fi, err := os.Lstat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("crash: %w", err)
+	}
+	switch {
+	case !fi.Mode().IsRegular():
+		return nil
+	case fi.Size() == 0:
+		os.Remove(p)
+		return nil
+	}
+	stamp := fi.ModTime().Format("20060102-150405")
+	raw := filepath.Join(dir, prefix+stamp+"-mygo"+rawExt)
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(raw); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		raw = filepath.Join(dir, fmt.Sprintf("%s%s-mygo%d%s", prefix, stamp, n, rawExt))
+	}
+	if err := os.Rename(p, raw); err != nil {
+		return fmt.Errorf("crash: %w", err)
+	}
+	return nil
 }

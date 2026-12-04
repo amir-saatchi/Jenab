@@ -396,8 +396,10 @@ func TestTheApprovalsPickerSetsTheLevel(t *testing.T) {
 		}
 		shows(t, x.tt, "Approvals: Auto")
 
-		// By the keyboard: Tab to the picker, Enter opens it, Home goes to
-		// the first level and Enter picks it.
+		// By the keyboard: Tab to the picker, Enter opens it, End and Up
+		// twice go to the first level and Enter picks it. Home would stop
+		// on the menu's disabled title, which the keys reach on Windows
+		// since MyGo v0.11.
 		for i := 0; i < 20 && !x.tt.Focused("Approvals: Auto"); i++ {
 			x.tt.Key(0, kit.KeyTab)
 			x.tt.Frame()
@@ -407,8 +409,10 @@ func TestTheApprovalsPickerSetsTheLevel(t *testing.T) {
 		}
 		x.tt.Key(0, kit.KeyEnter)
 		x.draw()
-		x.tt.Key(0, kit.KeyHome)
-		x.tt.Frame()
+		for _, key := range []kit.Key{kit.KeyEnd, kit.KeyUp, kit.KeyUp} {
+			x.tt.Key(0, key)
+			x.tt.Frame()
+		}
 		x.tt.Key(0, kit.KeyEnter)
 		x.until(t, "the level by the keyboard", func() bool { return x.st.Projects.Opened[x.p].Level == "strict" })
 		if got := x.f.Levels; len(got) != 2 || got[1] != "strict" {

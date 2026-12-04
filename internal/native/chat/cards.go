@@ -134,7 +134,7 @@ func (s *Screen) approvalCard(c *kit.Context, t *state.Thread, msg id.Message, i
 					v = kit.Outline
 				}
 				n++
-				if kit.Disable(kit.Button(c, o.Label, v).Key(string(o.Grant)), k.busy).Clicked() {
+				if kit.Disable(kit.Button(c.Key(string(o.Grant)), o.Label, v), k.busy).Clicked() {
 					answer(o.Grant)
 				}
 			}
@@ -159,7 +159,7 @@ func localTime(t *time.Time) *time.Time {
 }
 
 func windowButton(c *kit.Context, label string, busy bool) bool {
-	b := kit.SmallButton(c, kit.IconAppWindow, label, kit.Outline).Height(32).Key(label)
+	b := kit.SmallButton(c.Key(label), kit.IconAppWindow, label, kit.Outline).Height(32)
 	return kit.Disable(b, busy).Clicked()
 }
 
@@ -240,10 +240,10 @@ func (s *Screen) questionForm(c *kit.Context, t *state.Thread, msg id.Message, i
 				case !answered:
 					icon, tone, what = kit.IconCircleSlash, kit.Neutral, "not answered"
 				}
-				kit.Record(c, icon, tone, func() {
+				kit.Record(c.Key(it.Header), icon, tone, func() {
 					kit.Muted(c, it.Question+" ·")
 					kit.Text(c, what)
-				}).Key(it.Header)
+				})
 			}
 		})
 		return
@@ -658,7 +658,7 @@ func (s *Screen) undoTurn(c *kit.Context, t *state.Thread, turn int, rewind int6
 			if logic.IsRest(partly, redo) {
 				what = "the rest"
 			}
-			if kit.Disable(kit.SmallButton(c, nil, verb+" "+what, kit.Ghost).Key(verb), u.busy).Clicked() && !u.busy {
+			if kit.Disable(kit.SmallButton(c.Key(verb), nil, verb+" "+what, kit.Ghost), u.busy).Clicked() && !u.busy {
 				open(&redo)
 			}
 		}

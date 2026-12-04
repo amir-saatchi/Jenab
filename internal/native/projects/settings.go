@@ -143,13 +143,13 @@ func (s *Screens) hosts(c *kit.Context, p id.Project) kit.Element {
 		if len(hosts) > 0 {
 			kit.Column(c).Gap(8).AlignItems(kit.Stretch).Children(func() {
 				for _, h := range hosts {
-					kit.ItemRow(c, h, func() {
+					kit.ItemRow(c.Key(h), h, func() {
 						kit.Path(c, h).Grow(1).Shrink(1)
 						remove := kit.IconButton(c, kit.IconX, "Remove "+h, kit.Ghost).Size(28, 28)
 						if kit.Disable(remove, busy).Clicked() {
 							st.Hosts.Change(p, func(hs []string) []string { return state.WithoutHost(hs, h) }, s.hostDone(""))
 						}
-					}).Key(h)
+					})
 				}
 			})
 		}

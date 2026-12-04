@@ -135,8 +135,9 @@ func TestSplit(t *testing.T) {
 		width = 700
 		tt.Frame()
 		tt.Frame()
-		if div, _ = tt.AccessByRole(ui.RoleSplitter, ""); div.Bounds.X < 198 || div.Bounds.X > 202 {
-			t.Errorf("a wide side pane put the divider at %v", div.Bounds.X)
+		// The line's middle: MyGo v0.11 gives the divider a box 6 wide.
+		if div, _ = tt.AccessByRole(ui.RoleSplitter, ""); div.Bounds.X+div.Bounds.W/2 < 198 || div.Bounds.X+div.Bounds.W/2 > 202 {
+			t.Errorf("a wide side pane put the divider at %v", div.Bounds.X+div.Bounds.W/2)
 		}
 		// On the start edge.
 		width, start = 0, true

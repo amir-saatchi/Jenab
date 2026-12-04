@@ -102,6 +102,11 @@ func run() (err error) {
 	if crashErr != nil {
 		stopCrash = func() {}
 	}
+	// MyGo's App.Run sends the crash output to its own crash.log, which
+	// keeps the keys in it, until WhenReady takes it back (crash.Resume,
+	// TASK-084). That file is in this logs folder, where the next start
+	// makes a crash log of it without the secrets, not in MyGo's.
+	mygo.App.SetPath(mygo.PathLogs, paths.Logs)
 	settings, problems := config.LoadSettingsOrDefaults(paths.Settings)
 	defaultData := paths.DataFolder
 	paths = paths.WithDataFolder(settings.DataFolder)
@@ -301,6 +306,12 @@ func run() (err error) {
 		content = benchContent(stores, content)
 	}
 	mygo.App.WhenReady(func() {
+		// First, the crash output back from MyGo's crash.log.
+		if crashErr == nil {
+			if err := crash.Resume(crashFile); err != nil {
+				log.Warn("app: crashes go to crash.log until the next start", "err", err)
+			}
+		}
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title: appinfo.Name, Width: 1280, Height: 800,
 			MinWidth: 640, MinHeight: 480, // SPEC 5.12

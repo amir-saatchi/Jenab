@@ -69,7 +69,9 @@ func TestTableRowsHeight(t *testing.T) {
 			t.Errorf("TableRowsIn(TableRowsHeight(%d) - 1) = %d, want %d", n, got, n-1)
 		}
 	}
-	for _, n := range []int{4, 6, 15} {
+	// At most 12 rows, which show whole in capView's page: MyGo v0.11's
+	// bounds are only what shows.
+	for _, n := range []int{4, 6, 12} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			var st TableState
 			spec := capSpec("Rows", 100, 3, false)

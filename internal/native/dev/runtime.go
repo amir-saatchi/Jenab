@@ -54,7 +54,7 @@ func calls(c *kit.Context, rt *app.Runtime) {
 		body = func() {
 			kit.DataTable(c, "Providers", providerColumns, func() {
 				for i, p := range rt.Providers {
-					kit.DataRow(c, providerColumns, false, func(col int) {
+					kit.DataRow(c.Key(i), providerColumns, false, func(col int) {
 						switch col {
 						case 0:
 							kit.Text(c, p.Name).Shrink(1)
@@ -67,7 +67,7 @@ func calls(c *kit.Context, rt *app.Runtime) {
 						case 4:
 							kit.Text(c, ProviderState(p)).Shrink(1)
 						}
-					}).Key(i)
+					})
 				}
 			})
 		}
@@ -98,7 +98,7 @@ func (s *Screen) project(c *kit.Context, p *app.ProjectRuntime) {
 		if len(p.Work) > 0 {
 			kit.DataTable(c, "Work", workColumns, func() {
 				for _, w := range p.Work {
-					kit.DataRow(c, workColumns, false, func(col int) {
+					kit.DataRow(c.Key(w.ID), workColumns, false, func(col int) {
 						switch col {
 						case 0:
 							kit.Column(c).Gap(2).PaddingY(6).Shrink(1).MinWidth(0).Children(func() {
@@ -134,13 +134,13 @@ func (s *Screen) project(c *kit.Context, p *app.ProjectRuntime) {
 								stuck(c)
 							}
 						}
-					}).Key(w.ID)
+					})
 				}
 			})
 		}
 		kit.DataTable(c, "Writers", writerColumns, func() {
 			for _, w := range p.Writers {
-				kit.DataRow(c, writerColumns, false, func(col int) {
+				kit.DataRow(c.Key(w.File), writerColumns, false, func(col int) {
 					switch col {
 					case 0:
 						kit.Mono(c, w.File).Shrink(1)
@@ -163,7 +163,7 @@ func (s *Screen) project(c *kit.Context, p *app.ProjectRuntime) {
 							stuck(c)
 						}
 					}
-				}).Key(w.File)
+				})
 			}
 		})
 		kit.Text(c, "Queue: interactive · background requests waiting.").FontSize(12).TextColor(k.MutedForeground)
