@@ -137,6 +137,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-081](TASK-081-prune-hooks-stamp.md) | Pruning keeps what came after the chat list's read | Task | Done | 3 |
 | [TASK-082](TASK-082-mygo-0-10.md) | Move to MyGo v0.10.0 | Task | Done | 3 |
 | [TASK-083](TASK-083-file-view-player.md) | Play audio and video in the file view | Task | Open | 3 |
+| [TASK-084](TASK-084-mygo-0-11.md) | Move to MyGo v0.11.1 | Task | Done | 3 |
 
 ## Phase 1
 

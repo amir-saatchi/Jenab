@@ -11,7 +11,7 @@ The app is `cmd/desktop`, a native app on [MyGo](https://github.com/egoist/mygo)
 | Go | 1.27.3 or newer | `go.mod` needs Go 1.27.3; with `GOTOOLCHAIN=auto` (the default) Go downloads it on the first build |
 | Git | any recent | the build takes the commit from it |
 
-- MyGo comes through `go.mod`, pinned (v0.10.0), and its CLI is a `tool` there, so `go tool mygo` needs no install.
+- MyGo comes through `go.mod`, pinned (v0.11.1), and its CLI is a `tool` there, so `go tool mygo` needs no install.
 - No C compiler is needed (N-51): MyGo is pure Go. No Node, Bun or other JavaScript tool is needed either.
 - The app runs on Windows 11 only for now; macOS and Linux come with TASK-060.
 
@@ -95,7 +95,7 @@ go run ./cmd/jenab-bench -app bin/jenab-bench-app.exe
 - `-hold 1m` keeps the app up on a scratch profile, on a chat (`-hold-chat`), for checks by hand or with UI Automation. `-gemini <model>` with `-hold` connects one Gemini model with `GEMINI_API_KEY`, which counts against the key's requests. `-dev-tools` with `-hold` turns the developer tools on, and the fake model answers a message with "use a tool" in it with two `query` calls first, one of them failing. While it holds, the port takes `/state`, `/open`, `/send`, `/key`, `/front`, `/size` (the window's size, for the narrow layout under 900 px), `/shot` and `/quit`, and `POST /file?path=<file>` uploads a file into the open chat's project and opens it, with the chat in the dock. `POST /theme?s=light|dark|system` sets the theme as Settings does, with the window's buttons (TASK-063).
 - Screenshots in `bin/bench` can hold user-name paths; don't commit them.
 - Only one bench app runs at a time on a Windows account, whatever its profile: MyGo's single-instance check is per user. A second one, from another worktree too, hands its command line to the first, which shows its window, and exits. Check for a running `jenab-bench-app` first.
-- The crash log (TASK-067): `POST /panic?text=` posts a closure that panics, so the app ends with `crash-<time>-<pid>.raw` in the scratch profile's `logs`. The next start makes it a `.log` without the bench keys and shows *Jenab closed unexpectedly*. `GET /state` has `busy`, which the update restart waits for.
+- The crash log (TASK-067): `POST /panic?text=` posts a closure that panics, so the app ends with `crash-<time>-<pid>.raw` in the scratch profile's `logs`. The next start makes it a `.log` without the bench keys and shows *Jenab closed unexpectedly*. MyGo v0.11's `App.Run` sends the crash output to its own `crash.log` until the app takes it back at `WhenReady`; that file is in the same logs folder, and the next start makes a redacted log of it too (TASK-084). `GET /state` has `busy`, which the update restart waits for.
 
 ### Testing updates and the installer
 
@@ -154,4 +154,4 @@ A failure on any other model is recorded, not worked around. Fixes are made the 
 
 - Sign off every commit with `git commit -s` ([CONTRIBUTING](../CONTRIBUTING.md)).
 - `.gitattributes` normalizes line endings, so Windows and macOS checkouts give the same diffs.
-- MyGo is pinned in `go.mod` (v0.10.0). It is pre-v1 and releases often, so a move to a new version is its own change: it touches only `internal/native/kit` and `cmd/desktop` (CODE-OUTLINE 10), and the kit's tests must pass. Ask before downloading a new version.
+- MyGo is pinned in `go.mod` (v0.11.1). It is pre-v1 and releases often, so a move to a new version is its own change: it touches only `internal/native/kit` and `cmd/desktop` (CODE-OUTLINE 10), and the kit's tests must pass. Ask before downloading a new version.
