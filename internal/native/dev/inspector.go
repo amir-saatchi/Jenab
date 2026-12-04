@@ -179,7 +179,7 @@ func requests(c *kit.Context, v *app.TurnView, chosen int) (int, bool) {
 						names = append(names, t.Name)
 					}
 				}
-				row := kit.DataRow(c, requestColumns, i == chosen, func(col int) {
+				row := kit.DataRow(c.Key(i), requestColumns, i == chosen, func(col int) {
 					switch col {
 					case 0:
 						if kit.LinkButton(c, strconv.Itoa(i+1), fmt.Sprintf("Request %d", i+1)).Clicked() {
@@ -200,14 +200,14 @@ func requests(c *kit.Context, v *app.TurnView, chosen int) (int, bool) {
 							kit.Mono(c, strings.Join(names, ", ")).Shrink(1)
 						}
 					}
-				}).Key(i)
+				})
 				if row.Clicked() {
 					picked, ok = i, true
 				}
 				if r.Err != "" {
-					kit.DataSpan(c, func() {
+					kit.DataSpan(c.Key(fmt.Sprintf("err %d", i)), func() {
 						kit.Text(c, r.Err).TextColor(kit.TokensOf(c).Tone(kit.Red).Text)
-					}).Key(fmt.Sprintf("err %d", i))
+					})
 				}
 			}
 		})
@@ -224,7 +224,7 @@ func tools(c *kit.Context, ts []app.ToolView) {
 	kit.TitledCard(c, "Tool calls", "", func() {
 		kit.DataTable(c, "Tool calls", toolColumns, func() {
 			for i, t := range ts {
-				kit.DataRow(c, toolColumns, false, func(col int) {
+				kit.DataRow(c.Key(i), toolColumns, false, func(col int) {
 					k := kit.TokensOf(c)
 					switch col {
 					case 0:
@@ -244,7 +244,7 @@ func tools(c *kit.Context, ts []app.ToolView) {
 						}
 						kit.Mono(c, ref).TextColor(k.MutedForeground).Shrink(1)
 					}
-				}).Key(i)
+				})
 			}
 		})
 	})
@@ -274,7 +274,7 @@ func (s *Screen) blocks(c *kit.Context, v *app.TurnView, index int) {
 		kit.DataTable(c, "Context blocks", blockColumns, func() {
 			k := kit.TokensOf(c)
 			for i, b := range r.Blocks {
-				kit.DataRow(c, blockColumns, false, func(col int) {
+				kit.DataRow(c.Key(i), blockColumns, false, func(col int) {
 					switch col {
 					case 0:
 						kit.Text(c, strconv.Itoa(i+1)).TextColor(k.MutedForeground)
@@ -300,7 +300,7 @@ func (s *Screen) blocks(c *kit.Context, v *app.TurnView, index int) {
 							kit.Badge(c, b.Cache, cacheTones[b.Cache])
 						}
 					}
-				}).Key(i)
+				})
 			}
 			kit.DataFoot(c, blockColumns, func(col int) {
 				switch col {

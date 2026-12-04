@@ -75,9 +75,9 @@ func TestSidePanelNavItemsAndCount(t *testing.T) {
 			SidePanel(c, "Chats of Demo", func() {
 				Group(c, "Chats")
 				for _, name := range []string{"Mother", "Notes", persian} {
-					if NavItem(c, name, name == active, func() {
+					if NavItem(c.Key(name), name, name == active, func() {
 						Lines(c, name, "Last active 10:42", Neutral)
-					}).Key(name).Clicked() {
+					}).Clicked() {
 						active = name
 					}
 				}

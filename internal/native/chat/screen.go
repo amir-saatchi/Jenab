@@ -327,7 +327,7 @@ func (s *Screen) empty(c *kit.Context, t *state.Thread, mother bool) {
 		s.hello.View(c, hello(title))
 		kit.Row(c).Gap(8).Wrap().Children(func() {
 			for _, st := range logic.Starters {
-				if kit.Button(c, st, kit.Outline).Key(st).Clicked() {
+				if kit.Button(c.Key(st), st, kit.Outline).Clicked() {
 					s.st.Actions.Send(t.Project, t.Chat.ID, st, nil, func(_ id.Message, err error) { s.st.Error(err) })
 				}
 			}

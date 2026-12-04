@@ -279,7 +279,9 @@ func (m *Markdown) codeBlock(c *ui.Context, b *markdown.CodeBlockView) {
 			ui.Spacer(c)
 			m.copyButton(c, b)
 		})
-		b.Body(c)
+		// MyGo v0.11 sets 4 columns on the body itself; the kit's stops
+		// every 2 replace them.
+		b.Body(c).TabSize(CodeTabSize)
 	})
 }
 

@@ -96,6 +96,11 @@ func TestTheNarrowWindow(t *testing.T) {
 			t.Errorf("the rail is at %v, %v high", rx, rh)
 		}
 		shot(t, x, "narrow-left-overlay")
+		// The pointer leaves the project's tile, which opened under ☰:
+		// its tooltip would take the first Escape. MyGo v0.10 lost the
+		// tile's hover to its late Key, and showed no tooltip.
+		x.tt.Move(700, 400)
+		x.settle(nil)
 		x.escape()
 		if x.st.Shell.LeftOverlay || kit.HasRole(x.tt, "navigation", "Projects") {
 			t.Error("Escape did not close the left overlay")

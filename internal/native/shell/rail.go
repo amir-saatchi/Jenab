@@ -21,7 +21,7 @@ func (s *Shell) rail(c *kit.Context, place *state.Place, chats bool) {
 	}
 	kit.Rail(c, "Projects", func() {
 		for _, p := range st.Projects.List {
-			if kit.RailTile(c, p.Name, p.ID == open, func() { kit.TileFace(c, state.Initial(p.Name), true, p.ID == open) }).Key(string(p.ID)).Clicked() {
+			if kit.RailTile(c.Key(string(p.ID)), p.Name, p.ID == open, func() { kit.TileFace(c, state.Initial(p.Name), true, p.ID == open) }).Clicked() {
 				st.OpenProject(p.ID, "")
 			}
 		}
@@ -120,7 +120,7 @@ func (s *Shell) railChats(c *kit.Context, p id.Project, open id.Chat) {
 				}
 				mother := ch.Kind == chat.KindMother
 				active := ch.ID == open
-				tile := kit.RailTile(c, StatusLabel(title, it.State), active, func() {
+				tile := kit.RailTile(c.Key(string(ch.ID)), StatusLabel(title, it.State), active, func() {
 					if mother {
 						kit.IconFace(c, kit.IconDiamond)
 					} else {
@@ -134,7 +134,7 @@ func (s *Shell) railChats(c *kit.Context, p id.Project, open id.Chat) {
 					case chat.StateWaiting:
 						kit.Dot(c, kit.Amber)
 					}
-				}).Key(string(ch.ID))
+				})
 				if tile.Clicked() {
 					st.OpenChat(p, ch.ID)
 				}

@@ -16,7 +16,7 @@ func TestButton(t *testing.T) {
 	view := func(c *Context) {
 		Row(c).Gap(8).Children(func() {
 			for _, v := range []Variant{Default, Secondary, Outline, Ghost, Destructive} {
-				if Button(c, "Save", v).Key(v).Clicked() {
+				if Button(c.Key(v), "Save", v).Clicked() {
 					clicks++
 				}
 			}

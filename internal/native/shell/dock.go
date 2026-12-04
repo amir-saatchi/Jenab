@@ -162,10 +162,10 @@ func (s *Shell) pagesTab(c *kit.Context, p id.Project, ch id.Chat) {
 						title = it.ID
 					}
 					active := open.Kind == "page" && open.Key == it.ID
-					row := kit.NavItem(c, "Open the page "+title, active, func() {
+					row := kit.NavItem(c.Key(it.ID), "Open the page "+title, active, func() {
 						kit.Icon(c, kit.IconPagesTab).Size(16, 16).Shrink(0).TextColor(kit.TokensOf(c).MutedForeground)
 						kit.Lines(c, title, it.Description, kit.Neutral)
-					}).Key(it.ID)
+					})
 					if it.Description != "" {
 						kit.Tooltip(row, it.Description)
 					}
@@ -201,7 +201,7 @@ func (s *Shell) bottomBar(c *kit.Context, place *state.Place) {
 		}
 		kit.Spacer(c)
 		for _, p := range st.Bar.Paused() {
-			kit.StatusText(c, state.ProblemText(p), kit.Amber, p.LastProblem).Key(p.Name)
+			kit.StatusText(c.Key(p.Name), state.ProblemText(p), kit.Amber, p.LastProblem)
 		}
 		if m := st.Bar.Memory; m != nil {
 			tone := kit.Neutral

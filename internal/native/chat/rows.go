@@ -99,7 +99,7 @@ func (s *Screen) userRow(c *kit.Context, v *view, t *state.Thread, m jc.Message,
 					s.goTo(v, p.Quote.Message)
 				}
 			case p.Text != nil:
-				s.bubble(c, p.Text.Text, joining).Key(i)
+				s.bubble(c.Key(i), p.Text.Text, joining)
 			}
 		}
 		if joining {

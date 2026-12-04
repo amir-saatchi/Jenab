@@ -8,9 +8,11 @@ import (
 // The Apps entry (TASK-062): the installer writes the app's entry in
 // Windows' Installed apps under HKCU\Software\Microsoft\Windows\
 // CurrentVersion\Uninstall\<identifier>, with the version it installed.
-// MyGo's updater (v0.9.1, still so in v0.10.0) swaps the files but leaves
-// the entry, so after an update it showed the old version. Jenab brings
-// the version up to date at every start.
+// MyGo's updater up to v0.10.0 swaps the files but leaves the entry, so
+// after an update it showed the old version. Jenab brings the version up
+// to date at every start. From v0.11 the updater sets it too
+// (egoist/mygo#1952), but a copy built on v0.10.0 still updates with the
+// old updater.
 
 // appsEntry is the values of the entry the app reads and writes:
 // registry.Key's methods.

@@ -338,9 +338,18 @@ func TestPageTableCap(t *testing.T) {
 			r := newSpeedRig(t, w, h)
 			r.open()
 			r.frame() // the tables take their height from the page's last frame
+			// MyGo v0.11's bounds are only what shows, so the page scrolls
+			// the table's block to its top first, the wheel on the block's
+			// title.
+			_, by, _, _, _ := kit.RoleBounds(r.tt, "region", "Readings")
 			tx, ty, tw, th, ok := kit.RoleBounds(r.tt, "table", "Readings")
 			if !ok {
 				t.Fatal("no table Readings")
+			}
+			if top := float32(48 + 24); by > top {
+				r.tt.Scroll(tx+tw/2, (by+ty)/2, 0, by-top)
+				r.frame()
+				tx, ty, tw, th, _ = kit.RoleBounds(r.tt, "table", "Readings")
 			}
 			rows := kit.TableRowsIn(th + 0.5)
 			want := min(pages.TableRows, max(pages.MinTableRows, kit.TableRowsIn(0.6*float32(h-48))))

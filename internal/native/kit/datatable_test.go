@@ -14,7 +14,7 @@ func TestDataTable(t *testing.T) {
 			Button(c, "Before", Outline)
 			DataTable(c, "Tool calls", cols, func() {
 				for i, name := range []string{"fetch_url", persian} {
-					if DataRow(c, cols, i == chosen, func(col int) {
+					if DataRow(c.Key(i), cols, i == chosen, func(col int) {
 						switch col {
 						case 0:
 							if Button(c, itoa(i+1), Ghost).Label("Request " + itoa(i+1)).Clicked() {
@@ -25,7 +25,7 @@ func TestDataTable(t *testing.T) {
 						case 2:
 							Text(c, []string{"640 ms", "38 ms"}[i])
 						}
-					}).Key(i).Clicked() {
+					}).Clicked() {
 						chosen = i
 					}
 				}

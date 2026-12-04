@@ -237,7 +237,9 @@ func rowsTable(c *Context, st *TableState, spec TableSpec, bulk bool, size int, 
 		}
 	}
 	// The row chosen by the keys shows muted, as shadcn's selected row,
-	// not in the primary color.
+	// not in the primary color, with or without the focus: MyGo v0.11
+	// shows it in SurfacePressed without KeepAccent.
+	st.rows.KeepAccent = true
 	t := *page
 	t.Accent, t.InactiveAccent, t.AccentText = k.Muted, k.Muted, k.Foreground
 	labels := make([]string, len(spec.Columns))
@@ -328,8 +330,8 @@ func tableColumns(c *Context, spec TableSpec, bulk bool) []ui.TableColumn {
 // heading is a column's heading. A sortable column's is a button: a
 // click, or Enter or Space while it has the focus, sorts by it, ascending,
 // and again reverses the order, which an arrow shows and assistive
-// technology reads. MyGo v0.10.0's own sortable headings take only a
-// click, and Tab never reaches them (egoist/mygo#2146).
+// technology reads. It is the kit's own, in shadcn's look: MyGo's
+// sortable headings took only a click until v0.11 (egoist/mygo#2146).
 func heading(c *Context, st *TableState, col BlockColumn, align Align, res *TableResult) {
 	k := TokensOf(c)
 	title := func() {
@@ -381,12 +383,10 @@ func heading(c *Context, st *TableState, col BlockColumn, align Align, res *Tabl
 }
 
 // pressed reports a click on a button in a table's rows or headings, or
-// Enter while it has the focus. A table whose rows the keys move through
-// takes Enter from the buttons in it (MyGo v0.10.0, egoist/mygo#2145), so
-// they ask for it.
+// Enter or Space while it has the focus: since MyGo v0.11 the table
+// leaves Enter to the buttons in it (egoist/mygo#2145).
 func pressed(b Element) bool {
-	enter := b.Shortcut(0, ui.KeyEnter)
-	return b.Clicked() || enter
+	return b.Clicked()
 }
 
 func b2i(b bool) int {
@@ -433,7 +433,7 @@ func tableCell(c *Context, st *TableState, spec TableSpec, id string, row, col i
 		k := TokensOf(c)
 		ui.Row(c).Gap(4).Justify(ui.End).Grow(1).Children(func() {
 			for i, a := range spec.Actions {
-				b := button(c, Ghost).Height(28).PaddingX(10).FontSize(13).Key(i)
+				b := button(c.Key(i), Ghost).Height(28).PaddingX(10).FontSize(13)
 				if a.Destructive {
 					b.TextColor(k.Tone(Red).Text)
 				}
@@ -626,7 +626,7 @@ func bulkBar(c *Context, st *TableState, spec TableSpec, res *TableResult) {
 			if a.Destructive {
 				v = Destructive
 			}
-			b := button(c, v).Height(32).PaddingX(12).FontSize(13).Key(i).Label(a.Label + " chosen rows")
+			b := button(c.Key(i), v).Height(32).PaddingX(12).FontSize(13).Label(a.Label + " chosen rows")
 			b.Children(func() { ui.Text(c, a.Label).SingleLine() })
 			Disable(b, len(chosen) == 0 || over)
 			if over {
