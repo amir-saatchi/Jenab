@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
+	"github.com/amir-saatchi/jenab/internal/limit"
 	"github.com/amir-saatchi/jenab/internal/pagespeed"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -90,8 +92,9 @@ func (h home) writeSettings(modelURL string) error {
 
 // seed makes the project "Bench" with its chats, before the app starts.
 // kind is what the 200-message chat holds (historyKinds). withPage adds
-// the page-speed page and its data (internal/pagespeed).
-func (h home) seed(ctx context.Context, kind string, withSamples, withPage bool) error {
+// the page-speed page and its data (internal/pagespeed). data, when not
+// "", is SQL run on the project's database first, as a fixture.
+func (h home) seed(ctx context.Context, kind string, withSamples, withPage bool, data string) error {
 	p := h.paths()
 	if err := os.MkdirAll(p.Root, 0o755); err != nil {
 		return err
@@ -112,6 +115,12 @@ func (h home) seed(ctx context.Context, kind string, withSamples, withPage bool)
 		return err
 	}
 	defer pr.Release()
+	if data != "" {
+		_, err := store.Do(ctx, pr.DB.DB, limit.Interactive, func(tx *sql.Tx) (sql.Result, error) { return tx.ExecContext(ctx, data) })
+		if err != nil {
+			return fmt.Errorf("the data: %w", err)
+		}
+	}
 	if withPage {
 		if err := pagespeed.Fill(ctx, pr.DB.DB); err != nil {
 			return fmt.Errorf("the page: %w", err)

@@ -146,10 +146,10 @@ func TestCountingMarksQuota(t *testing.T) {
 		kind provider.ErrorKind
 		want bool
 	}{{provider.Quota, true}, {provider.RateLimited, false}, {provider.Overloaded, false}, {provider.BadRequest, false}} {
-		var n atomic.Int64
+		var n, lists atomic.Int64
 		var quota atomic.Bool
 		fp := fake.New(fake.Fail(&provider.Error{Kind: c.kind, Provider: "p", Status: 429}))
-		p, _ := counted(map[provider.Kind]provider.Factory{"k": fp.Factory()}, &n, &quota)["k"](provider.Connection{})
+		p, _ := counted(map[provider.Kind]provider.Factory{"k": fp.Factory()}, &n, &lists, &quota)["k"](provider.Connection{})
 		for range p.Stream(context.Background(), provider.Request{}) {
 		}
 		if quota.Load() != c.want || n.Load() != 1 {

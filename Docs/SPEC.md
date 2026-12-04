@@ -1882,6 +1882,14 @@ The scenario runner and the turn inspector use the real orchestrator, context bu
   - Scripted answers can stand in for a model, so a regression run needs no keys (TASK-013).
   - The SPIKE-021 config tasks and the Phase 2 benchmark (PROPOSAL 11) are scenario sets for it. `scenarios/views-and-pages` covers the config tools (P3-03).
   - The runner approves schema cards by itself, so a set that can change the schema also checks that the data stays.
+  - Scripted user steps run through the app's services as the screens call them, with no model (P3-13):
+    - `page` opens the chat's docked page, or the page its `id` names, or the newest page in the Pages tab; it sets filters by param or label, with relative dates such as `today-7d`;
+    - `form` saves an insert form on the open page, and `row_action` runs a row action on the row whose shown columns match, and confirms it;
+    - `undo: N` and `redo: N` run *Undo turn* and *Redo turn*.
+    - A step that names a page, field or column that isn't there fails. Each step waits until the app has no work left.
+    - A page step records the blocks it showed and the provider requests made meanwhile (requests and model lists), and `step_shows` asserts on that record.
+    - The steps read and write the chat's layout with the shell's own `ui_state` type (`internal/uistate`).
+  - `scenarios/phase3-acceptance` is Phase 3's acceptance set (P3-13), as `scenarios/phase2-acceptance` is Phase 2's (P2-14).
 - **Turn inspector** (in the app, behind *Settings → Developer*):
   - For each turn it shows:
     - the parts timeline

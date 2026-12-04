@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/agent"
+	"github.com/amir-saatchi/jenab/internal/app"
 	"github.com/amir-saatchi/jenab/internal/appinfo"
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
@@ -271,17 +272,26 @@ type run struct {
 	pm     *project.Manager
 	o      *agent.Orchestrator
 	stop   context.CancelFunc
+	// svc are the app's services over the same projects and orchestrator,
+	// for the steps on pages (P3-13).
+	svc app.Bound
 
 	pid   id.Project
 	cid   id.Chat   // the chat under test now
 	chats []id.Chat // the chats under test, in order: more with a new_chat message
 
-	// undos say what each undo message did, for the transcript.
+	// undos say what each undo or redo message did, for the transcript.
 	undos []string
+	// steps are what each step message did, for the transcript and
+	// step_shows.
+	steps []stepRecord
 
 	// requests counts every request the providers got, traced or not,
 	// such as Refresh memory's and titles'.
 	requests atomic.Int64
+	// lists counts the providers' model lists (Models), which page steps
+	// count as requests too (P3-13 review).
+	lists atomic.Int64
 	// quota is set when a provider answered with provider.Quota: its
 	// daily quota or credit is used up (TASK-048).
 	quota atomic.Bool
@@ -398,7 +408,7 @@ func (r *run) open(ctx context.Context) error {
 	if r.fp != nil {
 		backends = map[provider.Kind]provider.Factory{scriptedKind: r.fp.Factory()}
 	}
-	backends = counted(backends, &r.requests, &r.quota)
+	backends = counted(backends, &r.requests, &r.lists, &r.quota)
 	if r.opt.Examples {
 		if r.capture == nil { // a restart keeps what the run had
 			r.capture = &capture{}
@@ -429,6 +439,7 @@ func (r *run) open(ctx context.Context) error {
 		r.opt.Deps(&d)
 	}
 	r.o = agent.New(d)
+	r.svc = app.NewServices(app.Services{Orchestrator: r.o, Projects: r.pm, Registry: reg, Models: models, Log: r.opt.Log})
 	return nil
 }
 
@@ -575,9 +586,10 @@ func (r *run) history(ctx context.Context) error {
 	return nil
 }
 
-// counted wraps each backend so the run counts its requests, and marks
-// quota when one comes back with the provider layer's Quota kind.
-func counted(backends map[provider.Kind]provider.Factory, n *atomic.Int64, quota *atomic.Bool) map[provider.Kind]provider.Factory {
+// counted wraps each backend so the run counts its requests (n) and its
+// model lists (lists), and marks quota when one comes back with the
+// provider layer's Quota kind.
+func counted(backends map[provider.Kind]provider.Factory, n, lists *atomic.Int64, quota *atomic.Bool) map[provider.Kind]provider.Factory {
 	out := make(map[provider.Kind]provider.Factory, len(backends))
 	for k, f := range backends {
 		out[k] = func(c provider.Connection) (provider.Provider, error) {
@@ -585,7 +597,7 @@ func counted(backends map[provider.Kind]provider.Factory, n *atomic.Int64, quota
 			if err != nil {
 				return nil, err
 			}
-			return counting{p, n, quota}, nil
+			return counting{p, n, lists, quota}, nil
 		}
 	}
 	return out
@@ -594,8 +606,18 @@ func counted(backends map[provider.Kind]provider.Factory, n *atomic.Int64, quota
 type counting struct {
 	provider.Provider
 	n     *atomic.Int64
+	lists *atomic.Int64
 	quota *atomic.Bool
 }
+
+func (c counting) Models(ctx context.Context) ([]provider.ModelInfo, error) {
+	c.lists.Add(1)
+	return c.Provider.Models(ctx)
+}
+
+// calls are the provider calls of the run so far: requests and model
+// lists.
+func (r *run) calls() int64 { return r.requests.Load() + r.lists.Load() }
 
 func (c counting) Stream(ctx context.Context, req provider.Request) iter.Seq2[provider.Event, error] {
 	c.n.Add(1)
@@ -685,9 +707,19 @@ func (r *run) send(ctx context.Context) ([]sent, error) {
 		if !m.day.IsZero() {
 			r.day.Store(&m.day)
 		}
-		if m.Undo != 0 {
-			if err := r.undo(ctx, m.Undo); err != nil {
-				return out, fmt.Errorf("message %d: undo turn %d: %w", i+1, m.Undo, err)
+		if m.Undo != 0 || m.Redo != 0 {
+			turn, redo, what := m.Undo, m.Redo != 0, "undo"
+			if redo {
+				turn, what = m.Redo, "redo"
+			}
+			if err := r.undo(ctx, i+1, turn, redo); err != nil {
+				return out, fmt.Errorf("message %d: %s turn %d: %w", i+1, what, turn, err)
+			}
+			continue
+		}
+		if m.pageStep() {
+			if err := r.pageAct(ctx, i+1, m); err != nil {
+				return out, fmt.Errorf("message %d: %w", i+1, err)
 			}
 			continue
 		}
@@ -706,10 +738,53 @@ func (r *run) send(ctx context.Context) ([]sent, error) {
 	return out, idle()
 }
 
-// undo runs Undo turn on the record's turn: the chat under test that
-// holds it, at that chat's own turn. Conflicts, and a turn with nothing to
-// undo, are recorded; the turn's rows then stay, for the checks to see.
-func (r *run) undo(ctx context.Context, turn int) error {
+// stepHook, when set, is called as a step comes, before the wait
+// (waited false) and after it (true); for the test.
+var stepHook func(r *run, waited bool)
+
+// pageAct runs a form, row_action or page step, message i of the
+// scenario, and records it. It first waits until the app has no work
+// left, a chat title or a memory refresh after the last turn included,
+// so a late request of that work isn't counted as the step's. (The send
+// loop's idle covers the chat under test; this covers the whole app.)
+func (r *run) pageAct(ctx context.Context, i int, m Message) error {
+	if stepHook != nil {
+		stepHook(r, false)
+	}
+	if err := r.o.Wait(ctx); err != nil {
+		return err
+	}
+	if stepHook != nil {
+		stepHook(r, true)
+	}
+	var text, kind string
+	var err error
+	switch {
+	case m.Page != nil:
+		kind = "page"
+		text, err = r.pageStep(ctx, m.Page)
+	case m.Form != nil:
+		kind = "form"
+		text, err = r.formStep(ctx, m.Form)
+	case m.RowAction != nil:
+		kind = "row_action"
+		text, err = r.rowStep(ctx, m.RowAction)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", kind, err)
+	}
+	if m.Restart {
+		text = "After a restart.\n" + text
+	}
+	r.steps = append(r.steps, stepRecord{Index: i, Kind: kind, Text: text})
+	return nil
+}
+
+// undo runs Undo turn, or Redo turn, on the record's turn: the chat under
+// test that holds it, at that chat's own turn. It is message i. Conflicts,
+// and a turn with nothing to undo, are recorded; the turn's rows then
+// stay, for the checks to see.
+func (r *run) undo(ctx context.Context, i, turn int, redo bool) error {
 	p, err := r.pm.Open(ctx, r.pid)
 	if err != nil {
 		return err
@@ -733,20 +808,26 @@ func (r *run) undo(ctx context.Context, turn int) error {
 	if c == "" {
 		return fmt.Errorf("the chats have %d turns", base)
 	}
-	res, err := r.o.UndoTurn(ctx, r.pid, c, agent.UndoRequest{Turn: turn - base})
+	res, err := r.o.UndoTurn(ctx, r.pid, c, agent.UndoRequest{Turn: turn - base, Redo: redo})
+	what, kind := "Undo", "undo"
+	if redo {
+		what, kind = "Redo", "redo"
+	}
+	var line string
 	switch {
 	case errors.Is(err, store.ErrNothingToUndo):
-		r.undos = append(r.undos, fmt.Sprintf("Undo turn %d: nothing to undo", turn))
-		return nil
+		line = fmt.Sprintf("%s turn %d: nothing to %s", what, turn, kind)
 	case err != nil:
 		return err
 	case len(res.Conflicts) > 0:
-		r.undos = append(r.undos, fmt.Sprintf("Undo turn %d: not done, %d conflicts", turn, len(res.Conflicts)))
+		line = fmt.Sprintf("%s turn %d: not done, %d conflicts", what, turn, len(res.Conflicts))
 	case !res.Done:
-		r.undos = append(r.undos, fmt.Sprintf("Undo turn %d: not done", turn))
+		line = fmt.Sprintf("%s turn %d: not done", what, turn)
 	default:
-		r.undos = append(r.undos, fmt.Sprintf("Undo turn %d: done, %s", turn, res.Summary))
+		line = fmt.Sprintf("%s turn %d: done, %s", what, turn, res.Summary)
 	}
+	r.undos = append(r.undos, line)
+	r.steps = append(r.steps, stepRecord{Index: i, Kind: kind, Text: line + "\n"})
 	return nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/amir-saatchi/jenab/internal/id"
+	"github.com/amir-saatchi/jenab/internal/uistate"
 )
 
 // Docked is what the main area shows next to the chat. Files come first;
@@ -18,12 +19,12 @@ type Docked struct {
 	Filters string
 }
 
-// DockSide is the side the dock is on.
-type DockSide string
+// DockSide is the side the dock is on, as a chat's layout keeps it.
+type DockSide = uistate.Side
 
 const (
-	DockLeft  DockSide = "left"
-	DockRight DockSide = "right"
+	DockLeft  = uistate.SideLeft
+	DockRight = uistate.SideRight
 )
 
 // MinDock is the narrowest the dock gets, and the narrowest the main area
@@ -36,14 +37,15 @@ func ClampWidth(px, box float64) float64 {
 	return math.Max(MinDock, math.Min(px, box-MinDock))
 }
 
-// RightTab is the right sidebar's tab (SPEC 5.9).
-type RightTab string
+// RightTab is the right sidebar's tab (SPEC 5.9), as a chat's layout
+// keeps it.
+type RightTab = uistate.Tab
 
 const (
-	TabPages     RightTab = "pages"
-	TabPipelines RightTab = "pipelines"
-	TabFiles     RightTab = "files"
-	TabLinks     RightTab = "links"
+	TabPages     = uistate.TabPages
+	TabPipelines = uistate.TabPipelines
+	TabFiles     = uistate.TabFiles
+	TabLinks     = uistate.TabLinks
 )
 
 // MemoryFocus is a memory section to open for editing in the settings, the

@@ -1,0 +1,24 @@
+# P3-13: Phase 3 acceptance (PROPOSAL 9). The Bitcoin page opens without
+# any LLM involvement.
+#
+# A Phase 2-style Bitcoin project (data.sql: btc_prices, btc_news and
+# watch_keywords with two weeks of data, no views or pages). The chat
+# builds a page with the price, a chart, today's price, the news and the
+# keywords with a form and a delete row action, and opens it. The user
+# opens it from the Pages tab and sets its filter, adds a keyword with
+# the form and deletes one with the row action. The app restarts, and the
+# page opens again from the chat's layout with its filter value, with no
+# provider request. Undo turn on the turn that built it takes the page
+# away, Redo turn brings it back, and a migration renames a column the
+# views use; the page still opens.
+#
+# The steps on the page (page, form, row_action) call the app's services
+# as the page screen does; scenarios/README.md says how. "Refresh now"
+# (run_pipeline) waits for Phase 4.
+#
+# No fake tools: the real data and config tools, request_schema_change
+# and the built-in config-guide skill. No `today`: the data's dates count
+# back from the real day, so the runner's clock is the real one.
+title: Bitcoin tracker
+project_card: true
+data: data.sql

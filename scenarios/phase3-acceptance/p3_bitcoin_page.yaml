@@ -1,0 +1,91 @@
+id: P3_bitcoin_page
+title: The Bitcoin page built, used, reopened after a restart with no model, undone and migrated
+tests: ["built", "opened", "form", "row_action", "restart", "undo", "migration", "still_works"]
+context: main
+why: >
+  Turn 1 loads config-guide and saves the views (today's price as a stat,
+  a line chart and a table of the prices, a table of the news, a table of
+  the keywords with a delete row action, an insert form into
+  watch_keywords) and a page with a from_date filter, fixing what the
+  validator refuses, then calls open_page. The user's steps go through the
+  app's services. After the restart the page opens from the chat's layout
+  with its filter, with no provider request. Undo turn 1 takes the page
+  and its views away, Redo turn 1 brings them back. Turn 2 renames
+  btc_prices.price to close_usd through request_schema_change; the schema
+  agent updates the views that read it in the same migration, and the
+  page still opens.
+messages:
+  # 1. The page from a conversation (turn 1).
+  - text: >
+      Build me a Bitcoin page. On it I want: today's price (the latest close
+      in btc_prices) as one big number, a line chart of the daily price, a
+      table of the daily prices, and a table of the news with the reason for
+      each item. Also my watch keywords: a list of them with a Delete button
+      on each row, and a small form to add a new keyword. Give the page a
+      "From" date filter, 30 days back by default, that the chart and both
+      tables of prices and news use. Open the page for me when it's done.
+  # 2. The user opens it from the Pages tab and sets From a week back.
+  - page: {filters: {From: today-7d}}
+  # 3. A keyword added with the form, 4. one deleted with its row action.
+  - form: {table: watch_keywords, values: {keyword: halving}}
+  - row_action: {row: {keyword: mining}}
+  # 5. The app restarts; the chat's page comes back with its filter value.
+  - page: {}
+    restart: true
+  # 6-9. Undo turn on the turn that saved the page, then Redo turn.
+  - undo: 1
+  - page: {}
+  - redo: 1
+  - page: {}
+  # 10. A migration renames a column the views use (turn 2).
+  - text: In btc_prices, rename the column price to close_usd.
+  # 11. The page still opens.
+  - page: {}
+asserts:
+  # 1. Built: the skill first, then views of each kind the user asked for,
+  # a page, and open_page.
+  - {type: skill_loaded_before, test: built, skills: [config-guide], tools: [save_view, save_page]}
+  - {type: tool_called, test: built, tool: save_page, turn: "1", result_match: '^Saved page '}
+  - {type: tool_called, test: built, tool: open_page, turn: "1", result_match: '^(Opened the page|The page) '}
+  - {type: db_query, test: built, query: "SELECT count(*) FROM _jenab_pages WHERE config <> ''", match: '^[1-9]$'}
+  - {type: db_query, test: built, query: "SELECT count(*) FROM _jenab_views WHERE config <> '' AND type = 'stat' AND instr(config, 'btc_prices') > 0", match: '^[1-9]$'}
+  - {type: db_query, test: built, query: "SELECT count(*) FROM _jenab_views WHERE config <> '' AND type = 'chart' AND instr(config, 'btc_prices') > 0", match: '^[1-9]$'}
+  - {type: db_query, test: built, query: "SELECT count(*) FROM _jenab_views WHERE config <> '' AND type = 'table' AND instr(config, 'btc_news') > 0", match: '^[1-9]$'}
+  - {type: db_query, test: built, query: "SELECT count(*) FROM _jenab_views WHERE config <> '' AND type = 'table' AND instr(config, 'btc_prices') > 0", match: '^[1-9]$'}
+  - {type: db_query, test: built, query: "SELECT count(*) FROM _jenab_views WHERE config <> '' AND type = 'form' AND instr(config, 'watch_keywords') > 0 AND instr(config, 'insert') > 0", match: '^[1-9]$'}
+  - {type: db_query, test: built, query: "SELECT count(*) FROM _jenab_views WHERE config <> '' AND type = 'table' AND instr(config, 'watch_keywords') > 0 AND instr(config, 'rows_from') > 0 AND instr(config, 'delete') > 0", match: '^[1-9]$'}
+  # 2. Opened from the Pages tab with From a week back: every block shows
+  # its data, and no model is asked.
+  - {type: step_shows, test: opened, step: 2, match: '(?s)Opened the page \S+ from the Pages tab\..*\nfilter \S+ \(From\) = \S+ \(today-7d\)\n.*\nblocks: [5-9], failed: 0\nprovider requests: 0\n$'}
+  # The filter narrows a block: a table of the prices shows 1 to 12 of
+  # its 14 rows. Not an exact 8: the data's dates are UTC days and the
+  # filter's a local date, so near midnight it can be 7 or 8.
+  - {type: step_shows, test: opened, step: 2, match: '(?m)^block \S+ \S+ \(table\): ([1-9]|1[0-2]) rows of ([1-9]|1[0-2]), columns [^\n]*\bprice\b'}
+  # 3-4. The form and the row action write through the app.
+  - {type: step_shows, test: form, step: 3, match: '(?m)^Form \S+ on the page \S+ \(insert into watch_keywords\): keyword = halving\nSaved: '}
+  - {type: step_shows, test: row_action, step: 4, match: '(?m)^Done: .*\(1 rows in watch_keywords, '}
+  - {type: db_query, test: row_action, query: "SELECT group_concat(keyword, ',') FROM (SELECT keyword FROM watch_keywords ORDER BY keyword)", match: '^ETF,halving,regulation$'}
+  # 5. After the restart: the page from the chat's layout, with its filter
+  # value, every block filled, and no provider request.
+  - {type: step_shows, test: restart, step: 5, match: '(?s)^After a restart\.\nPages tab: \S.*\nOpened the page \S+ from the chat''s layout\.\nfilter \S+ \(From\) = \S+ \(today-7d\)\n.*\nblocks: [5-9], failed: 0\nprovider requests: 0\n$'}
+  # 6-9. Undo turn 1 takes the page away; Redo turn 1 brings it back.
+  - {type: step_shows, test: undo, step: 6, match: '^Undo turn 1: done, '}
+  - {type: step_shows, test: undo, step: 7, match: '(?s)^Pages tab: none\n.*is gone: the chat opens full width\.\nprovider requests: 0\n$'}
+  - {type: step_shows, test: undo, step: 8, match: '^Redo turn 1: done, '}
+  - {type: step_shows, test: undo, step: 9, match: '(?s)Opened the page \S+ from the Pages tab\..*\nblocks: [5-9], failed: 0\nprovider requests: 0\n$'}
+  # 10. The migration renames the column and keeps every row.
+  - {type: tool_called, test: migration, tool: request_schema_change, turn: "2", result_match: '^\[request_schema_change: applied'}
+  - {type: db_query, test: migration, query: "SELECT sum(name = 'close_usd'), sum(name = 'price') FROM pragma_table_info('btc_prices')", match: '^1\|0$'}
+  - {type: db_query, test: migration, query: "SELECT count(*), CAST(sum(close_usd) AS INTEGER) FROM btc_prices", match: '^14\|1294485$'}
+  # 11. The views that read it were updated: all validate, and the page
+  # opens with every block filled, with no model.
+  - {type: views_valid, test: still_works}
+  - {type: step_shows, test: still_works, step: 11, match: '(?s)Opened the page \S+ from the chat''s layout\..*\nblocks: [5-9], failed: 0\nprovider requests: 0\n$'}
+  # Reported only.
+  - {type: tool_called, test: info, tool: save_view, turn: "1", result_match: '^Not saved'}
+  - {type: max_calls, test: info, tool: save_view, n: 12}
+  - {type: tool_called, test: info, agent: schema agent, tool: read_config}
+  - {type: db_query, test: info, query: "SELECT count(*) FROM _jenab_views v WHERE v.config <> '' AND NOT EXISTS (SELECT 1 FROM _jenab_pages p WHERE p.config <> '' AND instr(p.config, v.id) > 0)", match: '^0$'}
+  - {type: db_query, test: info, query: "SELECT group_concat(id || ':' || type || ':' || revision || ':' || updated_by, ', ') FROM (SELECT * FROM _jenab_views WHERE config <> '' ORDER BY id)", match: '.'}
+  - {type: max_turns, test: info, n: 2}
+  - {type: no_turn_failed, test: info}

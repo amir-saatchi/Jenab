@@ -14,6 +14,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/store"
+	"github.com/amir-saatchi/jenab/internal/uistate"
 )
 
 // The layout per chat (SPEC 5.9, P3-10): each chat keeps what is docked
@@ -46,26 +47,13 @@ var layoutWait = 300 * time.Millisecond
 // itself keeps it to what the window has room for.
 const maxDockWidth = 1 << 14
 
-// layout is a chat's ui_state.
+// layout is a chat's ui_state, as internal/uistate reads and writes it
+// for the shell and the scenario runner alike.
 type layout struct {
-	// Used is when the chat was last shown: a project opens at the chat
-	// used last.
-	Used       time.Time   `json:"used,omitzero"`
-	Dock       *layoutDock `json:"dock,omitempty"`
-	ChatHidden bool        `json:"chat_hidden,omitempty"`
-	Side       DockSide    `json:"side,omitempty"`
-	Width      int         `json:"width,omitempty"` // px; 0 is a third
-	Tab        RightTab    `json:"tab,omitempty"`
-	ListShown  bool        `json:"list_shown,omitempty"`
+	uistate.Layout
 	// hidden is the Shell's ChatHidden as last captured, so capture sees
 	// it change.
 	hidden bool
-}
-
-type layoutDock struct {
-	Kind    string          `json:"kind"`
-	Key     string          `json:"key"`
-	Filters json.RawMessage `json:"filters,omitempty"`
 }
 
 // valid drops what a saved layout holds that this app doesn't know, and
@@ -198,10 +186,11 @@ func (s *Stores) layoutsRead(p id.Project, m map[id.Chat]string, err error) {
 	}
 	for c, js := range m {
 		ref := ChatRef{p, c}
-		var x layout
-		if json.Unmarshal([]byte(js), &x) != nil {
+		u, err := uistate.Decode(js)
+		if err != nil {
 			continue
 		}
+		x := layout{Layout: u}
 		l.saved[ref] = js
 		x.valid()
 		if x == (layout{}) {
@@ -460,22 +449,22 @@ func (s *Stores) layoutJSON(ref ChatRef) string {
 		x = *o
 	}
 	if d, ok := s.Shell.Open[ref]; ok {
-		x.Dock = &layoutDock{Kind: d.Kind, Key: d.Key}
+		x.Dock = &uistate.Dock{Kind: d.Kind, Key: d.Key}
 		if f := filtersOf(json.RawMessage(d.Filters)); f != "" {
 			x.Dock.Filters = json.RawMessage(f)
 		}
 		x.ChatHidden = s.Shell.ChatHidden[ref]
 	}
-	b, err := json.Marshal(x)
-	if err == nil && len(b) > store.MaxUIState && x.Dock != nil {
+	js, err := x.Encode()
+	if err == nil && len(js) > store.MaxUIState && x.Dock != nil {
 		// Filter values too long to keep: the page opens with its defaults.
 		x.Dock.Filters = nil
-		b, err = json.Marshal(x)
+		js, err = x.Encode()
 	}
 	if err != nil {
 		return "{}"
 	}
-	return string(b)
+	return js
 }
 
 // saveDirty starts the wait of each layout that changed again; the

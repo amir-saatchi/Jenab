@@ -61,6 +61,7 @@ var assertFields = map[string][]string{
 	"from_history":        {"match"}, // TASK-043: a history card or tool brought it back
 	"memory_contains":     {"match"}, // user or project memory at the end
 	"views_valid":         nil,       // P3-04: every saved view passes validation at the end
+	"step_shows":          {"match"}, // P3-13: what a step message did matches
 }
 
 func assertTypes() []string { return slices.Sorted(maps.Keys(assertFields)) }
@@ -110,6 +111,15 @@ func (rec *record) check(a Assert) (string, string, float64) {
 		return rec.fromHistory(a)
 	case "memory_contains":
 		return rec.memoryContains(a)
+	case "step_shows":
+		for _, st := range rec.steps {
+			if st.Index != a.Step {
+				continue
+			}
+			ok := regexp.MustCompile(a.Match).MatchString(st.Text)
+			return pf(ok, clip(oneLine(st.Text), 300))
+		}
+		return Fail, fmt.Sprintf("message %d didn't run", a.Step), 0
 	case "views_valid":
 		if len(rec.broken) == 0 {
 			return Pass, "every saved view passes validation", 0

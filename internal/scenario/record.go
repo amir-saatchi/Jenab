@@ -81,8 +81,10 @@ type record struct {
 	// turnSecs are each turn's seconds, from its message to the chat's
 	// next idle.
 	turnSecs map[int]float64
-	// undos are what the undo messages did.
+	// undos are what the undo and redo messages did.
 	undos []string
+	// steps are what the step messages did (P3-13).
+	steps []stepRecord
 	// harness is the run's: jenab or plain, or "" for the app's.
 	harness string
 	sc      *Scenario
@@ -123,7 +125,7 @@ func (r *run) record(ctx context.Context, traces *agent.Traces, sent []sent) (*r
 	for _, s := range sent {
 		index[s.id] = s.index
 	}
-	rec := &record{sc: r.sc, harness: r.harness, turnSecs: map[int]float64{}, undos: r.undos}
+	rec := &record{sc: r.sc, harness: r.harness, turnSecs: map[int]float64{}, undos: r.undos, steps: r.steps}
 	for _, m := range ms {
 		calls := slices.ContainsFunc(m.Parts, func(p chat.Part) bool { return p.ToolCall != nil })
 		msg, scripted := index[m.ID]
@@ -462,6 +464,12 @@ func (rec *record) transcript() string {
 		b.WriteString("\n## Undo\n\n")
 		for _, u := range rec.undos {
 			fmt.Fprintf(&b, "- %s\n", u)
+		}
+	}
+	if len(rec.steps) > 0 {
+		b.WriteString("\n## Steps\n")
+		for _, st := range rec.steps {
+			fmt.Fprintf(&b, "\n### Message %d: %s\n\n```\n%s```\n", st.Index, st.Kind, st.Text)
 		}
 	}
 	if len(rec.db) > 0 {

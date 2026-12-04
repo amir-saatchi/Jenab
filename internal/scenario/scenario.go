@@ -271,19 +271,76 @@ type HistoryTurn struct {
 // conflicts or nothing to undo are recorded, not a run error: the turn
 // then keeps its rows, which the checks see.
 //
+// With Redo it is Redo turn on that turn, as Undo is Undo turn.
+//
+// With Form, RowAction or Page it is no message but what the user does
+// on a page, through the app's services as the page screen calls them
+// (P3-13): a form submit, a row action, or opening a page. Each is
+// recorded as a step, which step_shows checks; a page the step can't
+// find, or a write the app refuses, is recorded, not a run error. A
+// Restart comes before a page step.
+//
 // With Day (YYYY-MM-DD) the runner's clock moves to that day before the
 // message, and stays there for the messages after it: block 1's date
 // follows at the next cut, and the chat cuts as after a night, since the
 // cache's idle time is read from the same clock (3.6).
 type Message struct {
-	Text    string    `yaml:"text"`
-	At      *Duration `yaml:"at"`
-	Restart bool      `yaml:"restart"`
-	NewChat bool      `yaml:"new_chat"`
-	Refresh bool      `yaml:"refresh"`
-	Undo    int       `yaml:"undo"`
-	Day     string    `yaml:"day"`
-	day     time.Time
+	Text      string    `yaml:"text"`
+	At        *Duration `yaml:"at"`
+	Restart   bool      `yaml:"restart"`
+	NewChat   bool      `yaml:"new_chat"`
+	Refresh   bool      `yaml:"refresh"`
+	Undo      int       `yaml:"undo"`
+	Redo      int       `yaml:"redo"`
+	Form      *FormStep `yaml:"form"`
+	RowAction *RowStep  `yaml:"row_action"`
+	Page      *PageStep `yaml:"page"`
+	Day       string    `yaml:"day"`
+	day       time.Time
+}
+
+// step reports whether the message is a step that step_shows checks: an
+// undo, a redo, or a step on a page.
+func (m Message) step() bool {
+	return m.Undo != 0 || m.Redo != 0 || m.pageStep()
+}
+
+// pageStep reports whether the message is a step on a page.
+func (m Message) pageStep() bool { return m.Form != nil || m.RowAction != nil || m.Page != nil }
+
+// PageStep opens a page as the user does: the page the chat's layout
+// docks, as the app restores it at a start, else the one the Pages tab
+// lists (the newest whose ID matches ID). With ID, a docked page it
+// doesn't match is passed over for the Pages tab's, and a page the tab
+// doesn't list fails the step. With Filters the user then sets
+// those filter values, each named by the filter's param or its label; a
+// date may be relative (today-3d), and is set as the date that is today. Opening from the Pages tab, or setting filters,
+// saves the chat's layout with the page and its values, as the shell
+// does, and tells the chat's agent (5.9). The step records the Pages tab,
+// the filters bound, each block, and the provider requests made during
+// it.
+type PageStep struct {
+	ID      string            `yaml:"id"`
+	Filters map[string]string `yaml:"filters"`
+	re      *regexp.Regexp
+}
+
+// FormStep submits an insert form of the open page (the page a PageStep
+// would open): the form block whose submit inserts into Table, with
+// Values as typed into its fields.
+type FormStep struct {
+	Table  string            `yaml:"table"`
+	Values map[string]string `yaml:"values"`
+}
+
+// RowStep runs a row action of a table block of the open page: the first
+// action whose label matches Action (default delete) on the row whose
+// cells, by field, read as Row's values; the fields are columns the
+// table shows. An action that asks first is confirmed.
+type RowStep struct {
+	Action string            `yaml:"action"`
+	Row    map[string]string `yaml:"row"`
+	re     *regexp.Regexp
 }
 
 // Assert is one check on a finished run. Each type uses some fields.
@@ -305,14 +362,17 @@ type Assert struct {
 	ResultMatch string   `yaml:"result_match"`
 	ResultLine  []string `yaml:"result_line_all"`
 	Turn        string   `yaml:"turn"` // first, last, finish, any (the default) or a turn number
-	N           int      `yaml:"n"`
-	MaxOverlap  float64  `yaml:"max_overlap"`
-	Markers     []string `yaml:"markers"`
-	Skill       string   `yaml:"skill"`
-	Skills      []string `yaml:"skills"`
-	Allow       []string `yaml:"allow"`
-	Min         float64  `yaml:"min"`  // cache_read_share: the least share, from 0 to 1
-	When        string   `yaml:"when"` // after_message: during or between (turns)
+	// Step: for step_shows, the message that is the step, counted from 1
+	// in the scenario's messages.
+	Step       int      `yaml:"step"`
+	N          int      `yaml:"n"`
+	MaxOverlap float64  `yaml:"max_overlap"`
+	Markers    []string `yaml:"markers"`
+	Skill      string   `yaml:"skill"`
+	Skills     []string `yaml:"skills"`
+	Allow      []string `yaml:"allow"`
+	Min        float64  `yaml:"min"`  // cache_read_share: the least share, from 0 to 1
+	When       string   `yaml:"when"` // after_message: during or between (turns)
 	// Final: for answer_contains and answer_lacks, only the answers' text,
 	// the messages without tool calls, not text before a tool call.
 	Final bool `yaml:"final"`
@@ -719,13 +779,38 @@ func (s *Set) loadScenario(path string) (*Scenario, error) {
 		}
 	}
 	for i, m := range sc.Messages {
-		if m.Undo != 0 {
-			if m.Text != "" || m.At != nil || m.NewChat || m.Refresh || m.Restart || m.Day != "" {
-				return nil, fmt.Errorf("messages[%d]: an undo has no text, at, new_chat, refresh, restart or day", i)
+		kinds := 0
+		for _, on := range []bool{m.Undo != 0, m.Redo != 0, m.Refresh, m.Form != nil, m.RowAction != nil, m.Page != nil} {
+			if on {
+				kinds++
+			}
+		}
+		if kinds > 1 {
+			return nil, fmt.Errorf("messages[%d]: one of undo, redo, refresh, form, row_action and page at a time", i)
+		}
+		if m.Undo != 0 || m.Redo != 0 {
+			what, turn := "an undo", m.Undo
+			if m.Redo != 0 {
+				what, turn = "a redo", m.Redo
+			}
+			if m.Text != "" || m.At != nil || m.NewChat || m.Restart || m.Day != "" {
+				return nil, fmt.Errorf("messages[%d]: %s has no text, at, new_chat, refresh, restart or day", i, what)
 			}
 			// Each message before it is a turn at most.
-			if n := len(sc.History) + i; m.Undo < 0 || m.Undo > n {
-				return nil, fmt.Errorf("messages[%d]: undo %d is not one of the %d turns before it at most", i, m.Undo, n)
+			if n := len(sc.History) + i; turn < 0 || turn > n {
+				return nil, fmt.Errorf("messages[%d]: %s %d is not one of the %d turns before it at most", i, strings.TrimPrefix(strings.TrimPrefix(what, "an "), "a "), turn, n)
+			}
+			continue
+		}
+		if m.pageStep() {
+			if m.Text != "" || m.At != nil || m.NewChat || m.Day != "" {
+				return nil, fmt.Errorf("messages[%d]: a form, row_action or page step has no text, at, new_chat or day", i)
+			}
+			if i == 0 {
+				return nil, fmt.Errorf("messages[%d]: the first message starts the scenario, so it is no step on a page", i)
+			}
+			if err := sc.Messages[i].checkPageStep(); err != nil {
+				return nil, fmt.Errorf("messages[%d]: %w", i, err)
 			}
 			continue
 		}
@@ -788,6 +873,9 @@ func (s *Set) loadScenario(path string) (*Scenario, error) {
 		sc.Grounding = s.Grounding
 	}
 	for i, a := range sc.Asserts {
+		if a.Type == "step_shows" && (a.Step < 1 || a.Step > len(sc.Messages) || !sc.Messages[a.Step-1].step()) {
+			return nil, fmt.Errorf("asserts[%d] (%s): step %d is not one of the messages that is a step (undo, redo, form, row_action or page), counted from 1", i, a.Type, a.Step)
+		}
 		if need, ok := plannedAsserts[a.Type]; ok {
 			if !slices.Contains(sc.Needs, need) {
 				return nil, fmt.Errorf("asserts[%d] (%s): the check comes with %s, so the scenario needs [%s]", i, a.Type, need, need)
@@ -873,6 +961,9 @@ func (s *Set) checkAssert(a Assert) error {
 	if (a.Query != "" || a.Table != "") && a.Type != "db_query" {
 		return fmt.Errorf("query and table are for db_query")
 	}
+	if (a.Step != 0) != (a.Type == "step_shows") {
+		return fmt.Errorf("step is for step_shows, which needs it")
+	}
 	if a.Harness != "" && !slices.Contains(Harnesses, a.Harness) {
 		return fmt.Errorf("harness %q: the harnesses are %s", a.Harness, strings.Join(Harnesses, ", "))
 	}
@@ -928,6 +1019,49 @@ func (sc *Scenario) rule(tool, args string) *Rule {
 				return r
 			}
 		}
+	}
+	return nil
+}
+
+// checkPageStep checks a form, row_action or page step's fields.
+func (m *Message) checkPageStep() error {
+	switch {
+	case m.Page != nil:
+		if m.Page.ID != "" {
+			re, err := regexp.Compile(m.Page.ID)
+			if err != nil {
+				return fmt.Errorf("page: id: %w", err)
+			}
+			m.Page.re = re
+		}
+		for k, v := range m.Page.Filters {
+			if strings.TrimSpace(k) == "" {
+				return errors.New("page: a filter needs its param")
+			}
+			if _, err := filterValue(v, time.Now()); err != nil {
+				return fmt.Errorf("page: filters.%s: %w", k, err)
+			}
+		}
+	case m.Form != nil:
+		if m.Form.Table == "" || len(m.Form.Values) == 0 {
+			return errors.New("form: needs table and values")
+		}
+	case m.RowAction != nil:
+		if len(m.RowAction.Row) == 0 {
+			return errors.New("row_action: needs row, the row's cells by field")
+		}
+		pat := m.RowAction.Action
+		if pat == "" {
+			pat = `(?i)delete`
+		}
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			return fmt.Errorf("row_action: action: %w", err)
+		}
+		m.RowAction.re = re
+	}
+	if m.Restart && m.Page == nil {
+		return errors.New("a restart comes before a page step only")
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -31,7 +32,10 @@ import (
 // serves a loopback control: open a chat, send a message, press keys,
 // quit. It measures nothing itself: MyGo logs every frame with
 // MYGO_FRAME_STATS=all, and the log's times have microseconds here, so
-// the bench reads when each frame ended next to the marks below.
+// the bench reads when each frame ended next to the marks below. Every
+// request needs the run's token, JENAB_BENCH_TOKEN, in the header
+// X-Jenab-Bench-Token; without a token the port stays closed (P3-13
+// review), so no other program on the machine drives the app.
 func init() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	benchHook = startBench
@@ -101,6 +105,12 @@ func startBench(st *state.Stores, post state.Post, win *mygo.Window) {
 	if err != nil || port <= 0 {
 		return
 	}
+	token := os.Getenv("JENAB_BENCH_TOKEN")
+	os.Unsetenv("JENAB_BENCH_TOKEN") // the query workers don't get it
+	if token == "" {
+		mark("no port: JENAB_BENCH_TOKEN isn't set")
+		return
+	}
 	b := &bench{st: st, post: post, win: win}
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
@@ -142,10 +152,26 @@ func startBench(st *state.Stores, post state.Post, win *mygo.Window) {
 		w.WriteHeader(http.StatusNoContent)
 		go b.post(mygo.App.Quit)
 	})
-	go http.Serve(ln, mux)
+	go http.Serve(ln, benchAuth(token, mux))
 	// Mark when the projects are loaded: the first frame after it shows
 	// the frame with the rail.
 	go b.until(func() bool { return st.Projects.Loaded }, func() { mark("projects loaded") })
+}
+
+// benchTokenHeader carries the run's token on each request.
+const benchTokenHeader = "X-Jenab-Bench-Token"
+
+// benchAuth serves next only to a request with the token in its header,
+// on every route.
+func benchAuth(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get(benchTokenHeader)
+		if token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			http.Error(w, "the bench port needs the run's token in "+benchTokenHeader, http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ui runs fn on the UI thread and waits for it, so the caller reads what

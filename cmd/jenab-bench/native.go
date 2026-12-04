@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,8 +30,14 @@ type nativeApp struct {
 	logf   *os.File
 	path   string
 	port   int
-	start  time.Time
+	// token is the run's secret for the bench port, which the app wants
+	// on every request (P3-13 review).
+	token string
+	start time.Time
 }
+
+// tokenHeader carries the bench port's token.
+const tokenHeader = "X-Jenab-Bench-Token"
 
 func startNative(exe string, h home, logPath string) (*nativeApp, error) {
 	f, err := os.Create(logPath)
@@ -41,9 +48,10 @@ func startNative(exe string, h home, logPath string) (*nativeApp, error) {
 	if err != nil {
 		return nil, err
 	}
+	token := rand.Text() // a new one for each start
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), h.env()...)
-	cmd.Env = append(cmd.Env, "MYGO_FRAME_STATS=all", fmt.Sprintf("JENAB_BENCH_PORT=%d", port))
+	cmd.Env = append(cmd.Env, "MYGO_FRAME_STATS=all", fmt.Sprintf("JENAB_BENCH_PORT=%d", port), "JENAB_BENCH_TOKEN="+token)
 	if h.gemini != "" {
 		cmd.Env = append(cmd.Env, "JENAB_BENCH_KEY_GEMINI="+os.Getenv("GEMINI_API_KEY"))
 	}
@@ -52,7 +60,7 @@ func startNative(exe string, h home, logPath string) (*nativeApp, error) {
 		f.Close()
 		return nil, err
 	}
-	a := &nativeApp{cmd: cmd, exited: make(chan struct{}), logf: f, path: logPath, port: port}
+	a := &nativeApp{cmd: cmd, exited: make(chan struct{}), logf: f, path: logPath, port: port, token: token}
 	go func() { cmd.Wait(); close(a.exited) }()
 	if a.start, err = started(cmd.Process.Pid); err != nil {
 		a.kill()
@@ -75,6 +83,7 @@ func (a *nativeApp) call(ctx context.Context, method, path string, q url.Values,
 	}
 	for {
 		req, _ := http.NewRequestWithContext(ctx, method, u, nil)
+		req.Header.Set(tokenHeader, a.token)
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
 			defer resp.Body.Close()
@@ -633,6 +642,7 @@ func holdNative(o options, exe string, h home, chat string, wait time.Duration) 
 		return err
 	}
 	fmt.Printf("holding: pid %d, port %d, home %s, %s open, for %s\n", a.cmd.Process.Pid, a.port, h.dir, chat, wait)
+	fmt.Printf("each request to the port needs the header %s: %s\n", tokenHeader, a.token)
 	select {
 	case <-a.exited:
 		fmt.Println("the app quit")

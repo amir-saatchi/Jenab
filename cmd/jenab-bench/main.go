@@ -67,6 +67,8 @@ func run() (err error) {
 	pageOpens := flag.Int("page-opens", 5, "with -page: times the page is opened")
 	surface := flag.String("surface", "page", "with -page: what the window draws while the page is docked: page, the page screen alone; shell, the app's shell (once it docks pages, P3-10)")
 	shots := flag.String("shots", "", "with -page: a folder for pictures of the window, the page open and scrolled")
+	holdSQL := flag.String("hold-sql", "", "with -hold: an SQL file run on the Bench project's database first, such as a scenario set's data.sql (P3-13)")
+	reuse := flag.String("home", "", "with -hold: the user folder of an earlier -hold -keep run, marked "+homeMarker+", to start the app again on it, as after a quit; nothing is seeded again, and the folder is kept")
 	flag.StringVar(&o.history, "history", "mixed", "what the 200-message chat's answers hold: "+strings.Join(historyKinds, ", "))
 	flag.Parse()
 	if !slices.Contains(historyKinds, o.history) {
@@ -76,15 +78,28 @@ func run() (err error) {
 		return fmt.Errorf("the app: %w (go build -tags bench -o %s ./cmd/desktop builds it)", err, o.app)
 	}
 	ctx := context.Background()
-	dir, err := os.MkdirTemp(*temp, "jenab-bench-")
-	if err != nil {
+	if (*holdSQL != "" || *reuse != "") && *hold == 0 {
+		return errors.New("-hold-sql and -home need -hold")
+	}
+	if *holdSQL != "" && *reuse != "" {
+		return errors.New("-hold-sql and -home exclude each other")
+	}
+	dir := *reuse
+	if dir == "" {
+		if dir, err = os.MkdirTemp(*temp, "jenab-bench-"); err != nil {
+			return err
+		}
+		if !*keep {
+			defer os.RemoveAll(dir)
+		}
+		if err := markHome(dir); err != nil {
+			return err
+		}
+	} else if err := checkHome(dir, realDirs(), os.TempDir()); err != nil {
 		return err
 	}
 	if dir, err = filepath.Abs(dir); err != nil {
 		return err
-	}
-	if !*keep {
-		defer os.RemoveAll(dir)
 	}
 	h := home{dir: dir}
 	for _, d := range []string{"roaming", "temp", filepath.Join("user", "AppData", "Local"), filepath.Join("user", "AppData", "Roaming")} {
@@ -108,8 +123,18 @@ func run() (err error) {
 	if *page && *surface == "page" {
 		h.surface = "page"
 	}
-	if err := h.seed(ctx, o.history, *withSamples, *page); err != nil {
-		return fmt.Errorf("seed: %w", err)
+	if *reuse == "" {
+		var data string
+		if *holdSQL != "" {
+			b, err := os.ReadFile(*holdSQL)
+			if err != nil {
+				return fmt.Errorf("-hold-sql: %w", err)
+			}
+			data = string(b)
+		}
+		if err := h.seed(ctx, o.history, *withSamples, *page, data); err != nil {
+			return fmt.Errorf("seed: %w", err)
+		}
 	}
 	if err := os.MkdirAll(o.out, 0o755); err != nil {
 		return err
