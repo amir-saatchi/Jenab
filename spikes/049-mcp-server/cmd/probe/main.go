@@ -5,6 +5,10 @@
 // USERPROFILE, APPDATA and TEMP inside -home.
 //
 //	go run ./spikes/049-mcp-server/cmd/probe -exe <spike build> -home <scratch dir> [-step all]
+//
+// Superseded by internal/mcpserver and cmd/jenab-mcp-probe (TASK-085):
+// the app's mcpspike hook is gone, so no spike build can be made now, and
+// this probe no longer runs as written.
 package main
 
 import (

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/config"
@@ -144,6 +145,26 @@ type SettingsService struct {
 	started  Started
 	ollamaUp func(context.Context) bool // whether Ollama runs on this machine
 	now      func() time.Time
+	// mcpErr is why other apps can't reach Jenab while the MCP setting is
+	// on; cmd/desktop sets it to the channel host's Err.
+	mcpErr atomic.Pointer[func() error]
+}
+
+// SetMCPStatus gives MCPStatus the MCP channel's error (mcpserver.Host's
+// Err).
+func (s *SettingsService) SetMCPStatus(err func() error) { s.mcpErr.Store(&err) }
+
+// MCPStatus is why other apps can't reach Jenab while the MCP setting is
+// on: the channel couldn't be made, and the app keeps trying. "" when
+// they can, or the setting is off.
+func (s *SettingsService) MCPStatus(ctx context.Context) (status string, err error) {
+	defer s.guard("settings.mcp_status", &err)
+	if f := s.mcpErr.Load(); f != nil {
+		if e := (*f)(); e != nil {
+			return e.Error(), nil
+		}
+	}
+	return "", nil
 }
 
 // Started is what this start of the app used, for the settings that apply
@@ -155,6 +176,12 @@ type Started struct {
 	// Moved is what moving the projects to a changed data folder did at
 	// this start (SPEC 2.1); nil if the folder didn't change.
 	Moved *project.MoveResult `json:"moved"`
+	// MCPCommand adds this copy of the app to Claude Code as an MCP
+	// server, with its own path (SPEC 8.12); "" when the path is unknown.
+	MCPCommand string `json:"mcp_command,omitempty"`
+	// MCPShell is the shell MCPCommand is quoted for: "PowerShell" on
+	// Windows, "bash or zsh" elsewhere.
+	MCPShell string `json:"mcp_shell,omitempty"`
 }
 
 // Started returns what this start used.

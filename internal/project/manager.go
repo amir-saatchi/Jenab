@@ -199,8 +199,21 @@ func (m *Manager) relocate(ctx context.Context, e store.ProjectEntry) store.Proj
 
 // Open returns the open project and takes a lease on it; call Release when
 // done. The first Open opens the databases and, if the last session did not
-// end cleanly, recovers the project first (SPEC 2.7).
+// end cleanly, recovers the project first (SPEC 2.7). It marks the project
+// opened: the registry saves the open time, which orders the recent list,
+// and the UI gets its Activity.
 func (m *Manager) Open(ctx context.Context, pid id.Project) (*Project, error) {
+	return m.openProject(ctx, pid, false)
+}
+
+// OpenQuietly is Open for readers from outside the app, such as other apps
+// over MCP (SPEC 8.12): it doesn't mark the project opened, so the recent
+// list keeps its order and the UI gets no Activity. A later Open marks it.
+func (m *Manager) OpenQuietly(ctx context.Context, pid id.Project) (*Project, error) {
+	return m.openProject(ctx, pid, true)
+}
+
+func (m *Manager) openProject(ctx context.Context, pid id.Project, quiet bool) (*Project, error) {
 	for {
 		m.mu.Lock()
 		if m.closed {
@@ -223,7 +236,9 @@ func (m *Manager) Open(ctx context.Context, pid id.Project) (*Project, error) {
 			if p.err != nil {
 				return nil, p.err
 			}
-			m.d.Events.Activity(p.Activity())
+			if !quiet {
+				m.markOpened(ctx, p)
+			}
 			return p, nil
 		}
 		if p.closing {
@@ -247,8 +262,27 @@ func (m *Manager) Open(ctx context.Context, pid id.Project) (*Project, error) {
 		if p.err != nil {
 			return nil, p.err
 		}
+		if !quiet {
+			m.markOpened(ctx, p)
+		}
 		return p, nil
 	}
+}
+
+// markOpened saves the project's open time and sends its Activity, once
+// for each time it is loaded.
+func (m *Manager) markOpened(ctx context.Context, p *Project) {
+	m.mu.Lock()
+	first := !p.shown
+	p.shown = true
+	m.mu.Unlock()
+	if !first {
+		return
+	}
+	if err := m.d.Registry.TouchProject(ctx, p.ID, time.Now()); err != nil {
+		m.d.Log.Warn("project: could not save the open time", "project", p.ID, "err", err)
+	}
+	m.d.Events.Activity(p.Activity())
 }
 
 // load opens the project's storage, recovering it first if the lock file
@@ -300,9 +334,6 @@ func (m *Manager) load(ctx context.Context, p *Project) error {
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	if p.Damage == nil {
 		go m.cleanChanges(p)
-	}
-	if err := m.d.Registry.TouchProject(ctx, p.ID, time.Now()); err != nil {
-		m.d.Log.Warn("project: could not save the open time", "project", p.ID, "err", err)
 	}
 	switch {
 	case p.Damage != nil:

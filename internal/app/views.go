@@ -70,26 +70,32 @@ func (s *ViewService) View(ctx context.Context, p id.Project, vid string, req vi
 func (s *ViewService) Page(ctx context.Context, p id.Project, pid string, req viewrun.PageRequest, out func(viewrun.Answer)) (err error) {
 	defer s.guard("view.page", &err)
 	return open(ctx, s.projects, p, func(proj *project.Project) error {
-		c, err := proj.DB.Config(ctx, store.KindPage, pid)
-		if err != nil {
-			return err
-		}
-		page, err := view.ParsePage(view.Default, []byte(c.YAML))
-		if err != nil {
-			return fmt.Errorf("the page %s can't be read: %w", pid, err)
-		}
-		views := map[string]viewOrError{}
-		for _, pv := range viewrun.Places(page) {
-			if _, ok := views[pv.View]; !ok {
-				v, err := loadView(ctx, proj.DB, pv.View)
-				views[pv.View] = viewOrError{v, err}
-			}
-		}
-		return s.runner(proj).Page(ctx, page, func(vid string) (*view.View, error) {
-			v := views[vid]
-			return v.v, v.err
-		}, req, out)
+		return s.page(ctx, proj, pid, req, out)
 	})
+}
+
+// page runs page pid of a project already open, as Page does; MCP's
+// read_page calls it on the project it opened quietly.
+func (s *ViewService) page(ctx context.Context, proj *project.Project, pid string, req viewrun.PageRequest, out func(viewrun.Answer)) error {
+	c, err := proj.DB.Config(ctx, store.KindPage, pid)
+	if err != nil {
+		return err
+	}
+	page, err := view.ParsePage(view.Default, []byte(c.YAML))
+	if err != nil {
+		return fmt.Errorf("the page %s can't be read: %w", pid, err)
+	}
+	views := map[string]viewOrError{}
+	for _, pv := range viewrun.Places(page) {
+		if _, ok := views[pv.View]; !ok {
+			v, err := loadView(ctx, proj.DB, pv.View)
+			views[pv.View] = viewOrError{v, err}
+		}
+	}
+	return s.runner(proj).Page(ctx, page, func(vid string) (*view.View, error) {
+		v := views[vid]
+		return v.v, v.err
+	}, req, out)
 }
 
 type viewOrError struct {

@@ -33,6 +33,8 @@ type Settings struct {
 	DevTools   bool              `yaml:"dev_tools" json:"dev_tools"`
 	// DesktopControl is "Let agents use other apps' windows" (SPEC 8.10).
 	DesktopControl bool `yaml:"desktop_control" json:"desktop_control"`
+	// MCPServer is "Let other apps read my projects (MCP)" (SPEC 8.12).
+	MCPServer bool `yaml:"mcp_server" json:"mcp_server"`
 }
 
 // ContextSettings size the history window (SPEC 3.6).

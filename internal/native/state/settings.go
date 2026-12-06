@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/amir-saatchi/jenab/internal/app"
 	"github.com/amir-saatchi/jenab/internal/config"
@@ -33,6 +34,13 @@ type Settings struct {
 	View    *app.SettingsView
 	Models  []app.ModelGroup // nil until read
 	Started *app.Started
+	// MCPError is why other apps can't reach Jenab while the MCP setting
+	// is on, as the app last said (PollMCP); "" when they can.
+	MCPError string
+	mcpPoll  struct {
+		busy bool
+		next time.Time
+	}
 	// OnTheme gets the theme of every view shown: "light", "dark" or
 	// "system". The native app sets mygo's theme source from it.
 	OnTheme func(theme string)
@@ -180,6 +188,36 @@ func (s *Settings) loadModels() error {
 		}
 	})
 	return nil
+}
+
+// mcpStatusAPI is the app's MCP status; *app.SettingsService has it.
+type mcpStatusAPI interface {
+	MCPStatus(ctx context.Context) (string, error)
+}
+
+// MCPEvery is how often PollMCP reads the status while it is shown.
+const MCPEvery = 2 * time.Second
+
+// PollMCP reads why other apps can't reach Jenab, when a read is due: at
+// once, then MCPEvery after each read, while the Settings screen calls it
+// as it builds.
+func (s *Settings) PollMCP() {
+	api, ok := s.api.(mcpStatusAPI)
+	if !ok || s.mcpPoll.busy || time.Now().Before(s.mcpPoll.next) {
+		return
+	}
+	s.mcpPoll.busy = true
+	go func() {
+		st, err := api.MCPStatus(background)
+		s.post(func() {
+			s.mcpPoll.busy = false
+			if err == nil {
+				s.MCPError = st
+			}
+			s.mcpPoll.next = time.Now().Add(MCPEvery)
+			time.AfterFunc(MCPEvery, func() { s.post(func() {}) }) // wakes the screen to read again
+		})
+	}()
 }
 
 // LoadStarted reads what this start of the app used: the data folder and

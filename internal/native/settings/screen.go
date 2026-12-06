@@ -170,7 +170,8 @@ func (s *Screen) problems(c *kit.Context, ps []config.Problem) {
 }
 
 // general is Settings › General (SPEC 3.9): the data folder, the approval
-// level for new projects, desktop control and the app's version.
+// level for new projects, desktop control, reads by other apps over MCP
+// and the app's version.
 func (s *Screen) general(c *kit.Context, set config.Settings) {
 	st := s.st
 	started := st.Settings.Started
@@ -225,8 +226,50 @@ func (s *Screen) general(c *kit.Context, set config.Settings) {
 					}
 				})
 		}
+		s.mcp(c, set)
 		s.about(c)
 		s.updates(c, set)
+	})
+}
+
+// mcp is "Let other apps read my projects (MCP)" (SPEC 8.12), with the
+// command that adds Jenab to Claude Code while it is on.
+func (s *Screen) mcp(c *kit.Context, set config.Settings) {
+	const label = "Let other apps read my projects (MCP)"
+	kit.SettingRow(c, label,
+		"While Jenab runs, agents on this computer, such as Claude Code, can read your projects: their tables, memory, views and pages. "+
+			"They can't change your data; Jenab only keeps their large results in the project's cache, as it does the agent's. "+
+			"Turning this off disconnects them until they reconnect.",
+		func() {
+			on := set.MCPServer
+			if kit.Switch(c, &on, label).Changed() {
+				s.edit(func(c *config.Settings) { c.MCPServer = on })
+			}
+		})
+	if !set.MCPServer {
+		s.st.Settings.MCPError = ""
+		return
+	}
+	s.st.Settings.PollMCP()
+	if e := s.st.Settings.MCPError; e != "" {
+		kit.Alert(c, kit.Amber, "Other apps can't reach Jenab yet: "+e+". Jenab keeps trying.", "")
+	}
+	started := s.st.Settings.Started
+	if started == nil || started.MCPCommand == "" {
+		return
+	}
+	cmd := started.MCPCommand
+	row := "Add to Claude Code"
+	if started.MCPShell != "" {
+		row += ", in " + started.MCPShell
+	}
+	kit.FactRow(c, row, func() {
+		kit.Tooltip(kit.Mono(c, cmd).SingleLine().Shrink(1), cmd)
+	}, func() {
+		if kit.SmallButton(c, kit.IconCopy, "Copy", kit.Ghost).Clicked() {
+			c.WriteClipboard(cmd)
+			s.st.Toasts = append(s.st.Toasts, state.Toast{Text: "Copied the command"})
+		}
 	})
 }
 

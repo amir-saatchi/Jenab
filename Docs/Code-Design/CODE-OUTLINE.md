@@ -110,6 +110,11 @@ func run() error {
 - **Crashes** (TASK-067): `crash.go` builds the redactor for the crash logs (every provider's key and base-URL fields, as `exportRedactor` does) and the sticky toast with *Open the log* (`mygo.Shell.OpenPath`). There is no top-level `recover`: the crash output covers every goroutine.
 - **Not yet:** the scheduler and pipelines (Phase 3). When they come, their runs join `appBusy`.
 - **Bench build:** `-tags bench` adds `bench.go` and `bench_shot.go` (and `bench_update.go`, `bench_file.go`): microsecond log stamps, marks in the log, and a loopback port (`JENAB_BENCH_PORT`) that `cmd/jenab-bench` drives, with the run's token (`JENAB_BENCH_TOKEN`) required in `X-Jenab-Bench-Token` on every route (P3-13). `bench_input.go` adds `/click` and `/type` on the app's own window. `GET /state` has `busy` (`appBusy`), and `POST /panic` posts a closure that panics, for the crash log (TASK-067). Secrets stay in memory (`newKeyring`). The release build has no bench code.
+- **MCP server** (SPEC 8.12, TASK-085):
+  - `main()` runs `mcpserver.BridgeMain` for `Jenab.exe mcp` right after `sqlworker.IfWorker()`, before the single-instance lock.
+  - In the app, `mcpserver.Host` follows the `mcp_server` setting: it creates the pipe (or the Unix socket), retries it with backoff, and reports errors to *Settings → General*.
+  - Calls go to `app.MCPService`, which runs the agent's tools and the page runner and opens projects with `project.Manager.OpenQuietly`.
+  - `internal/mcpserver` holds the channel protocol (one connection per call, plus watch connections), the pipe with its owner, DACL and label, the bridge on `modelcontextprotocol/go-sdk`, and the gate and tap around the SDK.
 - **Version:** `internal/version` reads the number from `mygo.json`, which the root package `jenab` (`jenab.go`) embeds, and the commit from Go's build info (DEVELOPMENT.md).
 
 ## 3. Bottom packages

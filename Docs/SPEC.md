@@ -2385,7 +2385,12 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - It opens no window, takes no lock and opens no database. It branches off in `main()` right after the query-worker check (2.2), before the single-instance lock.
   - Each tool call goes over a named pipe to the running app, which answers with the same services and limits as the agent's tools. So the guard, the single writer, the change log, undo and live updates stay in one place.
   - It is built on the official `modelcontextprotocol/go-sdk`, the SDK of 8.7.
-- **Off by default:** *Settings → Let other apps read my projects (MCP)*. The setting shows the command to add Jenab to a client: `claude mcp add jenab -- "<path>\Jenab.exe" mcp`. While it is off, the app creates no pipe, the bridge still lists its tools, and a call says how to turn the setting on.
+- **Off by default:** *Settings → General → Let other apps read my projects (MCP)* (`mcp_server` in `config.yaml`).
+  - The setting shows the command to add Jenab to Claude Code, with the app's own path quoted for the shell it names: PowerShell on Windows (single quotes), bash or zsh elsewhere.
+  - It takes effect without a restart. Turning it off disconnects connected clients until they reconnect.
+  - While it is off, the app creates no pipe, the bridge still lists its tools, and a call says how to turn the setting on. A settings file that can't be read counts as off, as it does for the app.
+  - While it is on, the app retries its pipe with backoff (250 ms up to 10 s) if it can't create it, and *Settings* shows why.
+  - Opening a closed project for a client doesn't change the recent-projects list or the activity feed.
 - **The pipe (Windows):**
   - Name: `\\.\pipe\jenab-mcp-<hash of the user's SID and the data root>`, so a scratch data root never meets the user's.
   - Security: owned by the current user, with a DACL for that user only and a medium label that blocks reads and writes from lower integrity (`O:<user>D:P(A;;GA;;;<user>)S:(ML;;NRNW;;;ME)`). Remote clients are rejected, and the first instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`.
@@ -2398,7 +2403,8 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - At most 64 connections wait for their request, 64 calls run and 64 watches stay open. Past that, a connection is refused, and the bridge never reads a refusal as the app being gone.
   - A watch connection, tried every second from the bridge's start, tells the bridge when the app quits. The bridge then exits, so it never holds `Jenab.exe` across an update, and the client starts it again on the next call.
   - When stdin closes, calls still running get 5 s to answer.
-- **App closed:** `initialize` and `tools/list` answer from the binary, so the tools show. A call returns an error result: "Jenab isn't running. Start Jenab, then call the tool again."
+- **App closed:** `initialize` and `tools/list` answer from the binary, so the tools show. A call returns an error result that says Jenab doesn't answer, because it isn't running or couldn't open its connection (and *Settings* then says why).
+- **App quitting:** calls still running are stopped and answered that Jenab is closing. The app waits up to 2 s for those answers before it closes the projects.
 - **Tools (read-only):**
   - `list_projects`, `project_card`, `read_memory` (project memory only), `list_views`, `list_pages`, and `read_page(id, filters)`, which runs a page as the page screen does.
   - The agent's own `query`, `describe_table`, `read_config`, `search_history` (project scope), `read_ref` and `search_ref`.

@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,6 +35,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/lifecycle"
 	"github.com/amir-saatchi/jenab/internal/limit"
 	"github.com/amir-saatchi/jenab/internal/logfile"
+	"github.com/amir-saatchi/jenab/internal/mcpserver"
 	"github.com/amir-saatchi/jenab/internal/native/chat"
 	devtools "github.com/amir-saatchi/jenab/internal/native/dev"
 	"github.com/amir-saatchi/jenab/internal/native/kit"
@@ -60,11 +60,11 @@ func main() {
 	// A query worker (SPEC 2.2) is this executable started again; it must
 	// not take a lock or open a window.
 	sqlworker.IfWorker()
-	// SPIKE-049: `jenab mcp` is an MCP bridge to the running app; like a
-	// worker, it must not take the lock or pass its command line on. Set
-	// only in a build with the mcpspike tag.
-	if mcpBridge != nil && len(os.Args) > 1 && os.Args[1] == "mcp" {
-		os.Exit(mcpBridge())
+	// `Jenab.exe mcp` is the MCP server other apps start (SPEC 8.12), a
+	// bridge to the running app; like a worker, it must not take the lock,
+	// pass its command line on or open a window.
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(mcpserver.BridgeMain())
 	}
 	mygo.App.SetName(appinfo.Name)
 	// A second launch passes its command line to the running app, which
@@ -231,13 +231,15 @@ func run() (err error) {
 	b := app.NewServices(app.Services{Orchestrator: orch, Projects: projects, Registry: registry, Models: models,
 		Secrets: secrets, Settings: live, Traces: traces, Logs: paths.Logs, Log: log,
 		Events: pub, Notify: appNotify, OpenFile: mygo.Shell.OpenPath,
-		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: defaultData, DevTools: settings.DevTools, Moved: moved}})
+		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: defaultData, DevTools: settings.DevTools, Moved: moved,
+			MCPCommand: mcpCommand(), MCPShell: mcpShell(runtime.GOOS)}})
 	go b.CleanOpened()
-	stopMCP := func() {}
-	if mcpHook != nil { // SPIKE-049, mcpspike builds only
-		stopMCP = mcpHook(ctx, mcpDeps{Projects: projects, Views: b.Views, Root: paths.Root, Log: log,
-			PreviewTokens: func() int { return live.Get().Context.ToolPreviewTokens }})
-	}
+	// Other apps read the projects over MCP while the setting is on (SPEC
+	// 8.12); the setting applies at once.
+	mcpHost := mcpserver.NewHost(paths.Root, b.MCP.Call, log)
+	b.Settings.SetMCPStatus(mcpHost.Err)
+	mcpHost.Set(settings.MCPServer)
+	live.OnChange(func(s config.Settings) { mcpHost.Set(s.MCPServer) })
 
 	stores = state.NewStores(state.API{Projects: b.Project, Chats: b.Chat, Settings: b.Settings, System: b.System,
 		Bucket: app.NativeBucket{BucketService: b.Bucket}, Status: barStatus{b.System, b.Settings}, Links: b.Links,
@@ -358,7 +360,7 @@ func run() (err error) {
 	})
 
 	err = mygo.App.Run()
-	stopMCP() // the bridges see the app go before the projects close
+	mcpHost.Close() // the bridges see the app go before the projects close
 	// The UI is done: the layouts and page notices still waiting are saved
 	// while the projects are open, before the shutdown closes them.
 	stores.Close()
@@ -415,21 +417,56 @@ func notifier(win func() *mygo.Window, pub *app.Publisher) func(app.Notification
 // cmd/jenab-bench drive the app.
 var benchHook func(*state.Stores, state.Post, *mygo.Window)
 
-// mcpBridge and mcpHook are set by a build with the mcpspike tag
-// (mcpspike.go, SPIKE-049): the bridge `jenab mcp` runs, and the app's
-// MCP listeners.
-var (
-	mcpBridge func() int
-	mcpHook   func(context.Context, mcpDeps) (stop func())
-)
+// mcpCommand adds this copy of the app to Claude Code as an MCP server
+// (SPEC 8.12): `claude mcp add jenab -- <path> mcp`, the path quoted for
+// the shell mcpShell names (shellQuote); "" when the app's path is
+// unknown.
+func mcpCommand() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if p, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = p
+	}
+	return "claude mcp add jenab -- " + shellQuote(runtime.GOOS, exe) + " mcp"
+}
 
-// mcpDeps are the services the spike's listeners use.
-type mcpDeps struct {
-	Projects      *project.Manager
-	Views         *app.ViewService
-	Root          string
-	Log           *slog.Logger
-	PreviewTokens func() int
+// mcpShell is the shell the copy command is quoted for: PowerShell, the
+// default terminal on Windows, and bash or zsh on macOS and Linux. On
+// Windows, cmd.exe isn't covered: it reads single quotes as text.
+func mcpShell(goos string) string {
+	if goos == "windows" {
+		return "PowerShell"
+	}
+	return "bash or zsh"
+}
+
+// psQuotes are the characters PowerShell takes as a single quote: the
+// ASCII one and the typographic ones. Inside single quotes each is
+// written twice.
+const psQuotes = "'\u2018\u2019\u201a\u201b"
+
+// shellQuote quotes path so the shell mcpShell names passes it as it is.
+// On macOS and Linux it is single-quoted; a single quote in it ends the
+// quotes, is escaped with a backslash, and starts them again. On Windows
+// it is single-quoted for PowerShell, where nothing inside is special
+// ($, backticks and %VAR% stay as they are) but the quotes of psQuotes,
+// each written twice.
+func shellQuote(goos, path string) string {
+	if goos != "windows" {
+		return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	}
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range path {
+		if strings.ContainsRune(psQuotes, r) {
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 // benchContent is set by a build with the bench tag (bench_page.go): it

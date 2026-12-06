@@ -44,6 +44,9 @@ type Project struct {
 	gen     int // bumped whenever the idle timer is stopped
 	idle    *time.Timer
 	closing bool
+	// shown is set once an Open, not OpenQuietly, has marked the project
+	// opened: its open time saved and its Activity sent.
+	shown bool
 
 	mu         sync.Mutex
 	next       int

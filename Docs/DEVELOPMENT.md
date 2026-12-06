@@ -125,6 +125,20 @@ go run ./cmd/jenab-fakesite
 - The pages are the scenario files in `scenarios/bench-bitcoin/pages` and `scenarios/bench-bitcoin-long/pages`, read at start. A day in both must have the same text, or it names the files and exits. `-pages <folder>` (repeatable) serves other folders; `-addr` must stay on a loopback address.
 - The app asks before reaching loopback addresses (SPEC 6.7): the first fetch shows a card; choose *Allow in this project*, or add `127.0.0.1` under *Private-network exceptions* in the project settings first.
 
+### Checking the MCP server
+
+`cmd/jenab-mcp-probe` (Windows) runs a bench build of the app and `Jenab.exe mcp` as a client would, in a scratch home (TASK-085):
+
+```bash
+go build -tags bench -ldflags -H=windowsgui -o <scratch>/b/Jenab.exe ./cmd/desktop
+go build -o <scratch>/b/probe.exe ./cmd/jenab-mcp-probe
+<scratch>/b/probe.exe -exe <scratch>/b/Jenab.exe -home <scratch>/h -step empty,seed,off,session,quit,restart -n 30
+```
+
+- `-exe` must be a bench build of `cmd/desktop`; the probe checks its build info without starting it.
+- `-home` must be inside the temp folder, empty or marked by the probe, and not under a folder holding `registry.db`, `config.yaml`, `app.lock`, `jenab.lock` or `projects`. The probe reads none of the user's files.
+- To try a real client, start the app with `-step hold -hold 10m` and add the server to Claude Code at local scope only. Remove it afterwards with `claude mcp remove -s local <name>`.
+
 ## CI
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every push to `main` and every pull request, on Windows, macOS and Linux: the `go fmt` check (Linux), `go vet`, and `go test`, with `-race` on macOS and Linux. `go test` covers the native UI's tests.

@@ -139,7 +139,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-082](TASK-082-mygo-0-10.md) | Move to MyGo v0.10.0 | Task | Done | 3 |
 | [TASK-083](TASK-083-file-view-player.md) | Play audio and video in the file view | Task | Open | 3 |
 | [TASK-084](TASK-084-mygo-0-11.md) | Move to MyGo v0.11.1 | Task | Done | 3 |
-| [TASK-085](TASK-085-mcp-server-reads.md) | Jenab as an MCP server: read tools (8.12) | Task | Open | 3 |
+| [TASK-085](TASK-085-mcp-server-reads.md) | Jenab as an MCP server: read tools (8.12) | Task | Done | 3 |
 | [TASK-086](TASK-086-mcp-server-writes.md) | Jenab as an MCP server: writes with approval in the app, and the PhD tracker (8.12) | Task | Open | 3 |
 
 ## Phase 1

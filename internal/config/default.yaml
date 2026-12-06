@@ -39,3 +39,4 @@ updates:
 
 dev_tools: false                      # the turn inspector, runtime panel and debug logging
 desktop_control: false                # let agents use a window of another app you pick (Windows)
+mcp_server: false                     # let other apps on this computer, such as Claude Code, read your projects over MCP

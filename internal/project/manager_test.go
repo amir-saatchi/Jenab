@@ -584,3 +584,44 @@ func TestLinkWritesArePublished(t *testing.T) {
 		t.Fatalf("project:links %+v", got)
 	}
 }
+
+// OpenQuietly doesn't mark the project opened: its open time stays and no
+// Activity goes out. A later Open of the loaded project marks it, once.
+func TestOpenQuietly(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	e := newEnv(t, root)
+	pid := create(t, e.m, "Quiet")
+	e.stop(t)
+
+	e = newEnv(t, root)
+	defer e.stop(t)
+	entry, _ := e.reg.Project(ctx, pid)
+	before := entry.LastOpened
+	p, err := e.m.OpenQuietly(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Release()
+	entry, _ = e.reg.Project(ctx, pid)
+	e.pub.mu.Lock()
+	n := len(e.pub.activity)
+	e.pub.mu.Unlock()
+	if !entry.LastOpened.Equal(before) || n != 0 {
+		t.Fatalf("after OpenQuietly: open time %v (was %v), %d activity events", entry.LastOpened, before, n)
+	}
+	for range 2 {
+		p, err = e.m.Open(ctx, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Release()
+	}
+	entry, _ = e.reg.Project(ctx, pid)
+	e.pub.mu.Lock()
+	n = len(e.pub.activity)
+	e.pub.mu.Unlock()
+	if entry.LastOpened.IsZero() || entry.LastOpened.Equal(before) || n != 1 {
+		t.Fatalf("after Open: open time %v (was %v), %d activity events, want 1", entry.LastOpened, before, n)
+	}
+}

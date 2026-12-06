@@ -103,3 +103,20 @@ func TestASecondStartWaitsForAQuittingCopy(t *testing.T) {
 	}
 	next.Close()
 }
+
+// The copy command's path reaches the shell as it is.
+func TestShellQuote(t *testing.T) {
+	for _, c := range []struct{ goos, path, want string }{
+		{"windows", `C:\Program Files\Jenab\Jenab.exe`, `'C:\Program Files\Jenab\Jenab.exe'`},
+		{"windows", `C:\Users\a$b\Jenab.exe`, `'C:\Users\a$b\Jenab.exe'`},
+		{"windows", `C:\it's ` + "`here`" + `$x\Jenab.exe`, `'C:\it''s ` + "`here`" + `$x\Jenab.exe'`},
+		{"windows", `C:\%TEMP%\Jenab.exe`, `'C:\%TEMP%\Jenab.exe'`},
+		{"windows", "C:\\Bob\u2019s \u2018x\u2019 \u201aq\u201b\\Jenab.exe", "'C:\\Bob\u2019\u2019s \u2018\u2018x\u2019\u2019 \u201a\u201aq\u201b\u201b\\Jenab.exe'"},
+		{"darwin", "/Applications/Jenab.app/Contents/MacOS/Jenab", "'/Applications/Jenab.app/Contents/MacOS/Jenab'"},
+		{"linux", "/home/x/it's $HOME `id`/jenab", `'/home/x/it'\''s $HOME ` + "`id`" + `/jenab'`},
+	} {
+		if got := shellQuote(c.goos, c.path); got != c.want {
+			t.Errorf("shellQuote(%s, %s) = %s, want %s", c.goos, c.path, got, c.want)
+		}
+	}
+}

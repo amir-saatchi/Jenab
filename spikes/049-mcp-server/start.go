@@ -11,8 +11,10 @@ import (
 	"time"
 )
 
-// The spike's switches, all off by default; cmd/desktop only reads them
-// in a build with the mcpspike tag.
+// The spike's switches, all off by default; cmd/desktop read them in a
+// build with the mcpspike tag. Superseded by internal/mcpserver
+// (TASK-085): that hook is gone, so no build of the app reads them now,
+// and the spike build no longer works as its README says.
 //
 //	JENAB_MCP_SPIKE=pipe,tcp,http   what the app serves
 //	JENAB_MCP_SPIKE_WRITES=1        the app takes insert from clients
