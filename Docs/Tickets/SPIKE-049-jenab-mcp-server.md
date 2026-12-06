@@ -1,6 +1,6 @@
 # SPIKE-049 — Jenab as an MCP server
 **Type:** Spike
-**Status:** Done (option A recommended)
+**Status:** Done (option A, decided 2026-12-06)
 **Gate:** 3
 **Needs:** none
 
@@ -119,3 +119,10 @@ Ran on 2026-12-05 and 2026-12-06. **Option A works, and the spike recommends A o
   - The two proposed build tickets, read tools first and then writes.
   - Adding `modelcontextprotocol/go-sdk`, or keeping the spike's loop.
   - Whether outside agents may read user memory.
+
+**Decided on 2026-12-06:**
+- The user accepted option A only.
+- The build uses the official `modelcontextprotocol/go-sdk`.
+- User memory is left out of v1, as Main-Session recommended. The user can still decide otherwise.
+
+SPEC 8.12 has the design. The build is [TASK-085](TASK-085-mcp-server-reads.md) for reads and [TASK-086](TASK-086-mcp-server-writes.md) for writes.

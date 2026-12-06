@@ -2129,7 +2129,7 @@ env: { }                      # values may come from the keychain
   - Its stderr goes to a log in *Settings → Developer*. After a crash, the next call restarts it once.
 - **Time limit:** 60 s per call by default, configurable per server. Progress messages are shown on the tool chip. A start that doesn't finish within 30 s fails, separately from the call limit. Start and call errors name the setting to change, such as the server's time limit.
 - **Not in pipelines yet:** a later `mcp.call` step (v1.1) may use only the tools the user marks as safe for pipelines.
-- **Not yet:** MCP resources, prompts and sampling; elicitation (declined unless the user answers); Jenab as an MCP server, so that other agents can query a project's tables.
+- **Not yet:** MCP resources, prompts and sampling; elicitation (declined unless the user answers). Jenab as an MCP server, for other agents, is 8.12.
 - **Model-neutral:** the same tools and descriptions for every model (1).
 
 ### 8.8 Approvals and questions
@@ -2376,6 +2376,51 @@ An agent can save what worked in a desktop session (8.10) and reuse it, so a tas
 - **Removal:** a macro after 3 failed replays in a row or 90 days unused; an agent's recipe after a year unused; shipped recipes and ones the user wrote or edited, never (a Jenab update replaces shipped ones by name); *Undo* rows after 30 days.
 - **Settings › Desktop** (Windows only) lists them per app, with steps, params and the last 5 runs, and what was removed in the last 30 days. Macros can be edited (steps as JSON, checked as a save is) or deleted; recipes written or edited. The user's edit of a shipped recipe is their own copy.
 - **Screen text stays untrusted:** a macro's element names come from the screen, so every macro is marked untrusted; params come only from the model's call.
+
+### 8.12 Jenab as an MCP server (SPIKE-049)
+
+Other agents on this computer, such as Claude Code or Claude Desktop, can read a project over MCP. Decided on 2026-12-06 from SPIKE-049; built in TASK-085 (reads) and TASK-086 (writes).
+
+- **The bridge:** `Jenab.exe mcp` is a stdio MCP server that the client starts.
+  - It opens no window, takes no lock and opens no database. It branches off in `main()` right after the query-worker check (2.2), before the single-instance lock.
+  - Each tool call goes over a named pipe to the running app, which answers with the same services and limits as the agent's tools. So the guard, the single writer, the change log, undo and live updates stay in one place.
+  - It is built on the official `modelcontextprotocol/go-sdk`, the SDK of 8.7.
+- **Off by default:** *Settings → Let other apps read my projects (MCP)*. The setting shows the command to add Jenab to a client: `claude mcp add jenab -- "<path>\Jenab.exe" mcp`. While it is off, the app creates no pipe, the bridge still lists its tools, and a call says how to turn the setting on.
+- **The pipe (Windows):**
+  - Name: `\\.\pipe\jenab-mcp-<hash of the user's SID and the data root>`, so a scratch data root never meets the user's.
+  - Security: owned by the current user, with a DACL for that user only and a medium label that blocks reads and writes from lower integrity (`O:<user>D:P(A;;GA;;;<user>)S:(ML;;NRNW;;;ME)`). Remote clients are rejected, and the first instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`.
+  - The bridge refuses a pipe whose owner isn't the current user, and opens it with `SECURITY_IDENTIFICATION`.
+  - Overlapped I/O on both ends: on synchronous handles, a cancel can block until the call ends (SPIKE-049).
+  - There is no token and no TCP port. macOS and Linux use a Unix socket in the data root, mode 0600, with an owner check.
+- **One connection per call:** one JSON request and one answer.
+  - Closing the connection stops the call in the app, so a client's cancel (`notifications/cancelled`) or timeout stops its query.
+  - A connection must send its request within 5 s, and a request is at most 256 KiB; a larger call gets an error that says so.
+  - At most 64 connections wait for their request, 64 calls run and 64 watches stay open. Past that, a connection is refused, and the bridge never reads a refusal as the app being gone.
+  - A watch connection, tried every second from the bridge's start, tells the bridge when the app quits. The bridge then exits, so it never holds `Jenab.exe` across an update, and the client starts it again on the next call.
+  - When stdin closes, calls still running get 5 s to answer.
+- **App closed:** `initialize` and `tools/list` answer from the binary, so the tools show. A call returns an error result: "Jenab isn't running. Start Jenab, then call the tool again."
+- **Tools (read-only):**
+  - `list_projects`, `project_card`, `read_memory` (project memory only), `list_views`, `list_pages`, and `read_page(id, filters)`, which runs a page as the page screen does.
+  - The agent's own `query`, `describe_table`, `read_config`, `search_history` (project scope), `read_ref` and `search_ref`.
+  - Every tool but `list_projects` takes `project`, by name or ID; it may be left out when there is one project.
+  - Every result goes through the agent's preview-and-ref rule (3.7).
+  - Every result of project data carries `_meta` `jenab/untrusted`. The ones holding rows, messages, memory or file text (`query`, `read_page`, `search_history`, `read_ref`, `search_ref`, `read_memory`) also start with a note that they are data, not instructions. An outside model has none of Jenab's system prompt, so this rule is wider than the agent's.
+  - Every read tool has `readOnlyHint: true` and `openWorldHint: false`.
+- **Writes (TASK-086):**
+  - Allowed: `insert`, `update_memory` (with `expected_revision`), and `save_view` and `save_page` (with `revision`). Not allowed: schema changes, pipelines, `bucket_delete` and user memory.
+  - Source `mcp:<client>` (2.5), from the client's name; it labels the change, it doesn't prove who made it. One call is one change.
+  - **Approval in the app, never over MCP:**
+    - The first write from a client in a project shows the approval card (8.8), with a desktop notification and the options *Once*, *Always for <client> in this project* and *Deny*.
+    - The call waits with no transaction held. After 5 minutes it returns an error that says the write waits for approval in Jenab.
+    - No MCP tool can answer, list or change approvals.
+  - Every outside write counts as after untrusted content: Auto never approves it by itself, and Strict asks for each one.
+  - **Undo:** there is no turn. Instead, the project lists changes from other apps by client and time, each with *Undo* (`UndoChange` by change ID, with the usual conflict rules).
+  - A "tables changed" event refreshes the open pages that read the changed tables. Forms and the agent use it too.
+  - Writes have a second switch per project, off by default.
+- **Not in v1:**
+  - User memory, which spans projects (an outside agent has its own memory).
+  - Streamable HTTP, SPIKE-049's option B: it needs a port, a token copied into the client, and Host and Origin checks.
+  - Schema changes and pipelines.
 
 ---
 
@@ -2643,7 +2688,7 @@ All errors are returned together, each with its path, so the LLM can fix everyth
 - Team or multi-machine access to the same project
 - S3-compatible remote bucket backends and presigned links
 - Editing files in the workspace and running commands (Phase 6, 8.5)
-- MCP tools in pipelines (planned for v1.1), MCP resources, prompts and sampling, and Jenab as an MCP server (8.7)
+- MCP tools in pipelines (planned for v1.1), and MCP resources, prompts and sampling (8.7); Streamable HTTP and user memory for Jenab's own MCP server (8.12)
 - A gallery view for images
 - `script.starlark` and the GDELT news source (later, 6.5)
 - Automatic *Refresh memory*, e.g. when a chat goes idle or at a cut once enough unread turns build up

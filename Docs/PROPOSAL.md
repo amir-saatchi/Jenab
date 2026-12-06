@@ -195,7 +195,7 @@ App builders generate whole applications from a prompt; this project stays a har
 - Cloud-run schedules and sync
 - S3-compatible remote bucket backends and shareable (presigned) links
 - Editing files in the workspace and running commands (Phase 6)
-- MCP tools in pipelines (v1.1), and Jenab as an MCP server
+- MCP tools in pipelines (v1.1); Jenab as an MCP server is now in SPEC 8.12 (SPIKE-049)
 - Visual pipeline editor and parallel pipeline branches
 - `http.post`, and API auth other than a key in a header or query (e.g. OAuth)
 - Automatic memory review when a chat goes idle

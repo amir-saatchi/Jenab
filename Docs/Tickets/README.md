@@ -56,7 +56,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [SPIKE-046](SPIKE-046-sql-lora.md) | A LoRA for the database agent on lfm3:1.7b | Spike | Open (Part A and the pilot now; Part B after SPIKE-044) | 3 |
 | [SPIKE-047](SPIKE-047-headless-browser.md) | A headless browser with agent-browser | Spike | Done (no-go for now) | 3 |
 | [SPIKE-048](SPIKE-048-native-ui-mygo.md) | A native UI with MyGo | Spike | Done (go, decided 2026-11-16) | 3 |
-| [SPIKE-049](SPIKE-049-jenab-mcp-server.md) | Jenab as an MCP server: a `jenab mcp` bridge to the running app | Spike | Done (option A recommended) | 3 |
+| [SPIKE-049](SPIKE-049-jenab-mcp-server.md) | Jenab as an MCP server: a `jenab mcp` bridge to the running app | Spike | Done (option A, decided 2026-12-06) | 3 |
 | [TASK-003](TASK-003-broken-responses.md) | Broken responses: the same handling for every model | Task | Done | 3 |
 | [TASK-004](TASK-004-gemini-native.md) | Gemini through its native API | Task | Done | 3 |
 | [TASK-005](TASK-005-open-chat-memory.md) | What an open chat holds in memory | Task | Done | 3 |
@@ -139,6 +139,8 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-082](TASK-082-mygo-0-10.md) | Move to MyGo v0.10.0 | Task | Done | 3 |
 | [TASK-083](TASK-083-file-view-player.md) | Play audio and video in the file view | Task | Open | 3 |
 | [TASK-084](TASK-084-mygo-0-11.md) | Move to MyGo v0.11.1 | Task | Done | 3 |
+| [TASK-085](TASK-085-mcp-server-reads.md) | Jenab as an MCP server: read tools (8.12) | Task | Open | 3 |
+| [TASK-086](TASK-086-mcp-server-writes.md) | Jenab as an MCP server: writes with approval in the app (8.12) | Task | Open | 3 |
 
 ## Phase 1
 
