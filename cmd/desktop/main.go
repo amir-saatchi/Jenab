@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -59,6 +60,12 @@ func main() {
 	// A query worker (SPEC 2.2) is this executable started again; it must
 	// not take a lock or open a window.
 	sqlworker.IfWorker()
+	// SPIKE-049: `jenab mcp` is an MCP bridge to the running app; like a
+	// worker, it must not take the lock or pass its command line on. Set
+	// only in a build with the mcpspike tag.
+	if mcpBridge != nil && len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(mcpBridge())
+	}
 	mygo.App.SetName(appinfo.Name)
 	// A second launch passes its command line to the running app, which
 	// shows its window, and ends here.
@@ -226,6 +233,11 @@ func run() (err error) {
 		Events: pub, Notify: appNotify, OpenFile: mygo.Shell.OpenPath,
 		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: defaultData, DevTools: settings.DevTools, Moved: moved}})
 	go b.CleanOpened()
+	stopMCP := func() {}
+	if mcpHook != nil { // SPIKE-049, mcpspike builds only
+		stopMCP = mcpHook(ctx, mcpDeps{Projects: projects, Views: b.Views, Root: paths.Root, Log: log,
+			PreviewTokens: func() int { return live.Get().Context.ToolPreviewTokens }})
+	}
 
 	stores = state.NewStores(state.API{Projects: b.Project, Chats: b.Chat, Settings: b.Settings, System: b.System,
 		Bucket: app.NativeBucket{BucketService: b.Bucket}, Status: barStatus{b.System, b.Settings}, Links: b.Links,
@@ -346,6 +358,7 @@ func run() (err error) {
 	})
 
 	err = mygo.App.Run()
+	stopMCP() // the bridges see the app go before the projects close
 	// The UI is done: the layouts and page notices still waiting are saved
 	// while the projects are open, before the shutdown closes them.
 	stores.Close()
@@ -401,6 +414,23 @@ func notifier(win func() *mygo.Window, pub *app.Publisher) func(app.Notification
 // benchHook is set by a build with the bench tag (bench.go), to let
 // cmd/jenab-bench drive the app.
 var benchHook func(*state.Stores, state.Post, *mygo.Window)
+
+// mcpBridge and mcpHook are set by a build with the mcpspike tag
+// (mcpspike.go, SPIKE-049): the bridge `jenab mcp` runs, and the app's
+// MCP listeners.
+var (
+	mcpBridge func() int
+	mcpHook   func(context.Context, mcpDeps) (stop func())
+)
+
+// mcpDeps are the services the spike's listeners use.
+type mcpDeps struct {
+	Projects      *project.Manager
+	Views         *app.ViewService
+	Root          string
+	Log           *slog.Logger
+	PreviewTokens func() int
+}
 
 // benchContent is set by a build with the bench tag (bench_page.go): it
 // may draw the window's content otherwise than the shell does, as the
