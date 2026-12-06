@@ -2407,7 +2407,12 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - Every result of project data carries `_meta` `jenab/untrusted`. The ones holding rows, messages, memory or file text (`query`, `read_page`, `search_history`, `read_ref`, `search_ref`, `read_memory`) also start with a note that they are data, not instructions. An outside model has none of Jenab's system prompt, so this rule is wider than the agent's.
   - Every read tool has `readOnlyHint: true` and `openWorldHint: false`.
 - **Writes (TASK-086):**
-  - Allowed: `insert`, `update_memory` (with `expected_revision`), and `save_view` and `save_page` (with `revision`). Not allowed: schema changes, pipelines, `bucket_delete` and user memory.
+  - Allowed: `insert`, `update_memory` (with `expected_revision`), and `save_view` and `save_page` (with `revision`).
+  - Also allowed, at the user's request (2026-12-06), so that an outside agent can set up a project from nothing:
+    - `create_project(name)`;
+    - `create_table(name, columns)`, for a new table only, with column types, NOT NULL, keys and a unique column. It goes through the same checks and migration path as the schema agent's changes (8.2), with the agent-table rules of 2.2.
+    - Each of the two asks every time, with no *Always*.
+  - Not allowed: changing or dropping a table, pipelines, `bucket_delete` and user memory.
   - Source `mcp:<client>` (2.5), from the client's name; it labels the change, it doesn't prove who made it. One call is one change.
   - **Approval in the app, never over MCP:**
     - The first write from a client in a project shows the approval card (8.8), with a desktop notification and the options *Once*, *Always for <client> in this project* and *Deny*.
@@ -2420,7 +2425,7 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
 - **Not in v1:**
   - User memory, which spans projects (an outside agent has its own memory).
   - Streamable HTTP, SPIKE-049's option B: it needs a port, a token copied into the client, and Host and Origin checks.
-  - Schema changes and pipelines.
+  - Changing or dropping tables, and pipelines. An outside agent re-checks a site when asked; scheduled tracking comes with pipelines (Phase 4).
 
 ---
 
