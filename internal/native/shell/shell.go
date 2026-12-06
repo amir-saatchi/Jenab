@@ -54,8 +54,6 @@ type Shell struct {
 	Settings SettingsScreen
 	// Post runs work on the UI thread, as the stores' does.
 	Post state.Post
-	// Quit ends the app, as the tray's Quit does; nil hides the button.
-	Quit func()
 	// Now is the clock for the chat list's "Last active"; nil is time.Now.
 	Now func() time.Time
 	// Projects is the project screens: new project, welcome, project

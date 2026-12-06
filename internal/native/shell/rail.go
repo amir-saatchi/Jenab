@@ -54,9 +54,6 @@ func (s *Shell) rail(c *kit.Context, place *state.Place, chats bool) {
 			st.Nav.Go(state.Place{View: state.ViewSettings})
 			st.Shell.LeftOverlay = false
 		}
-		if s.Quit != nil && kit.Tooltip(kit.IconButton(c, kit.IconX, "Quit Jenab", kit.Ghost), "Quit Jenab").Clicked() {
-			s.Quit()
-		}
 	})
 }
 

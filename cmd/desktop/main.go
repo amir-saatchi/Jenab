@@ -301,7 +301,6 @@ func run() (err error) {
 	sh := shell.New(stores, chat.New(stores), mailbox.Post)
 	sh.Settings = settingsui.New(stores, mailbox.Post)
 	sh.Projects.ProjectMemory = settingsui.ProjectMemory(stores)
-	sh.Quit = mygo.App.Quit
 	sh.Dev = devtools.New(stores, state.NewDev(b.Dev, mailbox.Post))
 
 	var quitting atomic.Bool

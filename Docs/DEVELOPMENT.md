@@ -28,7 +28,7 @@ go tool mygo dev
 ```
 
 - It uses the normal data folder, settings and keychain entries. Only one copy runs at a time (the app lock).
-- Closing the window only hides it. Quit from the tray icon's menu or with *Quit Jenab* on the rail.
+- Closing the window only hides it. Quit from the tray icon's menu (*Quit Jenab*).
 - For a scratch user folder, point `LOCALAPPDATA`, `APPDATA` and `USERPROFILE` (Windows) at a temporary folder. `USERPROFILE` matters: the default data folder is `%USERPROFILE%\Jenab`, and the start-up scan reads it.
 
 ### The release and its installer

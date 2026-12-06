@@ -23,7 +23,6 @@ type fixture struct {
 	st   *state.Stores
 	sh   *shell.Shell
 	tt   *kit.Tester
-	quit int
 }
 
 func start(t *testing.T, dark bool) *fixture {
@@ -36,7 +35,6 @@ func start(t *testing.T, dark bool) *fixture {
 	x.st = state.NewStores(x.f.API(), x.loop.Post)
 	t.Cleanup(x.st.Close)
 	x.sh = shell.New(x.st, chat.New(x.st), x.loop.Post)
-	x.sh.Quit = func() { x.quit++ }
 	x.sh.Start()
 	x.settle(func() bool { return x.st.Projects.Loaded })
 	tt, err := kit.NewTester(x.sh.View, 1280, 800, dark)
@@ -78,7 +76,7 @@ func both(t *testing.T, test func(t *testing.T, x *fixture)) {
 
 func TestTheFrameOpensAProjectAndItsChats(t *testing.T) {
 	both(t, func(t *testing.T, x *fixture) {
-		shows(t, x.tt, "Welcome to Jenab", "Demo", "New project", "Settings", "Quit Jenab")
+		shows(t, x.tt, "Welcome to Jenab", "Demo", "New project", "Settings")
 		if err := x.tt.Click("Demo"); err != nil {
 			t.Fatal(err)
 		}
@@ -114,8 +112,9 @@ func TestTheFrameOpensAProjectAndItsChats(t *testing.T) {
 		if !kit.HasRole(x.tt, "navigation", "Chats") {
 			t.Error("the chat list did not come back")
 		}
-		if err := x.tt.Click("Quit Jenab"); err != nil || x.quit != 1 {
-			t.Errorf("Quit: %v, %d calls", err, x.quit)
+		// Quitting is only in the tray's menu; the rail has no quit button.
+		if err := x.tt.Click("Quit Jenab"); err == nil {
+			t.Error("the rail still has Quit Jenab")
 		}
 	})
 }
@@ -165,7 +164,9 @@ func TestTheModelPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := x.st.Nav.Current().Chat
-	x.settle(func() bool { return x.f.SetTo[ch] == "gemini/pro" && x.st.Threads.Threads[ch].Chat.Model == "gemini/pro" })
+	x.settle(func() bool {
+		return x.f.SetTo[ch] == "gemini/pro" && x.st.Threads.Threads[ch].Chat.Model == "gemini/pro"
+	})
 	x.settle(nil)
 	shows(t, x.tt, "Gemini Pro")
 }
