@@ -278,7 +278,11 @@ func (p *ProjectDB) chunks(ctx context.Context, pr limit.Priority, src id.Source
 	written := false // the entry has committed
 	for from := 0; from < n; from += chunkSize {
 		to := min(from+chunkSize, n)
-		r, err := Do(ctx, p.DB, pr, func(tx *sql.Tx) (WriteResult, error) {
+		// tables is set and read on the writer: by the chunk, then after
+		// its commit.
+		var tables []string
+		r, err := doThen(ctx, p.DB, pr, func(tx *sql.Tx) (WriteResult, error) {
+			tables = nil
 			l := &chunkLog{seen: map[string]bool{}}
 			if err := fn(tx, from, to, l); err != nil {
 				return WriteResult{}, err
@@ -295,8 +299,9 @@ func (p *ProjectDB) chunks(ctx context.Context, pr limit.Priority, src id.Source
 				err = writeChange(tx, c, rows)
 			}
 			l.res.Change = c.id
+			tables = entryTables(rows)
 			return l.res, err
-		})
+		}, func(WriteResult) { p.tablesChanged(tables) })
 		if err != nil {
 			return res, err
 		}

@@ -46,6 +46,17 @@ func (f *fakeSettings) Connect(_ context.Context, req app.ConnectRequest) (app.C
 	return app.ConnectResult{View: f.view(), Provider: req.Name}, nil
 }
 
+func (f *fakeSettings) SaveChanges(ctx context.Context, base, next config.Settings) (app.SettingsView, error) {
+	f.mu.Lock()
+	cur := cloneSettings(f.disk)
+	f.mu.Unlock()
+	merged, err := app.MergeSettings(base, next, cur)
+	if err != nil {
+		return app.SettingsView{}, err
+	}
+	return f.Save(ctx, merged)
+}
+
 func (f *fakeSettings) Save(_ context.Context, next config.Settings) (app.SettingsView, error) {
 	ch := make(chan struct{})
 	f.mu.Lock()
@@ -181,4 +192,23 @@ func TestAConnectWaitsForTheSaveBeforeIt(t *testing.T) {
 	f.release(t, l)
 	await(t, l, b)
 	same(t, f.saves[len(f.saves)-1].LLM.Providers, map[string]config.ProviderSettings{"groq": {}})
+}
+
+// A change made outside the UI after the settings were read, such as a
+// project another app created over MCP turning its writes switch on,
+// stays when the user then changes the theme without reading them again.
+func TestAnEditKeepsAChangeMadeOutsideTheUI(t *testing.T) {
+	s, f, l, _ := newSettings(t)
+	f.mu.Lock()
+	f.disk.MCPWrites = []string{"new-project"}
+	f.mu.Unlock()
+	done := s.SetTheme("dark")
+	f.release(t, l)
+	if err := await(t, l, done); err != nil {
+		t.Fatal(err)
+	}
+	disk := f.onDisk()
+	same(t, disk.UI.Theme, "dark")
+	same(t, len(disk.MCPWrites), 1)
+	same(t, s.View.Settings.MCPWrites[0], "new-project")
 }

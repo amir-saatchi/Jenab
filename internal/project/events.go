@@ -8,13 +8,14 @@ import (
 )
 
 // Publisher sends project events to the UI; app.Publisher implements it
-// (project:notice, project:activity, project:configs, project:links). It
-// must not block.
+// (project:notice, project:activity, project:configs, project:links,
+// project:tables). It must not block.
 type Publisher interface {
 	Notice(Notice)
 	Activity(Activity)
 	Configs(ConfigsChanged)
 	Links(LinksChanged)
+	Tables(TablesChanged)
 }
 
 // ConfigsChanged is a committed change to a project's views and pages: a
@@ -30,6 +31,15 @@ type ConfigsChanged struct {
 // Links tab reads the list again.
 type LinksChanged struct {
 	Project id.Project `json:"project"`
+}
+
+// TablesChanged is a committed change to a project's agent tables: rows
+// written by anyone (the agent, a form, another app over MCP), an undo or
+// redo of such a write, or a migration (SPEC 8.12). Open pages run the
+// blocks whose views read those tables again.
+type TablesChanged struct {
+	Project id.Project `json:"project"`
+	Tables  []string   `json:"tables"`
 }
 
 // NoticeKind says what a notice reports. Readers accept kinds they don't
@@ -99,3 +109,4 @@ func (noPublisher) Notice(Notice)          {}
 func (noPublisher) Activity(Activity)      {}
 func (noPublisher) Configs(ConfigsChanged) {}
 func (noPublisher) Links(LinksChanged)     {}
+func (noPublisher) Tables(TablesChanged)   {}

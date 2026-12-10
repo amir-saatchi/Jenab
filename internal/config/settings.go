@@ -35,7 +35,17 @@ type Settings struct {
 	DesktopControl bool `yaml:"desktop_control" json:"desktop_control"`
 	// MCPServer is "Let other apps read my projects (MCP)" (SPEC 8.12).
 	MCPServer bool `yaml:"mcp_server" json:"mcp_server"`
+	// MCPWrites are the projects, by ID, that other apps may change over
+	// MCP: each write still asks the user in the app (SPEC 8.12). It works
+	// only while MCPServer is on.
+	MCPWrites []string `yaml:"mcp_writes" json:"mcp_writes"`
+	// MCPCreateProjects is "Let other apps create projects" (SPEC 8.12):
+	// each create_project still asks the user in the app.
+	MCPCreateProjects bool `yaml:"mcp_create_projects" json:"mcp_create_projects"`
 }
+
+// MCPWritesOn reports whether other apps may change project p over MCP.
+func (s Settings) MCPWritesOn(p string) bool { return slices.Contains(s.MCPWrites, p) }
 
 // ContextSettings size the history window (SPEC 3.6).
 type ContextSettings struct {

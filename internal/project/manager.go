@@ -322,6 +322,9 @@ func (m *Manager) load(ctx context.Context, p *Project) error {
 	})
 	// So do changes to saved links, for the Links tab (P3-11).
 	p.DB.OnLinks(func() { m.d.Events.Links(LinksChanged{Project: p.ID}) })
+	// And changes to agent tables, by anyone, so open pages that read them
+	// run again (SPEC 8.12).
+	p.DB.OnTables(func(ts []string) { m.d.Events.Tables(TablesChanged{Project: p.ID, Tables: ts}) })
 	if crashed && p.Damage == nil {
 		// Recovery step 4: bytes a put wrote before it crashed (SPEC 2.7).
 		rep, err := p.DB.SweepObjects(ctx)

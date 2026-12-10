@@ -28,8 +28,19 @@ func TestBridge(t *testing.T) {
 	for _, x := range tools {
 		tl := x.(map[string]any)
 		ann, _ := tl["annotations"].(map[string]any)
-		if ann["readOnlyHint"] != true || ann["openWorldHint"] != false || ann["destructiveHint"] != false {
-			t.Errorf("%s: annotations %v", tl["name"], ann)
+		name := tl["name"].(string)
+		switch {
+		case !IsWrite(name):
+			if ann["readOnlyHint"] != true || ann["openWorldHint"] != false || ann["destructiveHint"] != false {
+				t.Errorf("%s: annotations %v", name, ann)
+			}
+		default:
+			// A write isn't read-only; one that can replace what is there
+			// is destructive.
+			replaces := name == "update_memory" || name == "save_view" || name == "save_page"
+			if ann["readOnlyHint"] == true || ann["openWorldHint"] != false || ann["destructiveHint"] != replaces || ann["idempotentHint"] == true {
+				t.Errorf("%s: annotations %v", name, ann)
+			}
 		}
 	}
 	if txt, isErr := c.callText("list_projects", map[string]any{}); !isErr || txt != NotRunningText {

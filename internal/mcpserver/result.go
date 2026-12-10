@@ -68,9 +68,10 @@ func Noted(tool string) bool { return noted[tool] }
 // Mark adds the marks of SPEC 8.12 to a tool's result: _meta
 // jenab/untrusted on every result of project data, and UntrustedNote in
 // front of the ones that may hold outside text. Errors and list_projects
-// carry none.
+// carry none, nor do config_guide and create_project, which hold no
+// project data.
 func Mark(tool string, res ToolResult) ToolResult {
-	if res.IsError || tool == "list_projects" || len(res.Content) == 0 {
+	if res.IsError || tool == "list_projects" || tool == "config_guide" || tool == "create_project" || len(res.Content) == 0 {
 		return res
 	}
 	res.Meta = map[string]any{UntrustedMeta: true}

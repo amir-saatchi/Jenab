@@ -227,6 +227,7 @@ func (s *Screen) general(c *kit.Context, set config.Settings) {
 				})
 		}
 		s.mcp(c, set)
+		s.mcpWrites(c, set)
 		s.about(c)
 		s.updates(c, set)
 	})
@@ -238,7 +239,7 @@ func (s *Screen) mcp(c *kit.Context, set config.Settings) {
 	const label = "Let other apps read my projects (MCP)"
 	kit.SettingRow(c, label,
 		"While Jenab runs, agents on this computer, such as Claude Code, can read your projects: their tables, memory, views and pages. "+
-			"They can't change your data; Jenab only keeps their large results in the project's cache, as it does the agent's. "+
+			"They change nothing unless you let them below; Jenab only keeps their large results in the project's cache, as it does the agent's. "+
 			"Turning this off disconnects them until they reconnect.",
 		func() {
 			on := set.MCPServer
@@ -271,6 +272,50 @@ func (s *Screen) mcp(c *kit.Context, set config.Settings) {
 			s.st.Toasts = append(s.st.Toasts, state.Toast{Text: "Copied the command"})
 		}
 	})
+}
+
+// mcpWrites is, under the read setting, the projects other apps may
+// change over MCP, each off until the user turns it on, and whether they
+// may create projects (SPEC 8.12). Each write still asks in Jenab.
+func (s *Screen) mcpWrites(c *kit.Context, set config.Settings) {
+	if !set.MCPServer {
+		return
+	}
+	const label = "Let other apps change these projects"
+	kit.SettingRow(c, label,
+		"Agents on this computer can then add rows, create tables and save memory, views and pages in the projects you tick. "+
+			"Each change asks you in Jenab first, and you can undo it in the project's settings.",
+		func() {})
+	projects := s.st.Projects.List
+	if len(projects) == 0 {
+		kit.Hint(c, "No projects yet.")
+	}
+	kit.Column(c).Gap(4).AlignItems(kit.Stretch).Children(func() {
+		for _, it := range projects {
+			on := set.MCPWritesOn(string(it.ID))
+			name, p := it.Name, string(it.ID)
+			kit.Row(c.Key("mcpw:" + p)).Gap(12).AlignItems(kit.Center).Children(func() {
+				if kit.Switch(c, &on, label+": "+name).Changed() {
+					s.edit(func(c *config.Settings) {
+						c.MCPWrites = slices.DeleteFunc(c.MCPWrites, func(x string) bool { return x == p })
+						if on {
+							c.MCPWrites = append(c.MCPWrites, p)
+						}
+					})
+				}
+				kit.Text(c, name).FontSize(14)
+			})
+		}
+	})
+	const create = "Let other apps create projects (MCP)"
+	kit.SettingRow(c, create,
+		"An agent can then ask to create a project; each one asks you in Jenab first, and other apps can change the new project.",
+		func() {
+			on := set.MCPCreateProjects
+			if kit.Switch(c, &on, create).Changed() {
+				s.edit(func(c *config.Settings) { c.MCPCreateProjects = on })
+			}
+		})
 }
 
 // about is the app's version and build (TASK-037); Copy gives both lines,

@@ -485,6 +485,7 @@ func TestMigrateGuard(t *testing.T) {
 	for _, c := range []struct{ sql, want string }{
 		{`CREATE TRIGGER tr AFTER INSERT ON prices BEGIN SELECT 1; END`, "tr is a trigger"},
 		{`CREATE VIEW v AS SELECT 1`, "v is a view"},
+		{`CREATE VIRTUAL TABLE vt USING fts5(a)`, "vt is a virtual"},
 		{`CREATE TABLE nokey (a TEXT)`, "nokey has no explicit primary key"},
 		{`CREATE INDEX _jenab_x ON _jenab_changes (at)`, "internal tables"},
 		{`CREATE TABLE pins (k TEXT PRIMARY KEY REFERENCES _jenab_objects (key) ON DELETE CASCADE)`, "foreign key to _jenab_objects, one of Jenab's own tables"},

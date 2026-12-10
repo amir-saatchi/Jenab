@@ -24,16 +24,23 @@ import (
 	"github.com/amir-saatchi/jenab/internal/viewrun"
 )
 
-// MCPService runs the read tools that other apps call over MCP (SPEC
-// 8.12), with the agent's own tools and the app's services, so the guard
-// and the agent's limits hold. Every result goes through the agent's
-// preview-and-ref rule (3.7) and carries the marks of 8.12. It is called
-// by the channel (mcpserver.Host), not by the UI.
+// MCPService runs the tools that other apps call over MCP (SPEC 8.12),
+// with the agent's own tools and the app's services, so the guard and the
+// agent's limits hold. Every result goes through the agent's
+// preview-and-ref rule (3.7) and carries the marks of 8.12. Call is
+// called by the channel (mcpserver.Host); the UI calls the rest, which
+// answer the writes that wait and list and undo the changes other apps
+// made (mcpwrite.go). No MCP tool reaches those.
 type MCPService struct {
+	base
 	projects *project.Manager
 	views    *ViewService
 	settings *Settings
 	log      *slog.Logger
+	// waits are the writes that wait for the user's answer (SPEC 8.12).
+	waits *mcpWaits
+	// emit sends the app's events, such as a project made over MCP.
+	emit func(name string, data any)
 	// onStart and onEnd, if set, are told when a call starts and ends;
 	// for tests.
 	onStart, onEnd func(client, tool string)
@@ -76,8 +83,13 @@ func (s *MCPService) Call(ctx context.Context, client, name string, args json.Ra
 		}
 		delete(m, "project")
 	}
-	if name == "list_projects" {
+	switch name {
+	case "list_projects":
 		return s.listProjects(ctx)
+	case "config_guide":
+		return s.configGuide(m)
+	case "create_project":
+		return s.createProject(ctx, client, m)
 	}
 	pid, err := s.resolve(ctx, pname)
 	if err != nil {
@@ -93,6 +105,9 @@ func (s *MCPService) Call(ctx context.Context, client, name string, args json.Ra
 	env := &tool.Env{
 		Project: p, Chat: id.Chat("mcp-" + client), Message: id.Message(id.New()),
 		Source: id.SourceOf("mcp", client), Priority: limit.Interactive, PreviewTokens: s.previewTokens(),
+	}
+	if mcpserver.IsWrite(name) {
+		return mcpserver.Mark(name, s.write(ctx, env, client, name, m))
 	}
 	return mcpserver.Mark(name, s.run(ctx, env, name, m))
 }

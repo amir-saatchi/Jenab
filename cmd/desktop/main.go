@@ -243,7 +243,7 @@ func run() (err error) {
 
 	stores = state.NewStores(state.API{Projects: b.Project, Chats: b.Chat, Settings: b.Settings, System: b.System,
 		Bucket: app.NativeBucket{BucketService: b.Bucket}, Status: barStatus{b.System, b.Settings}, Links: b.Links,
-		Views: b.Views, Configs: b.Config, Forms: b.Forms}, mailbox.Post)
+		Views: b.Views, Configs: b.Config, Forms: b.Forms, MCP: b.MCP}, mailbox.Post)
 	defer stores.Close()
 	if t, ok := crashNotice(crashes, mygo.Shell.OpenPath); ok {
 		mailbox.Post(func() { stores.Toasts = append(stores.Toasts, t) })

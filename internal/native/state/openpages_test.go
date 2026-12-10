@@ -758,8 +758,10 @@ func TestStoresClosePagesNoLongerDocked(t *testing.T) {
 		}
 	}
 	views.mu.Unlock()
-	if s.OpenPages.Open[b] != nil || s.OpenPages.Open[a] == nil {
-		t.Fatal("a write should close the page no chat docks, and keep the other")
+	// A write to the data closes nothing: Keep closes a page no chat
+	// docks.
+	if s.OpenPages.Open[a] == nil {
+		t.Fatal("a write should keep the docked page")
 	}
 }
 

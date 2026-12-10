@@ -40,3 +40,5 @@ updates:
 dev_tools: false                      # the turn inspector, runtime panel and debug logging
 desktop_control: false                # let agents use a window of another app you pick (Windows)
 mcp_server: false                     # let other apps on this computer, such as Claude Code, read your projects over MCP
+mcp_writes: []                        # the projects (by ID) other apps may change over MCP; each write still asks you in Jenab
+mcp_create_projects: false            # let other apps create projects over MCP; each one asks you in Jenab

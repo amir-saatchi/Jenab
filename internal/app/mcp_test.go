@@ -151,7 +151,9 @@ func TestMCPReadTools(t *testing.T) {
 		{"query", `{"project":"Nope","sql":"SELECT 1"}`, []string{`there is no project "Nope"`, "Coins"}, true},
 		{"query", `{"project":7,"sql":"SELECT 1"}`, []string{"project must be a string"}, true},
 		{"query", `[1]`, []string{"must be a JSON object"}, true},
-		{"insert", `{"table":"prices","rows":[{"day":"2026-11-20","coin":"BTC","price":1}]}`, []string{"there is no tool insert"}, true},
+		// Writes are off for the project by default (SPEC 8.12).
+		{"insert", `{"table":"prices","rows":[{"day":"2026-11-20","coin":"BTC","price":1}]}`, []string{"its switch is off", "Let other apps change these projects"}, true},
+		{"bucket_delete", `{"key":"a"}`, []string{"there is no tool bucket_delete"}, true},
 		{"run_command", `{}`, []string{"there is no tool run_command"}, true},
 	}
 	for _, c := range cases {
@@ -565,7 +567,7 @@ func TestMCPLive(t *testing.T) {
 		t.Fatalf("tools/list: %v %v", err, tools)
 	}
 	for _, tl := range tools.Tools {
-		if a := tl.Annotations; a == nil || !a.ReadOnlyHint || a.OpenWorldHint == nil || *a.OpenWorldHint {
+		if a := tl.Annotations; a == nil || a.ReadOnlyHint == mcpserver.IsWrite(tl.Name) || a.OpenWorldHint == nil || *a.OpenWorldHint {
 			t.Errorf("%s: annotations %+v", tl.Name, a)
 		}
 	}

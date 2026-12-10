@@ -10,7 +10,8 @@ import (
 // list_projects takes project; search_history has no scope.
 func TestToolList(t *testing.T) {
 	want := []string{"list_projects", "project_card", "read_memory", "list_views", "list_pages", "read_page",
-		"query", "describe_table", "read_config", "search_history", "read_ref", "search_ref"}
+		"query", "describe_table", "read_config", "validate", "search_history", "read_ref", "search_ref", "config_guide",
+		"create_project", "create_table", "insert", "update_memory", "save_view", "save_page"}
 	tools := ToolList()
 	if len(tools) != len(want) {
 		t.Fatalf("%d tools, want %d", len(tools), len(want))
@@ -28,7 +29,7 @@ func TestToolList(t *testing.T) {
 			t.Errorf("%s: schema %s: %v", tl.Name, tl.InputSchema, err)
 		}
 		_, hasProject := s.Properties["project"]
-		if hasProject != (tl.Name != "list_projects") {
+		if hasProject != (tl.Name != "list_projects" && tl.Name != "config_guide" && tl.Name != "create_project") {
 			t.Errorf("%s: project argument %v", tl.Name, hasProject)
 		}
 		if tl.Description == "" {
@@ -45,8 +46,25 @@ func TestToolList(t *testing.T) {
 			}
 		}
 	}
-	if !Known("query") || Known("insert") || Known("fetch_page") {
+	if !Known("query") || !Known("insert") || Known("fetch_page") || Known("bucket_delete") || Known("run_pipeline") {
 		t.Error("Known")
+	}
+	for _, tl := range tools {
+		if tl.Writes != IsWrite(tl.Name) {
+			t.Errorf("%s: Writes %v", tl.Name, tl.Writes)
+		}
+		if tl.Writes && !strings.Contains(tl.Description, "approves it in the Jenab app") {
+			t.Errorf("%s: the description doesn't say the user approves it", tl.Name)
+		}
+	}
+	// Nothing over MCP answers, lists or changes approvals, deletes,
+	// changes a table or runs a pipeline (SPEC 8.12).
+	for _, tl := range tools {
+		for _, w := range []string{"approv", "delete", "drop", "alter", "pipeline", "answer"} {
+			if strings.Contains(tl.Name, w) {
+				t.Errorf("the tool %s is offered", tl.Name)
+			}
+		}
 	}
 }
 

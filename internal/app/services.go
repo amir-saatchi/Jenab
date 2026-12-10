@@ -71,9 +71,11 @@ func NewServices(s Services) Bound {
 		emit = s.Events.emit
 	}
 	views := &ViewService{base: b, projects: s.Projects, now: time.Now}
+	waits := &mcpWaits{emit: emit}
 	return Bound{
 		Project: &ProjectService{base: b, projects: s.Projects, emit: emit},
-		Chat:    &ChatService{base: b, orch: s.Orchestrator, projects: s.Projects, secrets: s.Secrets, settings: s.Settings, registry: s.Registry},
+		Chat: &ChatService{base: b, orch: s.Orchestrator, projects: s.Projects, secrets: s.Secrets, settings: s.Settings, registry: s.Registry,
+			mcpWaits: waits},
 		Settings: &SettingsService{base: b, settings: s.Settings, models: s.Models, secrets: s.Secrets, registry: s.Registry,
 			started: s.Started, ollamaUp: ollamaRunning, now: time.Now},
 		Bucket: &BucketService{base: b, projects: s.Projects, openFile: s.OpenFile},
@@ -83,7 +85,8 @@ func NewServices(s Services) Bound {
 		Links:  &LinkService{base: b, projects: s.Projects},
 		System: &SystemService{base: b, notify: s.Notify},
 		Dev:    &DevService{base: b, projects: s.Projects, models: s.Models, traces: s.Traces, logs: s.Logs, now: time.Now},
-		MCP:    &MCPService{projects: s.Projects, views: views, settings: s.Settings, log: s.Log},
+		MCP: &MCPService{base: b, projects: s.Projects, views: views, settings: s.Settings, log: s.Log,
+			waits: waits, emit: emit},
 	}
 }
 

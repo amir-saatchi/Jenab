@@ -1,6 +1,6 @@
 # TASK-086 — Jenab as an MCP server: writes with approval in the app
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 3
 **Needs:** TASK-085
 
@@ -57,3 +57,22 @@ As TASK-085: only scratch data folders (the real run of scope 8 is the one excep
 - The real run is done with the user, or the report says why it waits.
 - The tests above pass.
 - A report at the branch root, `TASK-086-report.md`.
+
+## Result
+Done on 2026-12-07. Report: [TASK-086-report.md](reports/TASK-086-report.md).
+
+- **Built:** the write tools `insert` (at most 50 rows a call), `update_memory`, `save_view`, `save_page`, `create_project` and `create_table`, plus the read tools `config_guide` and `validate`. Each write is one change with source `mcp:<client>`.
+  - `create_table` builds a `create_table` migration step and runs `Migrate` with `Try`, then `Planned`, with no model. The schema guard now also refuses views, triggers and virtual tables.
+  - The approval card shows over every screen, with Always groups `mcp_rows`, `mcp_memory` and `mcp_views`, worded "apps that call themselves <Client>". The create tools offer Once or Deny only.
+  - A call waits 5 minutes, then returns "Not written yet"; the card stays 30 minutes, and the same call again joins it or picks up its answer. The write runs at most once, also when an Always takes over, when the write panics, or when two identical calls race. Caps: 8 cards per client, 16 in all.
+  - Cards carry a version: an answer to options the user no longer sees is refused with "choose again".
+  - *Project settings → Changes from other apps* lists each change with Undo or Redo.
+  - The `project:tables` event reruns only the page blocks that read a written table, foreign-key cascades included.
+  - Settings: `mcp_writes` (project IDs) and `mcp_create_projects`, both off by default; the settings screen saves with a three-way merge.
+- **Scenario:** `internal/app/mcpphd_test.go` builds the PhD tracker through the SDK client and the bridge, on synthetic listing pages in `internal/app/testdata/phd/`: 10 rows, then 1 on the re-run, keyed on a folded title and institution.
+- **Live checks** on a bench build in scratch homes: the probe's `writes` and `retry` steps; Claude Code on `claude-haiku-5-5` built the tracker (25 turns, 15 tool calls) with each card answered; Undo and Always clicked in the built app.
+- **The real run (scope 8)**, with the user answering the cards on 2026-12-07: Claude Code (`claude-haiku-5-5`, 21 turns) created "PhD opportunities", the table, 9 rows, five views and the `phd` page; a re-run inserted nothing.
+  - The page gives no link per item and no country, funding or institution; the rows use made-up `#` anchors as `link`, which the user agreed to. The report lists what the user can do so re-runs don't add duplicates.
+  - Two `create_project` cards ran out unanswered at 5 minutes; that led to the held-card design above.
+- **Review:** six rounds. Fixed, among others: a later Once ending an Always; a stale answer running after a level change; a card hidden after a refused answer; a write that could run twice under an Always; a Deny that didn't stop a write in a race; a panic that left a call key stuck; first-run page blocks not rerun. Every Low point was fixed too.
+- **Left for later:** a panic while recording an answer reaches the UI's caller, and the re-panic loses the original stack in the log. Scheduled tracking waits for pipelines (Phase 4).

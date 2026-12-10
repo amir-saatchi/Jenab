@@ -43,7 +43,11 @@ func (s *Screens) Settings(c *kit.Context, p id.Project, section string) {
 	if s.ProjectMemory != nil {
 		pages = append(pages, pageMemory)
 	}
-	pages = append(pages, pageApprovals, pageHosts, pageExport)
+	pages = append(pages, pageApprovals, pageHosts)
+	if s.Stores.MCP != nil {
+		pages = append(pages, pageOther)
+	}
+	pages = append(pages, pageExport)
 	name := s.ProjectName(p)
 	label := "Project"
 	if name != "" {
@@ -65,6 +69,9 @@ func (s *Screens) openPage(p id.Project, section string) {
 	}
 	s.host, s.hostProblem, s.levelBusy = "", "", false
 	st.Hosts.Load(p)
+	if st.MCP != nil {
+		st.MCP.LoadChanges(p)
+	}
 	if _, ok := st.Projects.Opened[p]; !ok {
 		st.Projects.Open(p, func(_ app.OpenedProject, err error) {
 			if err != nil {
@@ -103,6 +110,10 @@ func (s *Screens) body(c *kit.Context, p id.Project, name string) {
 	kit.SettingsDivider(c)
 	s.hosts(c, p)
 	kit.SettingsDivider(c)
+	if s.Stores.MCP != nil {
+		s.others(c, p)
+		kit.SettingsDivider(c)
+	}
 	kit.SettingsSection(c, pageExport, "A copy of the project as it is now, its data, chats and files, as a zip file or a folder.", func() {
 		if kit.ActionButton(c, kit.IconDownload, "Export…", kit.Outline, false).AlignSelf(kit.Start).Clicked() {
 			s.OpenExport(p)

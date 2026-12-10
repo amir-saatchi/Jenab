@@ -1348,6 +1348,7 @@ func (p *ProjectDB) Migrate(ctx context.Context, src id.Source, m Migration, o M
 			// On the writer, right after the commit, as SaveConfig sends
 			// its change (P3-01).
 			afterCommit(p.configsChanged, r.Configs)
+			p.tablesChanged(migrationTables(r))
 		}
 		if err == nil && long && !o.Try {
 			checkpoint(ctx, c) // the WAL holds about 1.2× the rewritten data (SPEC 7.5)

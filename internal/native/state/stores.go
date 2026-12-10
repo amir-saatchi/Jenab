@@ -65,6 +65,9 @@ type API struct {
 	// services do.
 	Layouts  LayoutsAPI
 	PageList PageListAPI
+	// MCP is the writes from other apps that wait for the user and their
+	// changes (SPEC 8.12); nil shows none.
+	MCP MCPAPI
 }
 
 // Toast is a message for the window's toasts: a project notice, or an
@@ -108,6 +111,9 @@ type Stores struct {
 	PageList  *PageList
 	// Updates is the update status (TASK-059); main gives its API.
 	Updates *Updates
+	// MCP is the writes from other apps that wait for the user, and the
+	// projects' changes from other apps (SPEC 8.12).
+	MCP *MCP
 	// Toasts wait for the window to show them; the kit takes them with
 	// TakeToasts as it builds.
 	Toasts []Toast
@@ -193,6 +199,7 @@ func NewStores(api API, post Post) *Stores {
 		ver, _ = api.System.(VersionAPI)
 	}
 	s.Pages = NewPages(pages, ver, post, s.Error)
+	s.MCP = NewMCP(api.MCP, post, s.Error)
 	s.Pages.memory = api.Memory
 	if s.Pages.memory == nil {
 		s.Pages.memory, _ = api.Projects.(ProjectMemoryAPI)
@@ -298,7 +305,9 @@ func (s *Stores) Apply(name string, data any) {
 			s.openPageNotice(e)
 		}
 	case app.EventOpen:
-		if o, ok := data.(app.Open); ok {
+		// A write from another app that creates a project has none: its
+		// card shows over every screen, and the window is shown.
+		if o, ok := data.(app.Open); ok && o.Project != "" {
 			s.OpenProject(o.Project, o.Chat)
 		}
 	case app.EventExport:
@@ -318,10 +327,29 @@ func (s *Stores) Apply(name string, data any) {
 			}
 			s.OpenPages.Changed(c)
 			s.PageList.Changed(c)
+			s.MCP.Changed(c.Project)
 		}
 	case app.EventLinks:
 		if c, ok := data.(project.LinksChanged); ok {
 			s.Links.Changed(c.Project)
+		}
+	case app.EventTables:
+		// Rows written by anyone, an undo or a migration: open pages run
+		// their data blocks again (SPEC 8.12).
+		if c, ok := data.(project.TablesChanged); ok {
+			s.OpenPages.TablesChanged(c)
+			s.MCP.Changed(c.Project)
+		}
+	case app.EventMCPWaiting:
+		if ws, ok := data.([]app.MCPApproval); ok {
+			s.mcpWaiting(s.MCP.Set(ws))
+		}
+	case app.EventProjects:
+		// A project made outside the UI, such as over MCP, which also
+		// turned its writes switch on in the settings.
+		s.report(s.Projects.Load())
+		if s.Settings.api != nil {
+			s.report(s.Settings.Load())
 		}
 	case app.EventNotice:
 		if n, ok := data.(project.Notice); ok {
@@ -430,6 +458,37 @@ func (s *Stores) notify(st chat.Status) {
 			s.post(func() { s.Error(err) })
 		}
 	}()
+}
+
+// LoadMCP reads the writes from other apps that wait, at the start.
+func (s *Stores) LoadMCP() { s.MCP.Load(s.mcpWaiting) }
+
+// mcpWaiting shows a desktop notification for each write from another
+// app that starts to wait, unless the window is active (SPEC 8.12, 8.8):
+// its card shows over every screen, so an active window shows it.
+func (s *Stores) mcpWaiting(fresh []app.MCPApproval) {
+	if s.WindowActive() {
+		return
+	}
+	for _, w := range fresh {
+		n := app.Notification{Project: w.Project, Title: MCPCardTitle(w) + " is waiting for your approval", Body: w.Card.Ask}
+		go func() {
+			if err := s.system.Notify(background, n); err != nil {
+				s.post(func() { s.Error(err) })
+			}
+		}()
+	}
+}
+
+// MCPCardTitle names a waiting write's app, such as "Claude Code".
+func MCPCardTitle(w app.MCPApproval) string {
+	words := strings.Split(w.Client, "-")
+	for i, x := range words {
+		if x != "" {
+			words[i] = strings.ToUpper(x[:1]) + x[1:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // OpenProject opens a project at chat, or else at the chat used last in

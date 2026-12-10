@@ -138,6 +138,7 @@ go build -o <scratch>/b/probe.exe ./cmd/jenab-mcp-probe
 - `-exe` must be a bench build of `cmd/desktop`; the probe checks its build info without starting it.
 - `-home` must be inside the temp folder, empty or marked by the probe, and not under a folder holding `registry.db`, `config.yaml`, `app.lock`, `jenab.lock` or `projects`. The probe reads none of the user's files.
 - To try a real client, start the app with `-step hold -hold 10m` and add the server to Claude Code at local scope only. Remove it afterwards with `claude mcp remove -s local <name>`.
+- Writes (TASK-086): `-step seed,writes` answers a card through the bench route and checks the change list and Undo. `-step seed,retry` checks the 5-minute wait and the held card; it hides the window and takes over 5 minutes, so it isn't in `all`. `hold -writes` lets other apps change every project and create projects (each write still asks). While holding, the probe writes the bench port and token to `bench.json` in the scratch home and deletes it at exit.
 
 ## CI
 

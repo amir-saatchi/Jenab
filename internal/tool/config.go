@@ -267,6 +267,36 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	return out, nil
 }
 
+// CheckConfig validates a view or a page as save_view and save_page do,
+// without saving and without counting a failure, for a caller that asks
+// the user first, such as a write from another app (SPEC 8.12). It gives
+// the config's ID, type and title; a config with errors is an *Error with
+// all of them, as the save's.
+func CheckConfig(ctx context.Context, env *Env, kind store.ConfigKind, src string) (cid, typ, title string, err error) {
+	v := validator(env)
+	var res view.Result
+	if kind == store.KindView {
+		var pv *view.View
+		pv, res, err = v.View(ctx, []byte(src))
+		if pv != nil {
+			cid, typ, title = pv.ID, pv.Type, pv.Title
+		}
+	} else {
+		var pp *view.Page
+		pp, res, err = v.Page(ctx, []byte(src))
+		if pp != nil {
+			cid, title = pp.ID, pp.Title
+		}
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+	if !res.OK() {
+		return cid, typ, title, &Error{Msg: "Not saved: " + strings.TrimRight(res.String(), "\n")}
+	}
+	return cid, typ, title, nil
+}
+
 // testBeforeWrite, set by tests, runs between a save's or a delete's
 // checks and its write, where another chat's write may land.
 var testBeforeWrite func()

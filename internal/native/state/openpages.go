@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/amir-saatchi/jenab/internal/agent"
 	"github.com/amir-saatchi/jenab/internal/app"
@@ -124,6 +126,11 @@ type PageBlock struct {
 	// Acting while a row action of the block is on its way: another does
 	// nothing until it answers.
 	Acting bool
+	// written are the tables written while the block's first run was on
+	// its way: that run may have read before the write, and what it reads
+	// is known only from its answer, so ended runs it again if it reads
+	// one of them (tablesWritten).
+	written []string
 }
 
 // PageForm is a form on a page: a form block's, or the dialog's.
@@ -170,9 +177,19 @@ type OpenPages struct {
 	toast    func(Toast)
 	openPage func(ref ChatRef, page string)
 	// docked tells whether a chat still docks the page; nil for every
-	// page. The Stores' reads the Shell. Changed and written close the
-	// pages it doesn't, should one stay open, and run nothing for them.
+	// page. The Stores' reads the Shell. Changed closes the pages it
+	// doesn't, should one stay open; a write to the tables runs nothing
+	// for them.
 	docked func(ref ChatRef, page string) bool
+
+	// tables are the tables written in each project since the run they
+	// will cause, while it waits TablesDelay (TablesChanged); "*" stands
+	// for every table.
+	tables map[id.Project][]string
+	// TablesDelay is how long a page waits after a write to its project's
+	// tables before it runs again, so a burst of writes, such as an insert
+	// sent in chunks, runs it once; 0 is tablesDelay.
+	TablesDelay time.Duration
 
 	// Told gets what to tell a chat's agent of its page: the user opened
 	// it, or changed its filters, with the values they bound (SPEC 5.9);
@@ -490,6 +507,22 @@ func (s *OpenPages) ended(p *OpenPage, run int, err error) {
 			}
 		}
 	}
+	// The blocks whose first run may have read before a write to a table
+	// they read, or that failed, run again (tablesWritten).
+	var again []string
+	for place, b := range p.Blocks {
+		written := b.written
+		b.written = nil
+		// One that failed may have read a table as it was just before the
+		// write, such as one made or changed then: its Reads may be empty.
+		if err == nil && len(written) > 0 && b.Block != nil && b.Block.Type != "form" && (b.Block.Error != "" || readsAny(b.Block.Reads, written)) {
+			again = append(again, place)
+		}
+	}
+	if len(again) > 0 && s.shown(p) {
+		slices.Sort(again)
+		s.run(p, again)
+	}
 }
 
 // SetFilter gives the page filter param a value, and runs again only the
@@ -623,20 +656,93 @@ func compareRefs(a, b ChatRef) int {
 	return 0
 }
 
+// tablesDelay is TablesDelay's default.
+const tablesDelay = 250 * time.Millisecond
+
+// TablesChanged applies a write to the project's tables by anyone (the
+// agent, a form, another app over MCP), an undo or a migration
+// (app.EventTables, SPEC 8.12). After TablesDelay, the project's open
+// pages run again the blocks whose queries name a table written meanwhile,
+// and those that failed; the writes in that time run them once. A form's
+// own write also runs its page at once, as before (written).
+func (s *OpenPages) TablesChanged(c project.TablesChanged) {
+	if s.tables == nil {
+		s.tables = map[id.Project][]string{}
+	}
+	pending, waiting := s.tables[c.Project]
+	tables := c.Tables
+	if len(tables) == 0 {
+		tables = []string{"*"} // which ones isn't known
+	}
+	for _, t := range tables {
+		if t = strings.ToLower(t); !slices.Contains(pending, t) {
+			pending = append(pending, t)
+		}
+	}
+	s.tables[c.Project] = pending
+	if waiting {
+		return
+	}
+	d := s.TablesDelay
+	if d <= 0 {
+		d = tablesDelay
+	}
+	time.AfterFunc(d, func() { s.post(func() { s.tablesWritten(c.Project) }) })
+}
+
+// tablesWritten runs the blocks of the project's open pages that read the
+// tables written since TablesChanged started waiting.
+func (s *OpenPages) tablesWritten(pr id.Project) {
+	tables := s.tables[pr]
+	delete(s.tables, pr)
+	for _, ref := range slices.SortedFunc(maps.Keys(s.Open), compareRefs) {
+		p := s.Open[ref]
+		if ref.Project != pr || !s.shown(p) || p.Page == nil {
+			continue
+		}
+		var only []string
+		for place, b := range p.Blocks {
+			if b.Block == nil {
+				// Its first run is on its way, and may have read before the
+				// write: ended runs it again if it reads a table written.
+				for _, t := range tables {
+					if !slices.Contains(b.written, t) {
+						b.written = append(b.written, t)
+					}
+				}
+				continue
+			}
+			// A form keeps what is typed.
+			if b.Block.Type == "form" {
+				continue
+			}
+			if b.Block.Error != "" || readsAny(b.Block.Reads, tables) {
+				only = append(only, place)
+			}
+		}
+		if len(only) > 0 {
+			s.run(p, only)
+		}
+	}
+}
+
+// readsAny reports whether a block that reads names reads one of tables.
+func readsAny(names, tables []string) bool {
+	for _, t := range tables {
+		if t == "*" || slices.Contains(names, t) {
+			return true
+		}
+	}
+	return false
+}
+
 // written runs the data blocks of the project's open pages again after a
-// write to a table, so they show it. Form blocks keep what is typed. A
-// page no chat docks any more closes instead of running.
+// write to a table from one of them, so they show it. Form blocks keep
+// what is typed. A page no chat docks any more runs nothing.
 func (s *OpenPages) written(pr id.Project) {
 	for _, ref := range slices.SortedFunc(maps.Keys(s.Open), compareRefs) {
 		p := s.Open[ref]
-		if ref.Project != pr {
-			continue
-		}
-		if !s.shown(p) {
-			s.Close(ref)
-			continue
-		}
-		if p.Page == nil {
+		if ref.Project != pr || !s.shown(p) || p.Page == nil {
 			continue
 		}
 		only := []string{}

@@ -32,6 +32,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,13 +56,14 @@ import (
 var (
 	exe   = flag.String("exe", "", "the bench build of the app (go build -tags bench ./cmd/desktop)")
 	home  = flag.String("home", "", "a new or empty scratch folder for the app's data")
-	step  = flag.String("step", "all", "comma-separated: empty, seed, off, session, quit, restart, update, all")
+	step  = flag.String("step", "all", "comma-separated: empty, seed, off, session, quit, restart, update, hold, writes, retry, all")
 	runs  = flag.Int("n", 25, "runs of the restart step")
 	kill  = flag.Bool("kill", false, "restart: kill the app, as a crash, instead of quitting it")
 	feed  = flag.String("feed", "", "update: the local feed folder, holding the next version")
 	newer = flag.String("want", "", "update: the version the update brings")
 	hold  = flag.Duration("hold", 2*time.Minute, "hold: how long to keep the app up; a file named stop in -home ends it sooner")
 	mcpOn = flag.Bool("on", true, "hold: the MCP setting")
+	allow = flag.Bool("writes", false, "hold: let other apps change every project and create projects (each write still asks in the app)")
 )
 
 func main() {
@@ -88,7 +90,7 @@ func main() {
 		log.Fatal(err)
 	}
 	steps := map[string]func() error{"empty": empty, "seed": seed, "off": settingOff, "session": session,
-		"quit": quitDuringCall, "restart": restart, "update": update, "hold": holdApp}
+		"quit": quitDuringCall, "restart": restart, "update": update, "hold": holdApp, "writes": writes, "retry": retry}
 	order := []string{"empty", "seed", "off", "session", "quit", "restart"}
 	if *step != "all" {
 		order = strings.Split(*step, ",")
@@ -478,7 +480,13 @@ func (b *bridge) send(method string, params any) (map[string]any, error) {
 	if err := b.write(map[string]any{"jsonrpc": "2.0", "id": b.next, "method": method, "params": params}); err != nil {
 		return nil, err
 	}
-	return b.read(120 * time.Second)
+	wait := 120 * time.Second
+	if p, ok := params.(map[string]any); ok && method == "tools/call" {
+		if name, _ := p["name"].(string); mcpserver.IsWrite(name) {
+			wait += mcpserver.ApprovalWait // a write may wait for the user that long
+		}
+	}
+	return b.read(wait)
 }
 
 func (b *bridge) initialize() (time.Duration, error) {
@@ -1092,6 +1100,12 @@ func holdApp() error {
 		return err
 	}
 	defer setSetting(true, "off")
+	if *allow {
+		if err := setWrites(true); err != nil {
+			return err
+		}
+		defer setWrites(false)
+	}
 	stopFile := filepath.Join(*home, "stop")
 	os.Remove(stopFile)
 	a, err := startApp()
@@ -1102,7 +1116,13 @@ func holdApp() error {
 	if err := a.waitLoaded(); err != nil {
 		return err
 	}
-	fmt.Printf("the app is up (MCP setting %v); holding for %v or until %s exists\n", *mcpOn, *hold, filepath.Base(stopFile))
+	// The bench port, for checks by hand (a picture, a click) while it
+	// holds; the file goes when the app quits.
+	port := filepath.Join(*home, "bench.json")
+	if raw, err := json.Marshal(map[string]any{"port": a.port, "token": a.token}); err == nil && os.WriteFile(port, raw, 0o600) == nil {
+		defer os.Remove(port)
+	}
+	fmt.Printf("the app is up (MCP setting %v, writes %v); holding for %v or until %s exists\n", *mcpOn, *allow, *hold, filepath.Base(stopFile))
 	end := time.Now().Add(*hold)
 	for time.Now().Before(end) {
 		if _, err := os.Stat(stopFile); err == nil {
@@ -1119,4 +1139,176 @@ func holdApp() error {
 	d, err := a.quit()
 	fmt.Printf("the app quit in %v (%v)\n", d.Round(time.Millisecond), err)
 	return err
+}
+
+// writes checks TASK-086's writes with real processes: the bridge asks to
+// add a row to Coins; the card shows in the app (a screenshot is saved in
+// -home); Once lets it in, Deny with a note refuses the next; the change
+// shows in the project's list from other apps, and Undo there takes the
+// row out. The answers and the undo go through the UI's store, as the
+// buttons do.
+func writes() error {
+	if err := setWrites(true); err != nil {
+		return err
+	}
+	a, err := startApp()
+	if err != nil {
+		return err
+	}
+	defer a.kill()
+	if err := a.waitLoaded(); err != nil {
+		return err
+	}
+	if _, err := a.waitPipe(); err != nil {
+		return err
+	}
+	b, err := startBridge(*home)
+	if err != nil {
+		return err
+	}
+	defer b.close()
+	if _, err := b.initialize(); err != nil {
+		return err
+	}
+	count := func() string {
+		txt, _, _ := b.call("query", map[string]any{"sql": "SELECT count(*) AS n FROM prices"})
+		return clip(txt, 200)
+	}
+	fmt.Printf("rows before: %q\n", count())
+	type answer struct {
+		txt   string
+		isErr bool
+		err   error
+	}
+	insert := func(day string) <-chan answer {
+		out := make(chan answer, 1)
+		go func() {
+			txt, isErr, err := b.call("insert", map[string]any{"table": "prices", "rows": []any{map[string]any{"day": day, "coin": "BTC", "price": 92000}}})
+			out <- answer{txt, isErr, err}
+		}()
+		return out
+	}
+	// card waits for a card in the app and returns it.
+	card := func() (map[string]any, error) {
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			body, err := a.bench("GET", "/mcp")
+			if err != nil {
+				return nil, err
+			}
+			var s struct{ Waiting []map[string]any }
+			if json.Unmarshal(body, &s) == nil && len(s.Waiting) > 0 {
+				return s.Waiting[0], nil
+			}
+		}
+		return nil, errors.New("no card showed in the app in 20 s")
+	}
+	res := insert("2026-11-20")
+	c, err := card()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("the card: %v\n", c)
+	// The picture is taken as the window draws, even covered: the probe
+	// doesn't bring it to the front, where a person could answer it. The
+	// bridge has one reader, so nothing else is called while the insert
+	// waits; the tests check that nothing is written meanwhile.
+	time.Sleep(300 * time.Millisecond)
+	shot := filepath.Join(*home, "card.png")
+	if _, err := a.bench("POST", "/shot?path="+url.QueryEscape(shot)); err != nil {
+		return err
+	}
+	fmt.Printf("a picture of the window with the card: %s\n", shot)
+	if _, err := a.bench("POST", "/mcp/answer?grant=once"); err != nil {
+		return err
+	}
+	r := <-res
+	fmt.Printf("after Once: isError=%v %q %v\n", r.isErr, clip(r.txt, 300), r.err)
+	if r.err != nil || r.isErr || !strings.Contains(r.txt, "Change ") {
+		return errors.New("Once didn't let the write in")
+	}
+	fmt.Printf("rows after Once: %q\n", count())
+	res = insert("2026-11-21")
+	if _, err := card(); err != nil {
+		return err
+	}
+	if _, err := a.bench("POST", "/mcp/answer?grant=deny&note="+url.QueryEscape("not this one")); err != nil {
+		return err
+	}
+	r = <-res
+	fmt.Printf("after Deny: isError=%v %q %v\n", r.isErr, clip(r.txt, 300), r.err)
+	if r.err != nil || !r.isErr || !strings.Contains(r.txt, "not this one") {
+		return errors.New("Deny didn't refuse with the note")
+	}
+	body, err := a.bench("POST", "/mcp/changes?name=Coins")
+	if err != nil {
+		return err
+	}
+	var cs []struct {
+		ID     string
+		Client string
+		Target string
+		Undone bool
+	}
+	json.Unmarshal(body, &cs)
+	fmt.Printf("changes from other apps: %+v\n", cs)
+	if len(cs) != 1 {
+		return fmt.Errorf("%d changes in the list, want 1", len(cs))
+	}
+	time.Sleep(300 * time.Millisecond)
+	list := filepath.Join(*home, "changes.png")
+	if _, err := a.bench("POST", "/shot?path="+url.QueryEscape(list)); err != nil {
+		return err
+	}
+	fmt.Printf("a picture of the list: %s\n", list)
+	if _, err := a.bench("POST", "/mcp/undo?change="+url.QueryEscape(cs[0].ID)); err != nil {
+		return err
+	}
+	fmt.Printf("rows after Undo: %q\n", count())
+	// The list is read again after the undo; it then says Undone.
+	undone := false
+	for deadline := time.Now().Add(10 * time.Second); !undone && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		body, _ = a.bench("GET", "/mcp")
+		var s struct{ Changes []struct{ Undone bool } }
+		undone = json.Unmarshal(body, &s) == nil && len(s.Changes) == 1 && s.Changes[0].Undone
+	}
+	fmt.Printf("the list after Undo: %s\n", clip(string(body), 400))
+	if !undone {
+		return errors.New("the list doesn't say the change is undone")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := a.bench("POST", "/shot?path="+url.QueryEscape(filepath.Join(*home, "undone.png"))); err != nil {
+		return err
+	}
+	d, err := a.quit()
+	fmt.Printf("the app quit in %v (%v)\n", d.Round(time.Millisecond), err)
+	return err
+}
+
+// setWrites turns writes from other apps on, or off, for every project
+// of the scratch home, and lets them create projects.
+func setWrites(on bool) error {
+	p := paths(*home)
+	s, _, err := config.LoadSettings(p.Settings)
+	if err != nil {
+		return err
+	}
+	s.MCPServer, s.MCPWrites, s.MCPCreateProjects = true, nil, on
+	if on {
+		ctx := context.Background()
+		reg, err := store.OpenRegistry(ctx, p.Registry)
+		if err != nil {
+			return err
+		}
+		pm := project.NewManager(project.Deps{Paths: p, Registry: reg})
+		ps, err := pm.List(ctx)
+		pm.CloseAll(ctx)
+		reg.Close()
+		if err != nil {
+			return err
+		}
+		for _, x := range ps {
+			s.MCPWrites = append(s.MCPWrites, string(x.ID))
+		}
+	}
+	return config.SaveSettings(p.Settings, s)
 }

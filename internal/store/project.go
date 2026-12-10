@@ -58,6 +58,7 @@ type ProjectDB struct {
 	deps    dependents      // configs that migrations update and check (SPEC 7.5)
 	configs configHook      // where changes to views and pages go (OnConfigs)
 	links   linkHook        // where changes to saved links go (OnLinks)
+	tables  tableHook       // where changes to agent tables go (OnTables)
 }
 
 func newProjectDB(db *DB, dir string) *ProjectDB {

@@ -22,6 +22,16 @@ const (
 	// EventLinks is a change to the saved links (project.LinksChanged): the
 	// Links tab reads them again (SPEC 4.6, P3-11).
 	EventLinks = "project:links"
+	// EventTables is a change to agent tables (project.TablesChanged):
+	// open pages run the blocks that read them again (SPEC 8.12).
+	EventTables = "project:tables"
+	// EventMCPWaiting is the writes from other apps that wait for the
+	// user's approval ([]MCPApproval), sent whenever it changes (8.12).
+	EventMCPWaiting = "mcp:waiting"
+	// EventProjects is a change to the project list made outside the
+	// UI, such as a project another app created over MCP: the UI reads
+	// the list again.
+	EventProjects = "app:projects"
 	// run:status comes with the pipelines (Phase 3).
 )
 
@@ -52,6 +62,7 @@ func (p *Publisher) Notice(n project.Notice)          { p.emit(EventNotice, n) }
 func (p *Publisher) Activity(a project.Activity)      { p.emit(EventActivity, a) }
 func (p *Publisher) Configs(c project.ConfigsChanged) { p.emit(EventConfigs, c) }
 func (p *Publisher) Links(c project.LinksChanged)     { p.emit(EventLinks, c) }
+func (p *Publisher) Tables(c project.TablesChanged)   { p.emit(EventTables, c) }
 
 // Open asks the UI to show a chat, after its notification was clicked.
 func (p *Publisher) Open(o Open) { p.emit(EventOpen, o) }

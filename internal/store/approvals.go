@@ -49,6 +49,26 @@ func (p *ProjectDB) Approved(ctx context.Context, kind, target string) (bool, er
 	return rows[0] == chat.GrantAlways, nil
 }
 
+// LatestApproval returns the newest decision on the target; false when
+// there is none.
+func (p *ProjectDB) LatestApproval(ctx context.Context, kind, target string) (Approval, bool, error) {
+	rows, err := Query(ctx, p.DB, `SELECT id, answer, source, created_at FROM _jenab_approvals WHERE kind = ? AND target = ?
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`, []any{kind, target}, func(r *sql.Rows) (Approval, error) {
+		a := Approval{Kind: kind, Target: target}
+		var at string
+		if err := r.Scan(&a.ID, &a.Answer, &a.Source, &at); err != nil {
+			return a, err
+		}
+		var err error
+		a.CreatedAt, err = parseTime(at)
+		return a, err
+	})
+	if err != nil || len(rows) == 0 {
+		return Approval{}, false, err
+	}
+	return rows[0], true, nil
+}
+
 // Approvals returns every decision, the newest first.
 func (p *ProjectDB) Approvals(ctx context.Context) ([]Approval, error) {
 	return Query(ctx, p.DB, `SELECT id, kind, target, answer, note, source, created_at FROM _jenab_approvals

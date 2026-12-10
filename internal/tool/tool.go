@@ -274,6 +274,9 @@ type Result struct {
 	Notices []chat.Notice
 	Series  string
 	Stub    string
+	// Change is the change-log entry the call wrote, if it wrote one:
+	// insert's, as its notice-less result has no chip to carry it.
+	Change id.Change
 }
 
 // Error is a mistake the model can fix, such as bad arguments, a missing

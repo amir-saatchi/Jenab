@@ -268,6 +268,10 @@ func (f *Fake) Get(context.Context) (app.SettingsView, error) {
 	return app.SettingsView{Settings: config.Defaults()}, nil
 }
 
+func (f *Fake) SaveChanges(ctx context.Context, _, next config.Settings) (app.SettingsView, error) {
+	return f.Save(ctx, next)
+}
+
 func (f *Fake) Save(_ context.Context, next config.Settings) (app.SettingsView, error) {
 	return app.SettingsView{Settings: next}, nil
 }

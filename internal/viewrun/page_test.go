@@ -382,3 +382,21 @@ rows:
 	b := runner().View(context.Background(), vs.must(t, "price"), ViewRequest{})
 	noError(t, b)
 }
+
+// A block's Reads name the tables its query and its own filters' options
+// read, lowered, so a page runs again only the blocks a write reaches.
+func TestReads(t *testing.T) {
+	v := parse(t, `version: 1
+id: r
+title: R
+type: stat
+filters:
+  - { param: c, control: select, options: { query: "SELECT sym FROM Coins" } }
+query: SELECT count(*) AS v FROM "Big" WHERE :c IS NULL OR :c != ''
+value: { field: v }
+`)
+	b := runner().View(context.Background(), v, ViewRequest{})
+	if !slices.Contains(b.Reads, "big") || !slices.Contains(b.Reads, "coins") || slices.Contains(b.Reads, "prices") {
+		t.Errorf("reads %v", b.Reads)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,10 @@ type Block struct {
 	// Params are the parameters the view's query binds, so a page re-runs
 	// only the blocks a changed filter reaches.
 	Params []string
+	// Reads are the names the view's queries mention, lowered: its query
+	// and its own filters' options. The tables it reads are among them, so
+	// a page runs again only the blocks a write to a table can change.
+	Reads []string
 	// Error is why the block can't show its data, in place of it; ""
 	// for none.
 	Error string
@@ -304,6 +309,7 @@ func (r *Runner) view(ctx context.Context, v *view.View, req ViewRequest, pb pag
 	}
 	var values map[string]any
 	b.Filters, values = r.filters(ctx, own, req.Values, opts)
+	b.Reads = reads(v.Query, own)
 	if v.Query == "" {
 		return b // a form: P3-06 runs its load and its options
 	}
@@ -343,6 +349,26 @@ func (r *Runner) view(ctx context.Context, v *view.View, req ViewRequest, pb pag
 		b.Error = queryMessage(err2)
 	}
 	return b
+}
+
+// reads are the names q and the filters' options queries mention.
+func reads(q string, fs []view.Filter) []string {
+	qs := []string{q}
+	for _, f := range fs {
+		if f.Options != nil && f.Options.Query != "" {
+			qs = append(qs, f.Options.Query)
+		}
+	}
+	var out []string
+	for _, q := range qs {
+		ns, _ := sqlguard.Names(q) // a query Check refuses fails as it runs
+		for _, n := range ns {
+			if n = strings.ToLower(n); !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 // params returns the :name parameters of q, without the colon. A

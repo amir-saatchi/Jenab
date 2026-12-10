@@ -59,6 +59,8 @@ type Shell struct {
 	// Projects is the project screens: new project, welcome, project
 	// settings and the exports (TASK-057).
 	Projects *projects.Screens
+
+	mcpOpen map[string]*bool // the waiting cards' open blocks
 }
 
 // SettingsScreen is the Settings view at a place (package settings).
@@ -80,6 +82,7 @@ func (s *Shell) Start() {
 	s.report(st.Settings.LoadModels())
 	s.report(st.Chats.LoadWaiting())
 	s.report(st.Settings.LoadStarted())
+	st.LoadMCP()
 	st.Bar.Start()
 }
 
@@ -140,6 +143,7 @@ func (s *Shell) View(c *kit.Context) {
 				if !chatOpen && (narrow || place == nil || !devView(place.View) || s.Dev == nil) {
 					s.pageHeader(c, PageTitle(place))
 				}
+				s.mcpCards(c)
 				s.main(c, place)
 			})
 			if !narrow && chatOpen && !s.Stores.Shell.RightHidden {

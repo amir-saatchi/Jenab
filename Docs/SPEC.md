@@ -2160,6 +2160,9 @@ Two chat parts ask the user something and make the turn wait: the **approval car
   - If the card is scrolled out of view, a bar above the composer shows what is waiting, with a button that scrolls to it.
   - The card stays open until the user answers or presses *Stop*. If the user writes a message instead, the card is closed as *Deny*, with the message as the note. *Stop* closes it as stopped, and nothing is recorded.
 - **Record:** decisions are stored in `_jenab_approvals` with what, when, the answer and who gave it, as a source (2.5): `user`, or `auto` for the Auto level. The newest decision for a target counts, so a later *Deny* revokes an *Always*. The card then shows the result, e.g. "Approved 10:14".
+  - At Strict, a *Once* given while an *Always* is in force is the newest decision too, so it ends the *Always*; the card says so ("Once (replaces the earlier Always)").
+  - Below Strict, a *Once* given while an *Always* is in force is recorded under its own kind (`<kind>:once_kept`), so the *Always* stays. That card's *Deny* reads "Deny (ends the earlier Always)".
+  - A card's options follow the level and the *Always* in force when it is drawn. An answer to options the user no longer sees is refused with "choose again", and the card is drawn anew (TASK-086).
 - **Turns started by the app** (8.3) wait the same way. Scheduled runs never ask: everything they need is approved when the pipeline is saved (10).
 
 **Approval levels.** The user picks how much is asked: **Strict**, **Standard** (the default) or **Auto**.
@@ -2421,13 +2424,19 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - Not allowed: changing or dropping a table, pipelines, `bucket_delete` and user memory.
   - Source `mcp:<client>` (2.5), from the client's name; it labels the change, it doesn't prove who made it. One call is one change.
   - **Approval in the app, never over MCP:**
-    - The first write from a client in a project shows the approval card (8.8), with a desktop notification and the options *Once*, *Always for <client> in this project* and *Deny*.
-    - The call waits with no transaction held. After 5 minutes it returns an error that says the write waits for approval in Jenab.
+    - A write shows the approval card (8.8) over every screen, with a desktop notification while the window isn't in front, and the Waiting inbox counts it.
+    - The options are *Once*, *Always for <group> from apps that call themselves <client>, in this project*, and *Deny* with an optional note. The groups are new rows (`insert`, kind `mcp_rows`), project memory (`update_memory`, `mcp_memory`), and saved views and pages (`save_view`, `save_page`, `mcp_views`). `create_project` and `create_table` offer *Once* or *Deny* only.
+    - Every check runs before the card shows, and a write that changes nothing ends without one.
+    - The call waits with no transaction held. After 5 minutes it returns "Not written yet", saying the write waits for approval in Jenab. The card stays open for 30 minutes.
+    - The same call again (same client, tool and arguments, compared as JSON values) joins that card, or gets the answer given meanwhile if it still holds: not given at another level, and for an *Always*, no newer decision on its group. The write runs at most once, and only inside a call, so the client always learns its result.
+    - At most 8 cards wait per client name and 16 in all; past that a write is refused with a text that says so.
     - No MCP tool can answer, list or change approvals.
   - Every outside write counts as after untrusted content: Auto never approves it by itself, and Strict asks for each one.
-  - **Undo:** there is no turn. Instead, the project lists changes from other apps by client and time, each with *Undo* (`UndoChange` by change ID, with the usual conflict rules).
-  - A "tables changed" event refreshes the open pages that read the changed tables. Forms and the agent use it too.
-  - Writes have a second switch per project, off by default.
+  - **Undo:** there is no turn. Instead, *Project settings → Changes from other apps* lists them by client and time, each with *Undo*, or *Redo* once undone (`UndoChange` by change ID, with the usual conflict rules). A new table has no *Undo*; its row says how to remove it.
+  - **Tables changed:** after any row write, undo or migration, the app sends `project:tables` with the tables written, foreign-key cascades included. 250 ms later the open pages rerun only the blocks whose queries name a written table, and blocks that failed; a burst runs them once, and a write never closes a page. Forms and the agent use it too.
+  - **Switches:** in *Settings → General*, under the read setting, "Let other apps change these projects" is a list of project IDs (`mcp_writes`, empty by default), and "Let other apps create projects" is `mcp_create_projects` (off by default). A project created over MCP gets its writes switch on. The settings screen saves only what it changed (a three-way merge), so a switch turned on by a create isn't lost.
+  - Two more read tools: `config_guide` (the YAML guide the agent's prompt carries, with only tools offered over MCP) and `validate`.
+  - A table meant for re-runs needs a stable unique key. A listing page's links may change or be missing, so the scenario keys on title and institution, folded (TASK-086).
 - **Not in v1:**
   - User memory, which spans projects (an outside agent has its own memory).
   - Streamable HTTP, SPIKE-049's option B: it needs a port, a token copied into the client, and Host and Origin checks.

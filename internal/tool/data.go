@@ -543,34 +543,65 @@ func insertTool() Tool {
 }
 
 func runInsert(ctx context.Context, env *Env, a insertArgs) (Result, error) {
-	if len(a.Rows) > InsertRows {
-		return Result{}, Errorf("insert takes at most %d rows a call, not %d; nothing was written. Send the rows in calls of %d or fewer",
-			InsertRows, len(a.Rows), InsertRows)
-	}
-	t, err := env.Project.DB.DescribeTable(ctx, a.Table)
+	t, rows, err := checkInsert(ctx, env, a)
 	if err != nil {
-		return Result{}, tableError(ctx, env, a.Table, err)
-	}
-	if len(t.Key) == 0 {
-		return Result{}, Errorf("%s has no primary key, so insert can't write to it: the change log knows rows by their key", t.Name)
-	}
-	in := make([]map[string]any, len(a.Rows))
-	for i, raw := range a.Rows {
-		v, err := jsonValue(raw)
-		if err != nil {
-			return Result{}, Errorf("rows[%d]: %v", i, err)
-		}
-		in[i], _ = v.(map[string]any) // the schema makes each row an object
-	}
-	rows, errs := t.CheckRows(in)
-	if len(errs) > 0 {
-		return Result{}, &Error{Msg: fieldErrors(errs)}
+		return Result{}, err
 	}
 	res, err := env.Project.DB.Insert(ctx, env.Priority, env.Source, t.Name, rows, store.ConflictFail)
 	if err != nil {
 		return Result{}, writeError(t.Name, len(rows), res, err)
 	}
-	return Result{Text: fmt.Sprintf("Inserted %s into %s.", plural(res.Inserted, "row"), t.Name)}, nil
+	return Result{Text: fmt.Sprintf("Inserted %s into %s.", plural(res.Inserted, "row"), t.Name), Change: res.Change}, nil
+}
+
+// checkInsert is insert's checks before it writes: the row cap, the
+// table and its key, and every row against the column types and NOT NULL.
+func checkInsert(ctx context.Context, env *Env, a insertArgs) (store.Table, []store.Row, error) {
+	if len(a.Rows) > InsertRows {
+		return store.Table{}, nil, Errorf("insert takes at most %d rows a call, not %d; nothing was written. Send the rows in calls of %d or fewer",
+			InsertRows, len(a.Rows), InsertRows)
+	}
+	t, err := env.Project.DB.DescribeTable(ctx, a.Table)
+	if err != nil {
+		return store.Table{}, nil, tableError(ctx, env, a.Table, err)
+	}
+	if len(t.Key) == 0 {
+		return store.Table{}, nil, Errorf("%s has no primary key, so insert can't write to it: the change log knows rows by their key", t.Name)
+	}
+	in := make([]map[string]any, len(a.Rows))
+	for i, raw := range a.Rows {
+		v, err := jsonValue(raw)
+		if err != nil {
+			return store.Table{}, nil, Errorf("rows[%d]: %v", i, err)
+		}
+		m, ok := v.(map[string]any) // the schema makes each row an object
+		if !ok {
+			return store.Table{}, nil, Errorf("rows[%d]: a row is an object of column names and values", i)
+		}
+		in[i] = m
+	}
+	rows, errs := t.CheckRows(in)
+	if len(errs) > 0 {
+		return store.Table{}, nil, &Error{Msg: fieldErrors(errs)}
+	}
+	return t, rows, nil
+}
+
+// CheckInsert runs insert's checks on its arguments without writing, for
+// a caller that asks the user first, such as a write from another app
+// (SPEC 8.12): it asks only for rows that can go in. A mistake the model
+// can fix is an *Error, the same as insert's. It returns the table as it
+// is now.
+func CheckInsert(ctx context.Context, env *Env, args json.RawMessage) (store.Table, error) {
+	var a insertArgs
+	if err := json.Unmarshal(args, &a); err != nil {
+		return store.Table{}, &Error{Msg: fmt.Sprintf("wrong arguments: %v", err), Err: ErrArgs}
+	}
+	if a.Table == "" || len(a.Rows) == 0 {
+		return store.Table{}, &Error{Msg: "wrong arguments: insert needs table and at least one row", Err: ErrArgs}
+	}
+	t, _, err := checkInsert(ctx, env, a)
+	return t, err
 }
 
 // fieldErrors lists the rows' errors, by row and column.

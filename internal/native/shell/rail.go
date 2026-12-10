@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 
+	"github.com/amir-saatchi/jenab/internal/app"
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/native/kit"
@@ -58,24 +59,40 @@ func (s *Shell) rail(c *kit.Context, place *state.Place, chats bool) {
 }
 
 // waiting is *Waiting*: the approvals and questions of every project
-// (8.8); choosing one opens its chat.
+// (8.8), then the writes from other apps (8.12); choosing a chat's opens
+// it, and another app's opens its project (its card shows over every
+// screen).
 func (s *Shell) waiting(c *kit.Context) {
 	st := s.Stores
 	ws := st.Chats.Waiting
+	var mw []app.MCPApproval
+	if st.MCP != nil {
+		mw = st.MCP.Waiting
+	}
+	n := len(ws) + len(mw)
 	label := "Nothing is waiting for you"
-	if len(ws) > 0 {
-		label = fmt.Sprintf("Waiting for you: %d", len(ws))
+	if n > 0 {
+		label = fmt.Sprintf("Waiting for you: %d", n)
 	}
 	b := kit.Tooltip(kit.IconButton(c, kit.IconInbox, label, kit.Ghost), label)
 	b.Children(func() {
-		if len(ws) > 0 {
-			kit.Count(c, len(ws), kit.Amber)
+		if n > 0 {
+			kit.Count(c, n, kit.Amber)
 		}
 	})
 	kit.MenuOn(b, func(m *kit.Menu) {
-		if len(ws) == 0 {
+		if n == 0 {
 			m.Item("Nothing is waiting.").Disabled(true)
 			return
+		}
+		for _, w := range mw {
+			title := state.MCPCardTitle(w)
+			if w.ProjectName != "" {
+				title += " · " + w.ProjectName
+			}
+			if m.Item(title).Subtitle(w.Card.Ask).Chosen() && w.Project != "" {
+				st.OpenProject(w.Project, "")
+			}
 		}
 		for _, w := range ws {
 			title := w.Title

@@ -569,7 +569,11 @@ func (p *ProjectDB) Undo(ctx context.Context, sources []id.Source, o UndoOptions
 			err = errChecked
 		}
 		return struct{}{}, err
-	}, func(struct{}) { p.configsChanged(res.Configs); p.linksChanged(res.Links) }) // a check rolls back, so it sends nothing
+	}, func(struct{}) {
+		p.configsChanged(res.Configs)
+		p.linksChanged(res.Links)
+		p.tablesChanged(undoTables(res))
+	}) // a check rolls back, so it sends nothing
 	if errors.Is(err, errChecked) {
 		err = nil
 	}
@@ -596,7 +600,11 @@ func (p *ProjectDB) UndoChanges(ctx context.Context, cs []id.Change, o UndoOptio
 			err = errChecked
 		}
 		return struct{}{}, err
-	}, func(struct{}) { p.configsChanged(res.Configs); p.linksChanged(res.Links) })
+	}, func(struct{}) {
+		p.configsChanged(res.Configs)
+		p.linksChanged(res.Links)
+		p.tablesChanged(undoTables(res))
+	})
 	if errors.Is(err, errChecked) {
 		err = nil
 	}

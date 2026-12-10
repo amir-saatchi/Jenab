@@ -26,6 +26,13 @@ type recorder struct {
 	activity []Activity
 	configs  []ConfigsChanged
 	links    []LinksChanged
+	tables   []TablesChanged
+}
+
+func (r *recorder) Tables(c TablesChanged) {
+	r.mu.Lock()
+	r.tables = append(r.tables, c)
+	r.mu.Unlock()
 }
 
 func (r *recorder) Configs(c ConfigsChanged) {
