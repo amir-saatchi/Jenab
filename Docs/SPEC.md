@@ -119,6 +119,11 @@ Internal tables are left out of the project card.
 - Every table has an explicit primary key. Undo and the change log identify rows by primary-key value, never by `rowid`, which `VACUUM` may renumber.
 - No triggers, SQL views or virtual tables in agent tables (v1). Views in the UI are view configs (section 5), not SQL views.
 - Names do not start with `_jenab_` or `sqlite_`.
+- **Match columns** (TASK-088): a table may name the columns that identify an item, such as `title` and `institution` (`match_on`). Jenab builds a match key from them and keeps it unique, so the same item can't be stored twice however a re-run spells it.
+  - The key folds each value: Unicode NFKC, case folded, accents and other combining marks removed, Arabic and Persian variants made one (ي and ى to ی, ك to ک), tatweel and the zero-width non-joiner removed, Persian and Arabic digits to ASCII, and every run of spaces and punctuation made one space, trimmed. The values are joined with a separator that can't occur in a folded value.
+  - The keys live in an internal table, so agent SQL, views and exports of the table don't see them. Every write path keeps them current in the same transaction: `insert`, forms and row actions, undo and redo, migrations, imports, and pipelines (Phase 4).
+  - `create_table` sets them for a new table, and a migration step sets or changes them on an existing one. A table that already holds two rows with one key can't get it: the step is refused with the groups of duplicates, so they can be merged first.
+  - A table without match columns is matched on its unique columns, then its primary key.
 
 **Agent SQL guard**
 
@@ -1676,7 +1681,7 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 |---|---|
 | `query(sql, params)` | Read-only query; returns up to 200 rows or 4,000 tokens, plus the total count. Its description points to the project card for the tables, and a refused reserved name starts with the card's table list (TASK-051) |
 | `describe_table(name)` | Columns with their types, NOT NULL, defaults and CHECKs, keys, annotations, row count. The project card already lists these for each table it shows with columns; the agent calls it only for a table the card names without them (3.2) |
-| `insert(table, rows)` | Small manual entries, at most 50 rows per call; recurring or bulk data goes through pipelines |
+| `insert(table, rows, on_conflict)` | Small manual entries, at most 50 rows per call; recurring or bulk data goes through pipelines. `on_conflict` (TASK-088): `error` (the default), `skip` or `update`, against the table's match columns (2.2). The result counts rows added, already there and updated, and lists possible duplicates: an existing row that shares every match column but one, where the other value is close |
 | `request_schema_change(goal)` | Hands a schema request to the schema agent (8.2) |
 
 **Views and pipelines**
@@ -2193,6 +2198,7 @@ Two chat parts ask the user something and make the turn wait: the **approval car
   - Scheduled runs never ask.
 - **Auto-approved** actions show a chip in the chat, e.g. `Auto-approved: api.coingecko.com · revoke`, and are recorded in `_jenab_approvals` like manual ones.
 - **Model-neutral:** the level changes what the orchestrator asks, never the prompts or tools (1).
+- **Other apps over MCP** don't follow this level: their writes follow their own permission in *Settings → General* (8.12, TASK-087).
 
 **Question form** (`question` part), from `ask_user(questions)`:
 
@@ -2388,7 +2394,8 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - It opens no window, takes no lock and opens no database. It branches off in `main()` right after the query-worker check (2.2), before the single-instance lock.
   - Each tool call goes over a named pipe to the running app, which answers with the same services and limits as the agent's tools. So the guard, the single writer, the change log, undo and live updates stay in one place.
   - It is built on the official `modelcontextprotocol/go-sdk`, the SDK of 8.7.
-- **Off by default:** *Settings → General → Let other apps read my projects (MCP)* (`mcp_server` in `config.yaml`).
+- **Off by default:** *Settings → General → Other apps (MCP)*: *Off*, *Read only* or *Read and change* (`mcp` in `config.yaml`, TASK-087). It replaces TASK-085's `mcp_server` and TASK-086's two write switches; on first start the old values map to it: the read switch off is *Off*, on with no write switch is *Read only*, and any write switch on is *Read and change*.
+  - A project can be kept from other apps in its own settings: *Other apps can use this project*, on by default (`mcp_off`, a list of project IDs in `config.yaml`). Off leaves it out of `list_projects` and refuses every call on it.
   - The setting shows the command to add Jenab to Claude Code, with the app's own path quoted for the shell it names: PowerShell on Windows (single quotes), bash or zsh elsewhere.
   - It takes effect without a restart. Turning it off disconnects connected clients until they reconnect.
   - While it is off, the app creates no pipe, the bridge still lists its tools, and a call says how to turn the setting on. A settings file that can't be read counts as off, as it does for the app.
@@ -2423,20 +2430,25 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
     - Each of the two asks every time, with no *Always*.
   - Not allowed: changing or dropping a table, pipelines, `bucket_delete` and user memory.
   - Source `mcp:<client>` (2.5), from the client's name; it labels the change, it doesn't prove who made it. One call is one change.
+  - **Permission for changes** (TASK-087): with *Read and change*, a second choice, *Ask before changes* (`mcp_ask`), works like the permission modes of Claude's apps:
+    - **Don't ask** (the default): writes run at once. Each is still a change with source `mcp:<client>`, listed with *Undo* below.
+    - **Ask, allow Always:** every write asks with the card below, which offers *Always* for its group.
+    - **Ask every time:** every write asks with *Once* or *Deny*. Earlier *Always* decisions are kept but not used, and count again when the choice goes back to *Ask, allow Always*.
+    - It covers every write tool, `create_project` and `create_table` included; when asking, those two offer *Once* or *Deny* only.
+    - It is separate from the chat's approval level (8.8). Changing it doesn't answer cards already shown: the user answers them.
   - **Approval in the app, never over MCP:**
-    - A write shows the approval card (8.8) over every screen, with a desktop notification while the window isn't in front, and the Waiting inbox counts it.
+    - When the permission asks, a write shows the approval card (8.8) over every screen, with a desktop notification while the window isn't in front, and the Waiting inbox counts it.
     - The options are *Once*, *Always for <group> from apps that call themselves <client>, in this project*, and *Deny* with an optional note. The groups are new rows (`insert`, kind `mcp_rows`), project memory (`update_memory`, `mcp_memory`), and saved views and pages (`save_view`, `save_page`, `mcp_views`). `create_project` and `create_table` offer *Once* or *Deny* only.
     - Every check runs before the card shows, and a write that changes nothing ends without one.
     - The call waits with no transaction held. After 5 minutes it returns "Not written yet", saying the write waits for approval in Jenab. The card stays open for 30 minutes.
     - The same call again (same client, tool and arguments, compared as JSON values) joins that card, or gets the answer given meanwhile if it still holds: not given at another level, and for an *Always*, no newer decision on its group. The write runs at most once, and only inside a call, so the client always learns its result.
     - At most 8 cards wait per client name and 16 in all; past that a write is refused with a text that says so.
     - No MCP tool can answer, list or change approvals.
-  - Every outside write counts as after untrusted content: Auto never approves it by itself, and Strict asks for each one.
   - **Undo:** there is no turn. Instead, *Project settings → Changes from other apps* lists them by client and time, each with *Undo*, or *Redo* once undone (`UndoChange` by change ID, with the usual conflict rules). A new table has no *Undo*; its row says how to remove it.
   - **Tables changed:** after any row write, undo or migration, the app sends `project:tables` with the tables written, foreign-key cascades included. 250 ms later the open pages rerun only the blocks whose queries name a written table, and blocks that failed; a burst runs them once, and a write never closes a page. Forms and the agent use it too.
-  - **Switches:** in *Settings → General*, under the read setting, "Let other apps change these projects" is a list of project IDs (`mcp_writes`, empty by default), and "Let other apps create projects" is `mcp_create_projects` (off by default). A project created over MCP gets its writes switch on. The settings screen saves only what it changed (a three-way merge), so a switch turned on by a create isn't lost.
+  - **Settings** save only what the screen changed (a three-way merge), so a change made meanwhile, such as a project created over MCP, isn't lost. (TASK-086 had a writes switch per project and a create switch; TASK-087 replaced them with the one setting above.)
   - Two more read tools: `config_guide` (the YAML guide the agent's prompt carries, with only tools offered over MCP) and `validate`.
-  - A table meant for re-runs needs a stable unique key. A listing page's links may change or be missing, so the scenario keys on title and institution, folded (TASK-086).
+  - A table meant for re-runs needs a stable key. A listing page's links may change or be missing, so such a table matches on what identifies an item, such as title and institution: `create_table` takes `match_on`, and `insert` takes `on_conflict` (2.2, 8.1, TASK-088). The tool descriptions say so to every model alike.
 - **Not in v1:**
   - User memory, which spans projects (an outside agent has its own memory).
   - Streamable HTTP, SPIKE-049's option B: it needs a port, a token copied into the client, and Host and Origin checks.
