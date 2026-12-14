@@ -1334,6 +1334,9 @@ func (p *ProjectDB) Migrate(ctx context.Context, src id.Source, m Migration, o M
 			return rep, err
 		}
 	}
+	if p.migratePlanned != nil {
+		p.migratePlanned()
+	}
 	out, err := doConn(ctx, p.DB, limit.Interactive, func(ctx context.Context, c *sql.Conn) (MigrationReport, error) {
 		// The snapshot is taken while the migration holds the writer, so
 		// no write lands between it and the migration.

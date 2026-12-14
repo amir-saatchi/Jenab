@@ -59,6 +59,10 @@ type ProjectDB struct {
 	configs configHook      // where changes to views and pages go (OnConfigs)
 	links   linkHook        // where changes to saved links go (OnLinks)
 	tables  tableHook       // where changes to agent tables go (OnTables)
+	// migratePlanned, for tests only (nil otherwise), is called when a
+	// migration has planned on a reader and is about to queue for the
+	// writer, so a test holding the writer knows when to let go.
+	migratePlanned func()
 }
 
 func newProjectDB(db *DB, dir string) *ProjectDB {

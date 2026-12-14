@@ -1038,6 +1038,8 @@ func TestMigrateReplan(t *testing.T) {
 		return struct{}{}, err
 	})
 	<-added
+	planned := make(chan struct{})
+	p.migratePlanned = func() { close(planned) }
 	done := make(chan error, 1)
 	var r MigrationReport
 	go func() {
@@ -1045,7 +1047,14 @@ func TestMigrateReplan(t *testing.T) {
 		r, err = p.Migrate(ctx, mig("1"), steps(t, js), MigrateOptions{Approved: true})
 		done <- err
 	}()
-	time.Sleep(300 * time.Millisecond) // the migration plans on a reader, then waits for the writer
+	// The migration planned on a reader, and now waits for the writer.
+	select {
+	case <-planned:
+	case err := <-done:
+		close(release) // let the held writer go, so cleanup doesn't wait on it
+		t.Fatalf("the migration ended before it planned: %v, report %+v", err, r)
+	}
+	p.migratePlanned = nil // one-shot: a later Migrate can't close planned again
 	close(release)
 	err := <-done
 	if !errors.Is(err, ErrNeedsApproval) || !strings.Contains(err.Error(), "the schema changed") || r.Snapshot != "" {
@@ -1302,6 +1311,8 @@ func TestMigrateSnapshotOnWriter(t *testing.T) {
 		return struct{}{}, err
 	})
 	<-held
+	planned := make(chan struct{})
+	p.migratePlanned = func() { close(planned) }
 	done := make(chan error, 1)
 	var r MigrationReport
 	go func() {
@@ -1309,7 +1320,14 @@ func TestMigrateSnapshotOnWriter(t *testing.T) {
 		r, err = p.Migrate(ctx, mig("1"), steps(t, `[{"op": "drop_column", "table": "prices", "column": "note"}]`), MigrateOptions{Approved: true})
 		done <- err
 	}()
-	time.Sleep(300 * time.Millisecond)
+	// The migration planned on a reader, and now waits for the writer.
+	select {
+	case <-planned:
+	case err := <-done:
+		close(release) // let the held writer go, so cleanup doesn't wait on it
+		t.Fatalf("the migration ended before it planned: %v, report %+v", err, r)
+	}
+	p.migratePlanned = nil // one-shot: a later Migrate can't close planned again
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
