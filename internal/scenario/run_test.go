@@ -323,11 +323,13 @@ asserts:
 }
 
 // A run that doesn't end in time is stopped and reported as broken,
-// wherever the time ran out, a refresh too, and ends at once. The limit
-// leaves room for the setup on a busy machine, so each case gets as far
-// as its last reply.
+// wherever the time ran out, a refresh too, and ends at once. The clock
+// starts before the setup, so on a busy machine the setup alone can use
+// up the limit: the run is then still reported as too long, but the case
+// never got to its last reply. It is then run again with twice the limit,
+// so each case is checked where it means to hang, however fast the
+// machine is.
 func TestRunTimeout(t *testing.T) {
-	const limit = 2 * time.Second
 	const history = "history: [{user: I like short answers., assistant: Noted.}]\n"
 	mapped := reply(`{"items": [{"kind": "preference", "text": "Likes short answers.", "scope": "user", "source": ["m1"]}]}`, nil)
 	for name, c := range map[string]struct {
@@ -347,25 +349,34 @@ func TestRunTimeout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fp := fake.New(c.replies...)
 			models := Static([]ProviderSpec{{Name: "p", Kind: "openai_compatible", BaseURL: "https://example.test/v1/", Models: []config.ModelSettings{{ID: "m", Context: 32000}}}}, map[string]string{"p": "test-key-0123456789"}, "p/m")
-			start := time.Now()
-			rep, err := RunSet(context.Background(), s, Options{
-				Models: models, Backends: map[provider.Kind]provider.Factory{provider.KindCompatible: fp.Factory()},
-				Timeout: limit, Temp: t.TempDir(),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if took := time.Since(start); took > limit+10*time.Second {
-				t.Errorf("the run ended %s after its start", took)
-			}
-			r := rep.Runs[0]
-			if !strings.Contains(r.Error, "took longer than "+limit.String()) || r.Passed() || rep.Summary[0].Errors != 1 {
-				t.Errorf("run %+v", r)
-			}
-			if n := len(fp.Calls()); n != len(c.replies) {
-				t.Errorf("%d calls", n)
+			for limit := 2 * time.Second; ; limit *= 2 {
+				fp := fake.New(c.replies...)
+				start := time.Now()
+				rep, err := RunSet(context.Background(), s, Options{
+					Models: models, Backends: map[provider.Kind]provider.Factory{provider.KindCompatible: fp.Factory()},
+					Timeout: limit, Temp: t.TempDir(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(start); took > limit+10*time.Second {
+					t.Errorf("the run ended %s after its start", took)
+				}
+				r := rep.Runs[0]
+				if !strings.Contains(r.Error, "took longer than "+limit.String()) || r.Passed() || rep.Summary[0].Errors != 1 {
+					t.Fatalf("run %+v", r)
+				}
+				n := len(fp.Calls())
+				if n == len(c.replies) {
+					break
+				}
+				// 8 s at most: "waiting for a message" sends its next message at
+				// 10 s, which a longer limit would reach.
+				if n > len(c.replies) || limit >= 8*time.Second {
+					t.Fatalf("%d calls, want %d", n, len(c.replies))
+				}
+				t.Logf("%d calls in %s: the time ran out before the last reply; again with twice the limit", n, limit)
 			}
 		})
 	}
