@@ -107,6 +107,7 @@ type change struct {
 type rowEntry struct {
 	table, key, kind string
 	before           sql.NullString
+	req              int // the request's row that wrote it, plus one; 0 for none (not stored)
 }
 
 func newChange(src id.Source, target, op string) change {
@@ -233,6 +234,7 @@ type chunkLog struct {
 	rows    []rowEntry
 	seen    map[string]bool // table and key: a row is logged once per chunk, with its first before-image
 	res     WriteResult
+	req     int // the request's row being written, plus one, for the rows add logs; 0 for none
 }
 
 func (l *chunkLog) add(table, key, kind string, before sql.NullString) {
@@ -241,7 +243,7 @@ func (l *chunkLog) add(table, key, kind string, before sql.NullString) {
 		return
 	}
 	l.seen[k] = true
-	l.rows = append(l.rows, rowEntry{table: table, key: key, kind: kind, before: before})
+	l.rows = append(l.rows, rowEntry{table: table, key: key, kind: kind, before: before, req: l.req})
 	switch kind {
 	case rowInserted:
 		l.res.Inserted++
@@ -290,6 +292,11 @@ func (p *ProjectDB) chunks(ctx context.Context, pr limit.Priority, src id.Source
 			rows := append(l.cascade, l.rows...)
 			if len(rows) == 0 {
 				return l.res, nil
+			}
+			// The match keys of the rows written, in the same transaction
+			// (SPEC 2.2).
+			if err := syncMatch(tx, rows); err != nil {
+				return WriteResult{}, err
 			}
 			var err error
 			if written {

@@ -360,6 +360,8 @@ func (p *ProjectDB) Card(ctx context.Context) (Card, error)                     
 // Writes: one request each, with a change-log entry (2.5); src is an id.Source
 func (p *ProjectDB) Insert(ctx context.Context, pr limit.Priority, src id.Source, t string, rows []Row, c Conflict) (WriteResult, error) // 500-row chunks (7.4)
 func (p *ProjectDB) Update(ctx context.Context, pr limit.Priority, src id.Source, u UpdateReq) (WriteResult, error)
+func (p *ProjectDB) InsertMatched(ctx context.Context, pr limit.Priority, src id.Source, t string, rows []Row, c Conflict) (InsertResult, error) // match columns (2.2, TASK-088); PlanInsert plans it without writing, InsertUnchanged writes only if nothing changes
+// Match keys: internal/matchkey folds values (Fold, Key, Close, Index); store/match.go keeps _jenab_match and _jenab_match_on current on every chunked write, undo batch and migration step.
 func (p *ProjectDB) SaveConfig(ctx context.Context, src id.Source, c SavedConfig, rev int) (int, error)        // ErrConflict on a stale revision
 func (p *ProjectDB) UpdateMemory(ctx context.Context, src id.Source, section, content string, rev int) (int, error)
 func (p *ProjectDB) Migrate(ctx context.Context, src id.Source, m Migration, try bool) (MigrationReport, error) // 7.5, with the schema guard

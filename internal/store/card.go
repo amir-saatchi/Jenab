@@ -332,6 +332,9 @@ func cardTable(t Table, ranges []dateRange) string {
 			s += "; unique (" + strings.Join(ix.Columns, ", ") + ")"
 		}
 	}
+	if len(t.MatchOn) > 0 {
+		s += "; matches items on (" + strings.Join(t.MatchOn, ", ") + ")"
+	}
 	for _, fk := range t.ForeignKeys {
 		s += "; (" + strings.Join(fk.Columns, ", ") + ") references " + fk.Table
 		if len(fk.To) > 0 {

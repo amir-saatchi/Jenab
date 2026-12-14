@@ -484,6 +484,9 @@ func Describe(t store.Table) string {
 	} else {
 		b.WriteString("\nPrimary key: none, so insert can't write to it")
 	}
+	if len(t.MatchOn) > 0 {
+		fmt.Fprintf(&b, "\nMatch columns: (%s): one row per item, compared folded (case, accents, spacing and punctuation aside); insert's on_conflict compares on them", strings.Join(t.MatchOn, ", "))
+	}
 	for _, ix := range t.Indexes {
 		cols := slices.Clone(ix.Columns)
 		for i, c := range cols {
@@ -517,21 +520,35 @@ func Describe(t store.Table) string {
 }
 
 type insertArgs struct {
-	Table string            `json:"table"`
-	Rows  []json.RawMessage `json:"rows"`
+	Table      string            `json:"table"`
+	Rows       []json.RawMessage `json:"rows"`
+	OnConflict string            `json:"on_conflict"`
 }
+
+// InsertMatching is what insert's description says about on_conflict and
+// possible duplicates; insert over MCP says it too (SPEC 8.12).
+const InsertMatching = "Each row is compared with the rows there: on the table's match columns if it has them (compared folded: case, accents, spacing and punctuation aside), " +
+	"else on its unique columns, then its primary key. on_conflict says what happens to a row that is there: error (the default) fails the call, " +
+	"skip leaves the row there as it is, update sets only the columns given and keeps the rest. With match columns, a row whose unique columns or primary key " +
+	"hold the values of another row is there too for skip, and fails the call otherwise. Use skip to add the items a re-run finds again. " +
+	"The result counts the rows added, already there and updated, and lists possible duplicates: rows there or in the call that share every match column but one, " +
+	"where that one is close (most words of the shorter one are in the other). Nothing is written to rows there; decide whether each is the same item, and say so to the user."
+
+// OnConflictSchema is insert's on_conflict property.
+const OnConflictSchema = `"on_conflict": {"type": "string", "enum": ["error", "skip", "update"], "description": "What happens to a row that is there already: error (the default), skip or update."}`
 
 func insertTool() Tool {
 	return Func(Spec{
 		Name: "insert",
 		Description: "Add rows to a table, at most 50 a call, for small entries by hand. Each row is an object of column names and values. " +
 			"Every row is checked against the column types and NOT NULL first; then all errors come back at once and nothing is written. " +
-			"A key that is taken fails the call. Undo turn reverts it.",
+			InsertMatching + " Undo turn reverts what was written.",
 		Schema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"table": {"type": "string", "minLength": 1, "description": "The table's name."},
-				"rows": {"type": "array", "minItems": 1, "items": {"type": "object"}, "description": "The rows, each an object of column names and values, such as {\"date\": \"2026-10-18\", \"price\": 61240.5}."}
+				"rows": {"type": "array", "minItems": 1, "items": {"type": "object"}, "description": "The rows, each an object of column names and values, such as {\"date\": \"2026-10-18\", \"price\": 61240.5}."},
+				` + OnConflictSchema + `
 			},
 			"required": ["table", "rows"],
 			"additionalProperties": false
@@ -543,48 +560,160 @@ func insertTool() Tool {
 }
 
 func runInsert(ctx context.Context, env *Env, a insertArgs) (Result, error) {
-	t, rows, err := checkInsert(ctx, env, a)
+	t, rows, c, err := checkInsert(ctx, env, a)
 	if err != nil {
 		return Result{}, err
 	}
-	res, err := env.Project.DB.Insert(ctx, env.Priority, env.Source, t.Name, rows, store.ConflictFail)
+	res, err := env.Project.DB.InsertMatched(ctx, env.Priority, env.Source, t.Name, rows, c)
 	if err != nil {
-		return Result{}, writeError(t.Name, len(rows), res, err)
+		return Result{}, writeError(t.Name, len(rows), res.WriteResult, err)
 	}
-	return Result{Text: fmt.Sprintf("Inserted %s into %s.", plural(res.Inserted, "row"), t.Name), Change: res.Change}, nil
+	return Result{Text: InsertText(t.Name, res), Change: res.Change}, nil
+}
+
+// conflictRule reads on_conflict.
+func conflictRule(s string) (store.Conflict, error) {
+	switch s {
+	case "", "error":
+		return store.ConflictFail, nil
+	case "skip":
+		return store.ConflictSkip, nil
+	case "update":
+		return store.ConflictUpsert, nil
+	}
+	return 0, Errorf("on_conflict is error, skip or update, not %q; nothing was written", s)
+}
+
+// InsertText says what an insert did: rows added, already there and
+// updated, what they were compared on, and the possible duplicates.
+func InsertText(table string, r store.InsertResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Inserted %s into %s", plural(r.Inserted, "row"), table)
+	if r.Updated > 0 {
+		fmt.Fprintf(&b, ", updated %s", plural(r.Updated, "row"))
+	}
+	// Rows found by a unique column or the key rather than the match key
+	// say by which (SPEC 8.1). Rows that repeat an earlier row of the call
+	// weren't there, so they are told apart: by a unique value, or as the
+	// same item.
+	type repeat struct {
+		row  int
+		text string
+	}
+	var by []string
+	var reps []repeat
+	for _, tk := range r.Taken {
+		cols := strings.Join(tk.Columns, ", ")
+		if tk.Other >= 0 {
+			reps = append(reps, repeat{tk.Row, fmt.Sprintf("rows[%d] has the same %s as rows[%d]", tk.Row, cols, tk.Other)})
+		} else {
+			by = append(by, fmt.Sprintf("rows[%d] by the same %s", tk.Row, cols))
+		}
+	}
+	for _, rp := range r.Repeats {
+		reps = append(reps, repeat{rp.Row, fmt.Sprintf("rows[%d] names the same item as rows[%d]", rp.Row, rp.Of)})
+	}
+	slices.SortStableFunc(reps, func(x, y repeat) int { return x.row - y.row })
+	var inCall []string
+	for _, rp := range reps {
+		inCall = append(inCall, rp.text)
+	}
+	there := r.Stored()
+	taken := ""
+	if len(by) > 0 {
+		taken = "; " + strings.Join(by, ", ") + ", not by the match columns"
+	}
+	switch n := len(there); {
+	case n == 1:
+		fmt.Fprintf(&b, "; 1 row was there already (%s%s) and was left as it was", rowList(there), taken)
+	case n > 1:
+		fmt.Fprintf(&b, "; %s were there already (%s%s) and were left as they were", plural(n, "row"), rowList(there), taken)
+	}
+	if len(inCall) > 0 {
+		fmt.Fprintf(&b, "; not added, as they repeat a row of this call: %s", strings.Join(inCall, ", "))
+	}
+	b.WriteString(".")
+	switch {
+	case r.Against == store.AgainstMatch:
+		fmt.Fprintf(&b, " Rows were compared on the match columns %s, folded.", strings.Join(r.MatchOn, ", "))
+	case r.Against == store.AgainstUnique && len(r.There)+r.Updated > 0:
+		b.WriteString(" Rows were compared on the unique columns, then the primary key.")
+	}
+	if len(r.Possible) > 0 {
+		fmt.Fprintf(&b, "\nPossible duplicates (%d): rows that share every match column but one, where that one is close, and rows there whose unique values a row has. "+
+			"Nothing was written to the rows there; decide whether each is the same item:", len(r.Possible))
+		for _, p := range r.Possible {
+			ex := p.Existing
+			if rs := []rune(ex); len(rs) > 400 {
+				ex = string(rs[:400]) + "…"
+			}
+			switch {
+			case p.Taken:
+				fmt.Fprintf(&b, "\n- rows[%d] wasn't added: it has the %s of the row %s there, but other match columns: %s", p.Row, p.Column, p.Key, ex)
+			case p.Key == "":
+				fmt.Fprintf(&b, "\n- rows[%d] and rows[%d] of this call differ in %s; both were added", p.Row, p.Other, p.Column)
+			default:
+				fmt.Fprintf(&b, "\n- rows[%d] and the row %s there differ in %s: %s", p.Row, p.Key, p.Column, ex)
+			}
+		}
+	}
+	return b.String()
+}
+
+// rowList names request rows compactly: rows[0-3], rows[7].
+func rowList(rows []int) string {
+	var parts []string
+	for i := 0; i < len(rows); {
+		j := i
+		for j+1 < len(rows) && rows[j+1] == rows[j]+1 {
+			j++
+		}
+		if j > i {
+			parts = append(parts, fmt.Sprintf("rows[%d-%d]", rows[i], rows[j]))
+		} else {
+			parts = append(parts, fmt.Sprintf("rows[%d]", rows[i]))
+		}
+		i = j + 1
+	}
+	return strings.Join(parts, ", ")
 }
 
 // checkInsert is insert's checks before it writes: the row cap, the
-// table and its key, and every row against the column types and NOT NULL.
-func checkInsert(ctx context.Context, env *Env, a insertArgs) (store.Table, []store.Row, error) {
+// conflict rule, the table and its key, and every row against the column
+// types and NOT NULL.
+func checkInsert(ctx context.Context, env *Env, a insertArgs) (store.Table, []store.Row, store.Conflict, error) {
 	if len(a.Rows) > InsertRows {
-		return store.Table{}, nil, Errorf("insert takes at most %d rows a call, not %d; nothing was written. Send the rows in calls of %d or fewer",
+		return store.Table{}, nil, 0, Errorf("insert takes at most %d rows a call, not %d; nothing was written. Send the rows in calls of %d or fewer",
 			InsertRows, len(a.Rows), InsertRows)
+	}
+	c, err := conflictRule(a.OnConflict)
+	if err != nil {
+		return store.Table{}, nil, 0, err
 	}
 	t, err := env.Project.DB.DescribeTable(ctx, a.Table)
 	if err != nil {
-		return store.Table{}, nil, tableError(ctx, env, a.Table, err)
+		return store.Table{}, nil, 0, tableError(ctx, env, a.Table, err)
 	}
 	if len(t.Key) == 0 {
-		return store.Table{}, nil, Errorf("%s has no primary key, so insert can't write to it: the change log knows rows by their key", t.Name)
+		return store.Table{}, nil, 0, Errorf("%s has no primary key, so insert can't write to it: the change log knows rows by their key", t.Name)
 	}
 	in := make([]map[string]any, len(a.Rows))
 	for i, raw := range a.Rows {
 		v, err := jsonValue(raw)
 		if err != nil {
-			return store.Table{}, nil, Errorf("rows[%d]: %v", i, err)
+			return store.Table{}, nil, 0, Errorf("rows[%d]: %v", i, err)
 		}
 		m, ok := v.(map[string]any) // the schema makes each row an object
 		if !ok {
-			return store.Table{}, nil, Errorf("rows[%d]: a row is an object of column names and values", i)
+			return store.Table{}, nil, 0, Errorf("rows[%d]: a row is an object of column names and values", i)
 		}
 		in[i] = m
 	}
 	rows, errs := t.CheckRows(in)
 	if len(errs) > 0 {
-		return store.Table{}, nil, &Error{Msg: fieldErrors(errs)}
+		return store.Table{}, nil, 0, &Error{Msg: fieldErrors(errs)}
 	}
-	return t, rows, nil
+	return t, rows, c, nil
 }
 
 // CheckInsert runs insert's checks on its arguments without writing, for
@@ -600,8 +729,54 @@ func CheckInsert(ctx context.Context, env *Env, args json.RawMessage) (store.Tab
 	if a.Table == "" || len(a.Rows) == 0 {
 		return store.Table{}, &Error{Msg: "wrong arguments: insert needs table and at least one row", Err: ErrArgs}
 	}
-	t, _, err := checkInsert(ctx, env, a)
+	t, _, _, err := checkInsert(ctx, env, a)
 	return t, err
+}
+
+// PlanInsert runs insert's checks and says what it would write, without
+// writing: rows to add and update, and the rows there already (SPEC
+// 8.12: a write that changes nothing asks nothing).
+func PlanInsert(ctx context.Context, env *Env, args json.RawMessage) (store.Table, store.InsertResult, error) {
+	t, rows, c, err := insertCall(ctx, env, args)
+	if err != nil {
+		return t, store.InsertResult{}, err
+	}
+	r, err := env.Project.DB.PlanInsert(ctx, t.Name, rows, c)
+	if err != nil {
+		return t, r, writeError(t.Name, len(rows), store.WriteResult{}, err)
+	}
+	return t, r, nil
+}
+
+// InsertUnchanged runs an insert call that PlanInsert found would write
+// nothing, for a caller that runs it without asking (SPEC 8.12): if it
+// would now add or change a row, it writes nothing and returns
+// store.ErrWouldWrite, so the caller asks after all.
+func InsertUnchanged(ctx context.Context, env *Env, args json.RawMessage) (string, error) {
+	t, rows, c, err := insertCall(ctx, env, args)
+	if err != nil {
+		return "", err
+	}
+	res, err := env.Project.DB.InsertUnchanged(ctx, env.Priority, env.Source, t.Name, rows, c)
+	switch {
+	case errors.Is(err, store.ErrWouldWrite):
+		return "", err
+	case err != nil:
+		return "", writeError(t.Name, len(rows), res.WriteResult, err)
+	}
+	return InsertText(t.Name, res), nil
+}
+
+// insertCall reads and checks an insert call's arguments.
+func insertCall(ctx context.Context, env *Env, args json.RawMessage) (store.Table, []store.Row, store.Conflict, error) {
+	var a insertArgs
+	if err := json.Unmarshal(args, &a); err != nil {
+		return store.Table{}, nil, 0, &Error{Msg: fmt.Sprintf("wrong arguments: %v", err), Err: ErrArgs}
+	}
+	if a.Table == "" || len(a.Rows) == 0 {
+		return store.Table{}, nil, 0, &Error{Msg: "wrong arguments: insert needs table and at least one row", Err: ErrArgs}
+	}
+	return checkInsert(ctx, env, a)
 }
 
 // fieldErrors lists the rows' errors, by row and column.

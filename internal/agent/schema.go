@@ -279,7 +279,7 @@ func (sc *schemaChange) applyTool() tool.Tool {
 					"type": "array", "minItems": 1,
 					"items": {
 						"type": "object",
-						"properties": {"op": {"type": "string", "enum": ["create_table", "add_column", "rename_table", "rename_column", "create_index", "drop_index", "annotate_column", "insert_rows", "copy_data", "rebuild_table", "widen_table", "drop_column", "drop_table"]}},
+						"properties": {"op": {"type": "string", "enum": ["create_table", "add_column", "rename_table", "rename_column", "create_index", "drop_index", "annotate_column", "insert_rows", "copy_data", "rebuild_table", "widen_table", "drop_column", "drop_table", "set_match_on"]}},
 						"required": ["op"]
 					}
 				},

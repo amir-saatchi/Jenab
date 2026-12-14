@@ -16,6 +16,7 @@ The project's tables are in SQLite. Only the schema agent changes them, through 
   - Dates and times are `TEXT` in ISO 8601: `2026-03-01` or `2026-03-01T14:30:00Z`.
   - Money and prices are `REAL`; counts and flags (0 or 1) are `INTEGER`.
   - A key column is never `BLOB`.
+- **Match columns** for items that come back on re-runs, such as listings found on the web: name the columns that identify an item, such as title, organisation and date, with `match_on`. Not a link: links may be missing or change. Jenab then stores each item once, however a re-run spells it (`migrations`).
 - **`not_null`** for columns every row has.
 - **`check`** for simple rules on one row: `price >= 0`, `side IN ('buy', 'sell')`.
 - **Bucket files:** a column that holds bucket keys (files the project stores) is annotated `object_ref`.

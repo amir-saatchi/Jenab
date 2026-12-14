@@ -17,7 +17,7 @@ Each step is a JSON object with an `op`. Names of columns, keys and indexes are 
 
 | op | Fields |
 |---|---|
-| `create_table` | `table`, `columns`, `primary_key` (required), `unique` (a list of column lists), `foreign_keys` |
+| `create_table` | `table`, `columns`, `primary_key` (required), `unique` (a list of column lists), `foreign_keys`, `match_on` (the match columns) |
 | `add_column` | `table`, `column`, `value`: the old rows' value, as SQL; required when the table has rows and the column no default (`NULL` for none). Not for a column that tells the rows apart, such as a coin for news tracked per coin: that is `widen_table` |
 | `rename_table` | `from`, `to` |
 | `rename_column` | `table`, `from`, `to` |
@@ -30,12 +30,21 @@ Each step is a JSON object with an `op`. Names of columns, keys and indexes are 
 | `widen_table` | `table`, `column`, `value`, `to` (optional) |
 | `drop_column` | `table`, `column` |
 | `drop_table` | `table` |
+| `set_match_on` | `table`, `match_on`: the match columns, or `[]` to remove them |
 
 - **A column** is `{"name": "close", "type": "REAL", "not_null": true, "default": 0, "check": "close >= 0"}`. Only `name` and `type` are required; the type is `TEXT`, `INTEGER`, `REAL` or `BLOB`. A `default` is a string, a number, or true or false.
 - **A foreign key** is `{"columns": ["coin"], "table": "coins", "to": ["symbol"], "on_delete": "cascade"}`. Leave out `to` for the other table's primary key. Actions: `cascade`, `set null`, `set default`, `restrict`, `no action`.
 - **`copy_data`'s `from`** is a read-only query on the project's tables, with the values written into it: no parameters.
   A window function sees only the rows the `WHERE` of its own `SELECT` keeps, so a 7-day average from October 1 needs the last days of September. Put the window in an inner query with no date filter, and filter the dates in the outer one: `SELECT date, close, ma7 FROM (SELECT date, close, avg(close) OVER (ORDER BY date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS ma7 FROM prices WHERE coin = 'BTC') WHERE date >= '2026-10-01'`.
 - **`rebuild_table`'s `mapping`** gives a new column its value as an SQL expression on the old row: `{"coin": "'BTC'", "price": "close"}`. A new column with the same name as an old one keeps its values without a mapping. An old column that isn't kept is deleted.
+
+### Match columns
+
+A table whose items come back on re-runs, such as listings found on the web, names its match columns: what identifies an item, such as `["title", "institution"]`, not a link that may be missing or change. Jenab keeps one row per item, comparing their values folded (case, accents, spacing, punctuation and Persian and Arabic letter variants aside), and `insert` can skip or update a row that is there.
+
+- `create_table` takes `match_on` for a new table; `set_match_on` sets, changes or removes them on one that exists.
+- A table with two rows that the new match columns call one item can't get them: the try lists each group of rows, so they can be merged first.
+- A match column can't be dropped while it is one: change the match columns with `set_match_on` in an earlier step. Renaming a column or the table keeps them.
 
 ### Deleting data
 

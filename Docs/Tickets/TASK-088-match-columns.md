@@ -1,6 +1,6 @@
 # TASK-088 — Match columns: no duplicate items on re-runs
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 3
 **Needs:** TASK-086
 
@@ -34,3 +34,15 @@ As TASK-086: only scratch data folders, no model requests without asking, no liv
 - A table with match columns stores each item once across re-runs, through the agent's `insert`, MCP and forms, and the PhD scenario passes with the Persian item.
 - The tests above pass.
 - A report at the branch root, `TASK-088-report.md`.
+
+## Result
+Done on 2026-12-14. Report: [TASK-088-report.md](reports/TASK-088-report.md).
+
+- **Built:** `internal/matchkey` (`Fold`, `Key`, `Close` and a word `Index`), and `internal/store/match.go` with the keys in `_jenab_match` and the columns in `_jenab_match_on` (storage format step 8). Every chunked write, undo and redo batch, and migration step keeps the keys current; the guard refuses both tables.
+- **Folding** changed in review from "every combining mark removed" to accents and optional points only, so かん/がん, कि/की, آب/اب and й/и stay apart while é/e, كَتَبَ/كتب, ё/е and l´Oréal/l'Oréal fold together. SPEC 2.2 has the rule.
+- **`set_match_on`** sets, changes or removes match columns, refusing duplicates with their groups; dropping or not copying a match column, and generated match columns, are refused.
+- **`insert`** takes `on_conflict` (`error`, `skip`, `update`); under `skip` a unique or key clash counts as there by that column. Possible duplicates use the overlap rule and compare a call's own rows too: 13–51 ms for 50 rows against 10,000.
+- **MCP:** `create_table` takes `match_on`; an insert that would write nothing shows no card, rechecked in the write's own transaction (at most twice, then it asks).
+- **PhD scenario:** matches on title and institution with `skip`; 11 rows, then 1, then 0, with a Persian item spelled with the Arabic letter forms, other digits and no ZWNJ found again, under both `never` and `always`.
+- **The user's real project:** untouched. The report gives the steps in a Jenab chat: `set_match_on` with title and institution, keeping `link` unique, checked on a scratch copy (`TestMatchOnBuiltTable`).
+- **Review:** four rounds; all points fixed, among them the fold rule, unique clashes under `skip`, keys built by SQLite, a no-card race, row indexes in errors, and an idempotent fold.

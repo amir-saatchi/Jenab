@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -947,5 +948,249 @@ func TestMCPConfigGuide(t *testing.T) {
 	e, _ := mcpEnv(t)
 	if r := mcpCall(e, "test", "config_guide", `{}`); r.IsError || !strings.Contains(r.Text(), "read_page(id)") || strings.Contains(r.Text(), "delete_config(") {
 		t.Errorf("config_guide: %v %.200s", r.IsError, r.Text())
+	}
+}
+
+// An insert of rows that are all there runs without a card; if a row is
+// deleted between its plan and its write, it writes nothing without
+// asking, then goes the way of any write at the permission level: under
+// Don't ask it writes, under the others it asks (L1 of TASK-088's
+// review).
+func TestMCPQuietInsertAsksIfRowsChanged(t *testing.T) {
+	for _, ask := range []string{config.MCPAskNever, config.MCPAskAlways, config.MCPAskEvery} {
+		t.Run(ask, func(t *testing.T) { quietInsert(t, ask) })
+	}
+}
+
+func quietInsert(t *testing.T, ask string) {
+	e, pid := mcpEnv(t)
+	askBefore(t, e, ask)
+	there := `{"table":"prices","on_conflict":"skip","rows":[{"day":"2026-11-20","coin":"BTC","price":92000}]}`
+	count := func() string {
+		return countRows(t, e, "SELECT count(*) AS n FROM prices WHERE day = '2026-11-20'")
+	}
+	// write calls insert, answering its card Once, if one comes, after
+	// checking that nothing is written while it waits.
+	write := func() (mcpserver.ToolResult, string) {
+		t.Helper()
+		res := callAsync(e, "claude-code", "insert", there)
+		if ask == config.MCPAskNever {
+			return result(t, res), ""
+		}
+		card := nextCard(t, e)
+		if got := count(); !strings.Contains(got, "\n0\n") {
+			t.Errorf("written before the answer: %s", got)
+		}
+		if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantOnce, ""); err != nil {
+			t.Fatal(err)
+		}
+		return result(t, res), card.Card.Ask
+	}
+	if r, _ := write(); r.IsError || !strings.Contains(r.Text(), "Inserted 1 row into prices") {
+		t.Fatalf("first: %s", r.Text())
+	}
+	// Every row is there: no card, nothing written, at any level.
+	r := mcpCall(e, "claude-code", "insert", there)
+	if r.IsError || !strings.Contains(r.Text(), "Inserted 0 rows into prices; 1 row was there already") || strings.Contains(r.Text(), "Change ") {
+		t.Fatalf("all there: %s", r.Text())
+	}
+	// The row is deleted after the plan: the write goes the usual way.
+	beforeUnasked = func(stage string) {
+		if stage == "quiet" {
+			beforeUnasked = nil
+			execProject(t, e, pid, `DELETE FROM prices WHERE day = '2026-11-20' AND coin = 'BTC'`)
+		}
+	}
+	t.Cleanup(func() { beforeUnasked = nil })
+	r, asked := write()
+	if r.IsError || !strings.Contains(r.Text(), "Inserted 1 row into prices") || !strings.Contains(r.Text(), "Change ") {
+		t.Fatalf("after the delete: %s", r.Text())
+	}
+	if ask != config.MCPAskNever && !strings.Contains(asked, "Add 1 row to prices in Coins") {
+		t.Errorf("card: %q", asked)
+	}
+	if got := count(); !strings.Contains(got, "\n1\n") {
+		t.Errorf("rows after: %s", got)
+	}
+}
+
+// execProject runs SQL on the project, as another write would.
+func execProject(t *testing.T, e *env, pid id.Project, q string) {
+	t.Helper()
+	p, err := e.pm.OpenQuietly(context.Background(), pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Release()
+	if _, err := store.Do(context.Background(), p.DB.DB, limit.Interactive, func(tx *sql.Tx) (sql.Result, error) {
+		return tx.Exec(q)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitsNoCard returns a call's result, failing if a card comes first.
+func waitsNoCard(t *testing.T, e *env, res <-chan mcpserver.ToolResult) mcpserver.ToolResult {
+	t.Helper()
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case r := <-res:
+			return r
+		case <-deadline:
+			t.Fatal("the call didn't end")
+		case <-time.After(5 * time.Millisecond):
+			if ws, _ := e.svc.MCP.Waiting(context.Background()); len(ws) > 0 {
+				t.Fatalf("a card came: %q", ws[0].Card.Ask)
+			}
+		}
+	}
+}
+
+// An insert whose row is deleted after its plan, and put back before it
+// is planned again, runs quietly again rather than asking for a write of
+// nothing (L5 of the second review).
+func TestMCPQuietInsertPlannedAgain(t *testing.T) {
+	e, pid := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
+	put := `INSERT INTO prices (day, coin, price) VALUES ('2026-11-21', 'BTC', 93000)`
+	execProject(t, e, pid, put)
+	var stages []string
+	beforeUnasked = func(stage string) {
+		stages = append(stages, stage)
+		switch len(stages) {
+		case 1:
+			execProject(t, e, pid, `DELETE FROM prices WHERE day = '2026-11-21'`)
+		case 2:
+			execProject(t, e, pid, put)
+		}
+	}
+	t.Cleanup(func() { beforeUnasked = nil })
+	r := waitsNoCard(t, e, callAsync(e, "claude-code", "insert", `{"table":"prices","on_conflict":"skip","rows":[{"day":"2026-11-21","coin":"BTC","price":93000}]}`))
+	if r.IsError || !strings.Contains(r.Text(), "Inserted 0 rows into prices; 1 row was there already") || strings.Contains(r.Text(), "Change ") {
+		t.Errorf("result: %s", r.Text())
+	}
+	if !slices.Equal(stages, []string{"quiet", "plan", "quiet"}) {
+		t.Errorf("stages: %q", stages)
+	}
+}
+
+// A memory edit or a view save that changes nothing runs without a card;
+// if the section or the view changes between its plan and its write, the
+// write is refused on the revision and writes nothing (L7 of the second
+// review).
+func TestMCPNoopWriteRaced(t *testing.T) {
+	e, pid := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
+	ctx := context.Background()
+	other := func(fn func(p *project.Project)) {
+		p, err := e.pm.OpenQuietly(ctx, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Release()
+		fn(p)
+	}
+	race := func(fn func(p *project.Project)) {
+		beforeUnasked = func(stage string) {
+			if stage == "noop" {
+				beforeUnasked = nil
+				other(fn)
+			}
+		}
+	}
+	t.Cleanup(func() { beforeUnasked = nil })
+
+	race(func(p *project.Project) {
+		if _, err := p.DB.UpdateMemory(ctx, store.MemoryEdit{Section: "goals", Content: "Track gold.", Expected: 1, Source: id.SourceUser}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r := waitsNoCard(t, e, callAsync(e, "claude-code", "update_memory", `{"section":"goals","content":"Track BTC and ETH prices every day.","expected_revision":1}`))
+	if !r.IsError || !strings.Contains(r.Text(), "changed since you read it") || !strings.Contains(r.Text(), "Track gold.") {
+		t.Errorf("memory: %s", r.Text())
+	}
+	other(func(p *project.Project) {
+		ms, err := p.DB.Memory(ctx)
+		if err != nil || len(ms) != 1 || ms[0].Content != "Track gold." || ms[0].Revision != 2 {
+			t.Errorf("memory after: %+v %v", ms, err)
+		}
+	})
+
+	race(func(p *project.Project) {
+		if _, err := p.DB.DeleteConfig(ctx, store.ConfigDelete{Kind: store.KindView, ID: "prices", Expected: 1, Source: id.SourceUser}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r = waitsNoCard(t, e, callAsync(e, "claude-code", "save_view", `{"config":`+jsonString(mcpSeedConfigs[0].YAML)+`,"revision":1}`))
+	if !r.IsError || !strings.Contains(r.Text(), "Not saved") {
+		t.Errorf("view: %s", r.Text())
+	}
+	other(func(p *project.Project) {
+		if _, err := p.DB.Config(ctx, store.KindView, "prices"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the deleted view is back: %v", err)
+		}
+	})
+}
+
+// The card counts as there only rows already stored; rows that repeat
+// an earlier row of the call are counted apart (point 3 of the third
+// review).
+func TestMCPInsertCardCountsStored(t *testing.T) {
+	e, pid := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
+	execProject(t, e, pid, `INSERT INTO prices (day, coin, price) VALUES ('2026-11-22', 'BTC', 94000)`)
+	res := callAsync(e, "claude-code", "insert", `{"table":"prices","on_conflict":"skip","rows":[
+		{"day":"2026-11-23","coin":"BTC","price":95000},
+		{"day":"2026-11-23","coin":"BTC","price":95001},
+		{"day":"2026-11-22","coin":"BTC","price":94000}]}`)
+	card := nextCard(t, e)
+	if want := "Add 1 row to prices in Coins? 1 of the 3 are there already. 1 repeats an earlier row of the call."; card.Card.Ask != want {
+		t.Errorf("card: %q", card.Card.Ask)
+	}
+	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantOnce, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, res); r.IsError || !strings.Contains(r.Text(), "Inserted 1 row into prices; 1 row was there already (rows[2])") ||
+		!strings.Contains(r.Text(), "not added, as they repeat a row of this call: rows[1] names the same item as rows[0]") {
+		t.Errorf("result: %s", r.Text())
+	}
+}
+
+// If the rows change under both quiet runs and the last plan again finds
+// nothing to write, the card says so rather than "Add 0 rows", and the
+// write, once answered, does what it then finds (point 4 of the third
+// review).
+func TestMCPQuietInsertTwiceRaced(t *testing.T) {
+	e, pid := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
+	put := `INSERT INTO prices (day, coin, price) VALUES ('2026-11-24', 'BTC', 96000)`
+	del := `DELETE FROM prices WHERE day = '2026-11-24'`
+	execProject(t, e, pid, put)
+	var stages []string
+	beforeUnasked = func(stage string) {
+		stages = append(stages, stage)
+		if stage == "quiet" {
+			execProject(t, e, pid, del)
+		} else {
+			execProject(t, e, pid, put)
+		}
+	}
+	t.Cleanup(func() { beforeUnasked = nil })
+	res := callAsync(e, "claude-code", "insert", `{"table":"prices","on_conflict":"skip","rows":[{"day":"2026-11-24","coin":"BTC","price":96000}]}`)
+	card := nextCard(t, e)
+	beforeUnasked = nil
+	if !strings.HasPrefix(card.Card.Ask, "Write the rows of this insert call in Coins? Rows it names changed while it ran") || strings.Contains(card.Card.Ask, "Add 0") {
+		t.Errorf("card: %q", card.Card.Ask)
+	}
+	if !slices.Equal(stages, []string{"quiet", "plan", "quiet", "plan"}) {
+		t.Errorf("stages: %q", stages)
+	}
+	execProject(t, e, pid, del) // gone again when the user answers: the write adds it
+	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantOnce, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, res); r.IsError || !strings.Contains(r.Text(), "Inserted 1 row into prices") {
+		t.Errorf("result: %s", r.Text())
 	}
 }

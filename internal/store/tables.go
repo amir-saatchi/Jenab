@@ -30,7 +30,10 @@ type Table struct {
 	WithoutRowid bool
 	Indexes      []Index
 	ForeignKeys  []ForeignKey
-	Rows         int
+	// MatchOn are the columns that identify an item (SPEC 2.2): Jenab
+	// keeps one row per folded key of their values. Nil for none.
+	MatchOn []string
+	Rows    int
 }
 
 // Column is one column of a Table.
@@ -210,6 +213,9 @@ func describe(ctx context.Context, tx *sql.Tx, name string, count bool) (Table, 
 		if c, ok := t.Column(k[0]); ok { // an annotation of a dropped column is skipped
 			c.Kind = k[1]
 		}
+	}
+	if t.MatchOn, err = matchOn(tx, t.Name); err != nil {
+		return t, err
 	}
 	var ddl string
 	if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`, t.Name).Scan(&ddl); err != nil {

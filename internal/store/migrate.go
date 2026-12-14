@@ -266,7 +266,7 @@ const (
 
 // Step ops (SPEC 8.2) and the fields each takes.
 var opFields = map[string][]string{
-	"create_table":    {"table", "columns", "primary_key", "unique", "foreign_keys"},
+	"create_table":    {"table", "columns", "primary_key", "unique", "foreign_keys", "match_on"},
 	"add_column":      {"table", "column", "value"},
 	"rename_table":    {"from", "to"},
 	"rename_column":   {"table", "from", "to"},
@@ -279,10 +279,11 @@ var opFields = map[string][]string{
 	"widen_table":     {"table", "column", "value", "to"},
 	"drop_column":     {"table", "column"},
 	"drop_table":      {"table"},
+	"set_match_on":    {"table", "match_on"},
 }
 
 var opNames = []string{"create_table", "add_column", "rename_table", "rename_column", "create_index", "drop_index",
-	"annotate_column", "insert_rows", "copy_data", "rebuild_table", "widen_table", "drop_column", "drop_table"}
+	"annotate_column", "insert_rows", "copy_data", "rebuild_table", "widen_table", "drop_column", "drop_table", "set_match_on"}
 
 // Limits of a step.
 const (
@@ -345,6 +346,7 @@ type step struct {
 	query    string            // copy_data
 	mapping  map[string]string // rebuild_table: new column → expression over the old columns
 	value    string            // add_column, widen_table: the old rows' value of the new column, as SQL
+	matchOn  []string          // create_table, set_match_on: the match columns (SPEC 2.2); none removes them
 	raw      json.RawMessage
 	est      int64 // rows the planner expects a copy or rebuild to read, for its deadline
 }
@@ -526,6 +528,14 @@ func parseSteps(raws []json.RawMessage) ([]*step, []Problem) {
 				p.checkName(o.at("table"), s.table)
 			}
 			s.def = p.tableDef(o)
+			if s.op == "create_table" {
+				s.matchOn = o.names("match_on", false)
+				for i, c := range s.matchOn {
+					if !s.def.has(c) {
+						p.add(fmt.Sprintf("%s[%d]", o.at("match_on"), i), "the table has no column %q", c)
+					}
+				}
+			}
 			if s.op == "rebuild_table" && o.has("mapping") {
 				var raw map[string]string
 				if err := json.Unmarshal(o.m["mapping"], &raw); err != nil {
@@ -644,6 +654,12 @@ func parseSteps(raws []json.RawMessage) ([]*step, []Problem) {
 			s.table, s.column = o.str("table", true), o.str("column", true)
 		case "drop_table":
 			s.table = o.str("table", true)
+		case "set_match_on":
+			s.table = o.str("table", true)
+			if !o.has("match_on") {
+				p.add(o.at("match_on"), "is required: the match columns, or [] to remove them")
+			}
+			s.matchOn = o.names("match_on", false)
 		}
 		out = append(out, s)
 	}
@@ -1209,6 +1225,14 @@ func (pl *planner) step(i int, s *step) error {
 		}
 		pl.tables[strings.ToLower(s.table)] = nil
 		pl.drops(i, t, t.name)
+	case "set_match_on":
+		t, err := pl.need(s.path+".table", s.table)
+		if t == nil {
+			return err
+		}
+		pl.cols(s.path+".match_on", t, s.matchOn)
+		// The run folds every row's match columns into its key.
+		pl.cost(t.rows, rateScan, 0)
 	}
 	return nil
 }
@@ -1608,9 +1632,10 @@ type run struct {
 	tx      *sql.Tx
 	rep     *MigrationReport
 	cur     *StepReport
-	marks   map[string]bool // tables changed, by name: true if it stands in the way of undo
-	written map[string]bool // tables data steps wrote, by name
-	made    map[string]bool // tables create_table and rebuilds made, by name
+	marks   map[string]bool   // tables changed, by name: true if it stands in the way of undo
+	written map[string]bool   // tables data steps wrote, by name
+	made    map[string]bool   // tables create_table and rebuilds made, by name
+	touched map[string]string // tables the steps named, by lower-case name: the last step's path, for match keys
 }
 
 // freeName is base, or base with a number, whichever no table, index,
@@ -1663,12 +1688,21 @@ func (r *run) all(src id.Source, steps []*step, m Migration, kinds map[string]De
 		return err
 	}
 	dt.after = true
+	r.touched = map[string]string{}
 	for i, s := range steps {
 		r.cur = &r.rep.Steps[i]
 		r.cur.SQL, r.cur.Notes, r.cur.Rows = nil, nil, 0
 		if err := r.step(s); err != nil {
 			return asProblem(s.path, err)
 		}
+		for _, n := range []string{s.table, s.to, r.cur.Table} {
+			if n != "" {
+				r.touched[strings.ToLower(n)] = s.path
+			}
+		}
+	}
+	if err := r.matchKeys(); err != nil {
+		return err
 	}
 	updated := map[string]bool{}
 	for i, u := range m.Updates {
@@ -1796,7 +1830,7 @@ func stepTables(steps []*step) []string {
 	}
 	for _, s := range steps {
 		switch s.op {
-		case "drop_index", "create_index", "insert_rows", "copy_data":
+		case "drop_index", "create_index", "insert_rows", "copy_data", "set_match_on":
 			continue
 		}
 		if s.table == "" {
@@ -1888,6 +1922,9 @@ func (r *run) step(s *step) error {
 		if err := r.explainChecks("columns", quote(s.table), s.def.cols); err != nil {
 			return err
 		}
+		if err := r.setMatch(s.table, s.matchOn); err != nil {
+			return err
+		}
 		r.mark(s.table, true)
 		r.made[s.table] = true
 	case "add_column":
@@ -1952,6 +1989,9 @@ func (r *run) step(s *step) error {
 			s.to, t, c); err != nil {
 			return err
 		}
+		if err := renameMatchColumn(r.ctx, r.tx, t, c, s.to); err != nil {
+			return err
+		}
 		r.mark(t, true)
 	case "create_index":
 		return r.createIndex(s)
@@ -1999,8 +2039,23 @@ func (r *run) step(s *step) error {
 		if _, err := r.tx.ExecContext(r.ctx, `DELETE FROM _jenab_columns WHERE table_name = ? COLLATE NOCASE`, t); err != nil {
 			return err
 		}
+		if err := setMatchOn(r.ctx, r.tx, t, nil); err != nil {
+			return err
+		}
 		r.mark(t, true)
 		delete(r.written, t)
+	case "set_match_on":
+		t, err := r.table("table", s.table)
+		if err != nil {
+			return err
+		}
+		if err := r.setMatch(t, s.matchOn); err != nil {
+			return err
+		}
+		// The rows stay as they are, so an undo of earlier changes to
+		// them can pass; a row it puts back that another row now
+		// matches is its conflict (2.6).
+		r.mark(t, false)
 	}
 	return nil
 }
@@ -2547,6 +2602,9 @@ func (r *run) renameTable(t, to string) error {
 	if _, err := r.tx.ExecContext(r.ctx, `UPDATE _jenab_columns SET table_name = ? WHERE table_name = ? COLLATE NOCASE`, to, t); err != nil {
 		return err
 	}
+	if err := renameMatchTable(r.ctx, r.tx, t, to); err != nil {
+		return err
+	}
 	r.mark(t, true)
 	r.mark(to, true)
 	for _, m := range []map[string]bool{r.written, r.made} {
@@ -2677,6 +2735,34 @@ func (r *run) rebuild(t string, d *tableDef, mapping map[string]string) error {
 		AND column_name NOT IN (SELECT name FROM pragma_table_xinfo(?))`, t, t); err != nil {
 		return err
 	}
+	// So does a match column (SPEC 2.2).
+	if mo, err := matchOn(r.tx, t); err != nil {
+		return err
+	} else if len(mo) > 0 {
+		// Each match column goes to the new column that copies it as it
+		// is, under its name if one does; one that none copies is
+		// refused, as drop_column refuses it.
+		for i, c := range mo {
+			keeper := ""
+			for _, nc := range d.cols {
+				e := mapping[nc.name]
+				oc, ok := mappedFrom(e, old.Columns)
+				if ok && strings.EqualFold(oc, c) || e == "" && strings.EqualFold(nc.name, c) {
+					if keeper == "" || strings.EqualFold(nc.name, c) {
+						keeper = nc.name
+					}
+				}
+			}
+			if keeper == "" {
+				return problem("columns", "%q matches items on %s, and no column of the new table copies %s as it is; keep it, map a column from it, "+
+					"or give the table other match columns, or [] for none, with a set_match_on step before this one", t, strings.Join(mo, ", "), c)
+			}
+			mo[i] = keeper
+		}
+		if err := setMatchOn(r.ctx, r.tx, t, mo); err != nil {
+			return err
+		}
+	}
 	if err := r.checkObjectRefs("mapping", t); err != nil {
 		return err
 	}
@@ -2705,6 +2791,14 @@ func (r *run) dropColumn(s *step) error {
 	}
 	if slices.ContainsFunc(old.Key, func(k string) bool { return strings.EqualFold(k, c) }) {
 		return problem("column", "%s is part of the primary key of %s; use rebuild_table with a new key", c, t)
+	}
+	// Refused here, not at the end of the migration, so a column added
+	// again under its name can't stand in for it (SPEC 2.2).
+	if mo, err := matchOn(r.tx, t); err != nil {
+		return err
+	} else if slices.ContainsFunc(mo, func(m string) bool { return strings.EqualFold(m, c) }) {
+		return problem("column", "%q matches items on %s, and %s is one of them; give it other match columns, or [] for none, with a set_match_on step before this one",
+			t, strings.Join(mo, ", "), c)
 	}
 	for _, ix := range old.Indexes {
 		if !slices.ContainsFunc(ix.Columns, func(x string) bool { return strings.EqualFold(x, c) }) {

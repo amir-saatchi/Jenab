@@ -189,7 +189,7 @@ func TestLinksUndo(t *testing.T) {
 func TestLinkFormatUpdate(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	before := Format{Name: "project", Steps: ProjectFormat.Steps[:len(ProjectFormat.Steps)-1]}
+	before := Format{Name: "project", Steps: ProjectFormat.Steps[:6]} // before step 7, saved links
 	old, err := Open(ctx, filepath.Join(dir, "project.db"), Options{Format: before, Snapshots: filepath.Join(dir, "snapshots")})
 	if err != nil {
 		t.Fatal(err)

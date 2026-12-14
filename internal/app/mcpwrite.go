@@ -784,6 +784,10 @@ type prepared struct {
 	card chat.Approval
 	// noop: the write would change nothing, so it runs without asking.
 	noop bool
+	// quiet, if set, runs the write without asking if it still changes
+	// nothing, planned again in its own transaction; else it writes
+	// nothing and returns store.ErrWouldWrite, and the write asks.
+	quiet func(ctx context.Context) (string, id.Change, error)
 	// same is what two calls with the same key must share to be the same
 	// write (mcpAsk.same); "" is the whole card.
 	same string
@@ -906,8 +910,7 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 	if err != nil {
 		return writeFailed(name, err)
 	}
-	run := func(ctx context.Context) mcpserver.ToolResult {
-		text, change, err := pr.run(ctx)
+	result := func(text string, change id.Change, err error) mcpserver.ToolResult {
 		if err != nil {
 			return writeFailed(name, err)
 		}
@@ -916,7 +919,36 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 		}
 		return mcpserver.TextResult(text, false)
 	}
+	// A write of rows that are all there runs without a card. If a row
+	// changed since the plan, the write would now write: it is planned
+	// again, and asks with a card for what it would write now, or runs
+	// quietly again if a second plan finds nothing to write; twice at most.
+	for try := 0; pr.quiet != nil && try < 2; try++ {
+		testHook("quiet")
+		text, change, err := pr.quiet(ctx)
+		if !errors.Is(err, store.ErrWouldWrite) {
+			return result(text, change, err)
+		}
+		testHook("plan")
+		if pr, err = s.prepare(ctx, env, name, m); err != nil {
+			return writeFailed(name, err)
+		}
+	}
+	if pr.quiet != nil {
+		// The rows changed under both quiet runs, and the last plan again
+		// finds nothing to write: the card can't say what the write will
+		// do, so it asks for whatever the write finds when it runs.
+		pr.card.Ask = fmt.Sprintf("Write the rows of this %s call in %s? Rows it names changed while it ran, so it adds or updates whatever is missing when it runs, as the call says.",
+			name, env.Project.Name)
+	}
+	run := func(ctx context.Context) mcpserver.ToolResult { return result(pr.run(ctx)) }
 	if pr.noop {
+		// A memory edit or a config save that changes nothing. Both carry
+		// the revision they read, which the write checks in its own
+		// transaction, and every change raises it: if the section or
+		// config changed since the plan, the write is refused, and writes
+		// nothing.
+		testHook("noop")
 		return run(ctx)
 	}
 	// The permission is read once, here: a write that started under Don't
@@ -1000,6 +1032,18 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 		return writeFailed(name, err)
 	}
 	return res
+}
+
+// beforeUnasked, in tests, runs at a stage of a write that runs without a
+// card: "quiet" before an insert of rows that are all there, "plan" before
+// it is planned again, "noop" before a write that changes nothing; so a
+// test can change the project between a plan and its write.
+var beforeUnasked func(stage string)
+
+func testHook(stage string) {
+	if beforeUnasked != nil {
+		beforeUnasked(stage)
+	}
 }
 
 // askedAgainText is a write's error when a newer call of it replaced its
@@ -1115,13 +1159,26 @@ func runAgentTool(ctx context.Context, env *tool.Env, name string, args json.Raw
 }
 
 func (s *MCPService) prepInsert(ctx context.Context, env *tool.Env, m map[string]json.RawMessage) (prepared, error) {
-	if err := noArgs("insert", m, "table", "rows"); err != nil {
+	if err := noArgs("insert", m, "table", "rows", "on_conflict"); err != nil {
 		return prepared{}, err
 	}
 	args, _ := json.Marshal(m)
 	t, err := tool.CheckInsert(ctx, env, args)
 	if err != nil {
 		return prepared{}, err
+	}
+	run := func(ctx context.Context) (string, id.Change, error) { return runAgentTool(ctx, env, "insert", args) }
+	// What the write would change (TASK-088). A plan that fails, such as
+	// on a taken key with on_conflict error, leaves the card as it was:
+	// the write itself then says why. A write of rows that are all there
+	// already runs without asking, if they still are when it runs.
+	_, plan, perr := tool.PlanInsert(ctx, env, args)
+	var quiet func(ctx context.Context) (string, id.Change, error)
+	if perr == nil && plan.Inserted == 0 && plan.Updated == 0 {
+		quiet = func(ctx context.Context) (string, id.Change, error) {
+			text, err := tool.InsertUnchanged(ctx, env, args)
+			return text, "", err
+		}
 	}
 	var rows []json.RawMessage
 	_ = json.Unmarshal(m["rows"], &rows) // CheckInsert read them
@@ -1134,15 +1191,35 @@ func (s *MCPService) prepInsert(ctx context.Context, env *tool.Env, m map[string
 		fmt.Fprintf(&b, "%d. %s\n", i+1, line)
 	}
 	n := len(rows)
+	ask := fmt.Sprintf("Add %s to %s in %s?", rowWord(n), t.Name, env.Project.Name)
+	if perr == nil && (len(plan.There) > 0 || plan.Updated > 0) {
+		// Only what the write changes; the rest is there already, or
+		// repeats a row of the call.
+		ask = fmt.Sprintf("Add %s to %s in %s", rowWord(plan.Inserted), t.Name, env.Project.Name)
+		if plan.Updated > 0 {
+			ask += fmt.Sprintf(" and update %s there", rowWord(plan.Updated))
+		}
+		ask += "?"
+		if stored := len(plan.Stored()); stored > 0 {
+			ask += fmt.Sprintf(" %d of the %d are there already.", stored, n)
+		}
+		switch rep := len(plan.There) - len(plan.Stored()); {
+		case rep == 1:
+			ask += " 1 repeats an earlier row of the call."
+		case rep > 1:
+			ask += fmt.Sprintf(" %d repeat an earlier row of the call.", rep)
+		}
+	}
 	return prepared{
 		card: chat.Approval{
-			Ask:     fmt.Sprintf("Add %s to %s in %s?", rowWord(n), t.Name, env.Project.Name),
+			Ask:     ask,
 			Details: strings.TrimRight(b.String(), "\n"),
 		},
 		// The rows show as the call spells them; the key compares their
 		// values.
-		same: fmt.Sprintf("Add %d to %s in %s", n, t.Name, env.Project.Name),
-		run:  func(ctx context.Context) (string, id.Change, error) { return runAgentTool(ctx, env, "insert", args) },
+		same:  fmt.Sprintf("Add %d to %s in %s", n, t.Name, env.Project.Name),
+		run:   run,
+		quiet: quiet,
 	}, nil
 }
 
@@ -1241,13 +1318,14 @@ type tableArgs struct {
 	} `json:"columns"`
 	PrimaryKey []string   `json:"primary_key"`
 	Unique     [][]string `json:"unique"`
+	MatchOn    []string   `json:"match_on"`
 }
 
 // prepTable checks a new table as a schema change of the schema agent
 // (SPEC 8.2, 2.2): the same create_table step, tried by the migration
 // path; only the step comes from the arguments instead of a model.
 func (s *MCPService) prepTable(ctx context.Context, env *tool.Env, m map[string]json.RawMessage) (prepared, error) {
-	if err := noArgs("create_table", m, "name", "columns", "primary_key", "unique"); err != nil {
+	if err := noArgs("create_table", m, "name", "columns", "primary_key", "unique", "match_on"); err != nil {
 		return prepared{}, err
 	}
 	raw, _ := json.Marshal(m)
@@ -1274,6 +1352,9 @@ func (s *MCPService) prepTable(ctx context.Context, env *tool.Env, m map[string]
 	if len(a.Unique) > 0 {
 		st["unique"] = a.Unique
 	}
+	if len(a.MatchOn) > 0 {
+		st["match_on"] = a.MatchOn
+	}
 	step, _ := json.Marshal(st)
 	mig := store.Migration{Steps: []json.RawMessage{step}}
 	try, err := env.Project.DB.Migrate(ctx, env.Source, mig, store.MigrateOptions{Try: true})
@@ -1295,6 +1376,9 @@ func (s *MCPService) prepTable(ctx context.Context, env *tool.Env, m map[string]
 	fmt.Fprintf(&b, "Key: %s\n", strings.Join(a.PrimaryKey, ", "))
 	for _, u := range a.Unique {
 		fmt.Fprintf(&b, "Unique: %s\n", strings.Join(u, ", "))
+	}
+	if len(a.MatchOn) > 0 {
+		fmt.Fprintf(&b, "Match columns: %s\n", strings.Join(a.MatchOn, ", "))
 	}
 	if len(sqls) > 0 {
 		b.WriteString("\n" + strings.Join(sqls, ";\n") + ";")

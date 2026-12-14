@@ -144,9 +144,12 @@ func writeTools() []Tool {
 				"name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "The project's name, such as \"PhD opportunities\"."}
 			},"required":["name"],"additionalProperties":false}`)},
 		{Name: "create_table", Title: "Create a table", Writes: true,
-			Description: "Create a new table in the project, with column types, NOT NULL, a primary key and unique columns. " +
-				"Only a new table: a table can't be changed or dropped over MCP. " +
-				"Every table needs a primary key; for rows found on the web, a unique column such as the item's link keeps them from being added twice. " +
+			Description: "Create a new table in the project, with column types, NOT NULL, a primary key, unique columns and match columns. " +
+				"Only a new table: a table can't be changed or dropped over MCP, so its match columns are set here. " +
+				"Every table needs a primary key. For items that come back on re-runs, such as rows found on the web, name match columns (match_on): " +
+				"what identifies an item, such as title, organisation and date, not a link that may be missing or change. " +
+				"Jenab then keeps one row per item, comparing those values folded (case, accents, spacing, punctuation and Persian and Arabic letter variants aside), " +
+				"and insert with on_conflict skip adds only the new ones. " +
 				"It goes through the same checks as the app's own schema changes." + approvalNote,
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` + projectProp + `,
 				"name": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The table's name: lower case letters, digits and _, such as opportunities."},
@@ -158,15 +161,17 @@ func writeTools() []Tool {
 					}, "required": ["name", "type"], "additionalProperties": false}},
 				"primary_key": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "The primary key's columns, such as [\"id\"]. An INTEGER key alone is filled in when a row leaves it out."},
 				"unique": {"type": "array", "items": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-					"description": "Sets of columns whose values can't repeat, each a list, such as [[\"link\"]]."}
+					"description": "Sets of columns whose values can't repeat, each a list, such as [[\"code\"]]."},
+				"match_on": {"type": "array", "items": {"type": "string"}, "description": "The match columns: the columns that identify an item, such as [\"title\", \"institution\"]."}
 			},"required":["name","columns","primary_key"],"additionalProperties":false}`)},
 		{Name: "insert", Title: "Add rows", Writes: true,
 			Description: "Add rows to a table, at most 50 a call. Each row is an object of column names and values. " +
 				"Every row is checked against the column types and NOT NULL first; then all errors come back at once and nothing is written. " +
-				"A key or unique value that is taken fails the call, so query first for the rows that are there." + approvalNote,
+				tool.InsertMatching + " A call that would write nothing asks nothing." + approvalNote,
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` + projectProp + `,
 				"table": {"type": "string", "minLength": 1, "description": "The table's name."},
-				"rows": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "object"}, "description": "The rows, each an object of column names and values, such as {\"title\": \"PhD in Ecology\", \"deadline\": \"2027-01-15\"}."}
+				"rows": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "object"}, "description": "The rows, each an object of column names and values, such as {\"title\": \"PhD in Ecology\", \"deadline\": \"2027-01-15\"}."},
+				` + tool.OnConflictSchema + `
 			},"required":["table","rows"],"additionalProperties":false}`)},
 		{Name: "update_memory", Title: "Edit project memory", Writes: true, Replaces: true,
 			Description: "Edit one section of the project's memory, which every chat in the project reads: its goals, preferences, decisions and conventions. " +

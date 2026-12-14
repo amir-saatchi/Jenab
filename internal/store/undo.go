@@ -1184,6 +1184,11 @@ func (u *undoRun) batch(tab *agentTable, act int, es []undoEntry) error {
 		cs = u.reached(l, es)
 	}
 	if err == nil && len(cs) == 0 {
+		// The match keys of the rows put back or removed (SPEC 2.2): a row
+		// put back that another row now matches is a constraint conflict.
+		err = syncMatch(u.tx, append(l.cascade, l.rows...))
+	}
+	if err == nil && len(cs) == 0 {
 		if err := u.log(es[0].change, append(l.cascade, l.rows...)); err != nil {
 			return err
 		}

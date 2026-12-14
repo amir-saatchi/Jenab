@@ -112,6 +112,7 @@ type ConstraintError struct {
 	Columns []string // the columns, without the table
 	Name    string   // a CHECK's name or expression
 	err     error
+	row     string // for a match key, the row_key of the row written
 }
 
 func (e *ConstraintError) Error() string { return e.err.Error() }
@@ -809,12 +810,14 @@ func (p *ProjectDB) Insert(ctx context.Context, pr limit.Priority, src id.Source
 			case err != nil:
 				return &RowError{Row: from + j, Err: checkErr(err)}
 			}
+			l.req = from + j + 1
 			if b, ok := before[key]; ok {
 				l.add(tab.name, key, rowUpdated, sql.NullString{String: b, Valid: true})
 			} else {
 				l.add(tab.name, key, rowInserted, sql.NullString{})
 			}
 		}
+		l.req = 0
 		return cas.log(tx, l)
 	})
 }
@@ -922,10 +925,38 @@ func (p *ProjectDB) Update(ctx context.Context, pr limit.Priority, src id.Source
 		if err != nil {
 			return checkErr(err)
 		}
+		// The request's row of each key, for an error that names it: each
+		// key of the request against the row's, as the update compared
+		// them, so [1.0] or ["1"] finds the row [1].
+		reqVals := make([]string, len(tab.pk))
+		for i := range tab.pk {
+			reqVals[i] = fmt.Sprintf("_jenab_j.value->>%d", i)
+		}
+		type keyAt struct {
+			i   int
+			key string
+		}
+		ats, err := queryTx(tx, fmt.Sprintf("SELECT _jenab_j.key, %s FROM json_each(?) AS _jenab_j JOIN %s AS _jenab_t ON (%s) = (%s)",
+			tab.keyExprAs("_jenab_t"), quote(tab.name), strings.Join(qualified("_jenab_t", tab.pk), ", "), strings.Join(reqVals, ", ")), []any{kj},
+			func(r *sql.Rows) (keyAt, error) {
+				var k keyAt
+				return k, r.Scan(&k.i, &k.key)
+			})
+		if err != nil {
+			return err
+		}
+		at := map[string]int{}
+		for _, k := range ats {
+			if _, ok := at[k.key]; !ok {
+				at[k.key] = from + k.i + 1
+			}
+		}
 		for _, key := range keys {
 			b, ok := before[key]
+			l.req = at[key]
 			l.add(tab.name, key, rowUpdated, sql.NullString{String: b, Valid: ok})
 		}
+		l.req = 0
 		l.res.Skipped = max(0, n-l.res.Updated)
 		return cas.log(tx, l)
 	})

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +26,7 @@ type opportunity struct {
 
 var (
 	articleRE = regexp.MustCompile(`(?s)<article class="opportunity">(.*?)</article>`)
-	titleRE   = regexp.MustCompile(`(?s)<h2><a href="([^"]+)">(.*?)</a></h2>`)
+	titleRE   = regexp.MustCompile(`(?s)<h2[^>]*><a href="([^"]+)">(.*?)</a></h2>`)
 	factRE    = regexp.MustCompile(`<li><strong>([^:<]+):</strong>\s*(.*?)</li>`)
 )
 
@@ -68,24 +69,12 @@ func parseListing(t *testing.T, name string) []opportunity {
 	return out
 }
 
-// key is the item's key in the table: its title and institution,
-// lowered, with punctuation and spaces folded, so a link that changes
-// (a tracking parameter, say) or a title written another way doesn't add
-// the item twice.
-func (o opportunity) key() string {
-	return fold(o.Title) + " at " + fold(o.Institution)
-}
-
-var notWord = regexp.MustCompile(`[^\p{L}\p{N}]+`)
-
-func fold(s string) string {
-	return strings.TrimSpace(notWord.ReplaceAllString(strings.ToLower(s), " "))
-}
-
 // row is the item as insert takes it: a fact the page didn't give is
-// NULL.
+// NULL. The table matches items on title and institution (TASK-088), so
+// the client sends the item as the page spells it, and Jenab finds it
+// again however a re-run spells it.
 func (o opportunity) row(seen string) map[string]any {
-	r := map[string]any{"key": o.key(), "title": o.Title, "institution": o.Institution, "country": o.Country, "field": o.Field,
+	r := map[string]any{"title": o.Title, "institution": o.Institution, "country": o.Country, "field": o.Field,
 		"degree": o.Degree, "first_seen": seen}
 	for k, v := range map[string]string{"funding": o.Funding, "deadline": o.Deadline, "link": o.Link} {
 		if v != "" {
@@ -233,9 +222,12 @@ rows:
 // through the bridge as Claude Code calls it: create the project and its
 // table, insert the items, save the views and the dashboard; a re-run
 // with one item added inserts only that one, though another item's link
-// and title changed: the table's key is the folded title and institution,
-// not the link. Under Don't ask no write asks (TASK-087); under Ask,
-// allow Always every write asks, and the user approves it Once.
+// and title changed, and a Persian item is spelled with the Arabic forms
+// of its letters, other digits and no zero-width non-joiner: the table
+// matches items on title and institution (TASK-088), and the re-run
+// inserts with on_conflict skip. Under Don't ask no write asks (TASK-087);
+// under Ask, allow Always every write asks, and the user approves it
+// Once; a run that would add nothing asks nothing.
 func TestMCPPhDTracker(t *testing.T) {
 	for _, ask := range []string{config.MCPAskNever, config.MCPAskAlways} {
 		t.Run(ask, func(t *testing.T) { phdTracker(t, ask) })
@@ -264,34 +256,35 @@ func phdTracker(t *testing.T, ask string) {
 	col := func(n, typ string, notNull bool) map[string]any {
 		return map[string]any{"name": n, "type": typ, "not_null": notNull}
 	}
-	call("create_table", map[string]any{"project": name, "name": "opportunities",
-		"columns": []any{col("id", "INTEGER", false), col("key", "TEXT", true), col("title", "TEXT", true), col("institution", "TEXT", false),
+	created := call("create_table", map[string]any{"project": name, "name": "opportunities",
+		"columns": []any{col("id", "INTEGER", false), col("title", "TEXT", true), col("institution", "TEXT", false),
 			col("country", "TEXT", false), col("field", "TEXT", false), col("degree", "TEXT", false), col("funding", "TEXT", false),
 			col("deadline", "TEXT", false), col("link", "TEXT", false), col("first_seen", "TEXT", true)},
-		"primary_key": []string{"id"}, "unique": [][]string{{"key"}}})
+		"primary_key": []string{"id"}, "match_on": []string{"title", "institution"}})
+	if !strings.Contains(created, "Match columns: (title, institution)") {
+		t.Errorf("create_table: %s", created)
+	}
 
-	// One run: read the keys there, insert the items that are new.
+	// One run: insert every item of the page with on_conflict skip; Jenab
+	// adds the new ones.
+	inserted := regexp.MustCompile(`^Inserted (\d+) rows? into opportunities`)
 	run := func(page, seen string) int {
 		t.Helper()
-		// The query's text lists the keys there, one a line.
-		text := call("query", map[string]any{"project": name, "sql": "SELECT key FROM opportunities"})
-		known := map[string]bool{}
-		for _, line := range strings.Split(text, "\n") {
-			known[strings.TrimSpace(line)] = true
-		}
 		var rows []any
 		for _, o := range parseListing(t, page) {
-			if !known[o.key()] {
-				rows = append(rows, o.row(seen))
-			}
+			rows = append(rows, o.row(seen))
 		}
-		if len(rows) > 0 {
-			call("insert", map[string]any{"project": name, "table": "opportunities", "rows": rows})
+		text := call("insert", map[string]any{"project": name, "table": "opportunities", "rows": rows, "on_conflict": "skip"})
+		m := inserted.FindStringSubmatch(text)
+		if m == nil || strings.Contains(text, "Possible duplicates") {
+			t.Fatalf("insert: %s", text)
 		}
-		return len(rows)
+		t.Logf("%s: %s", page, text)
+		n, _ := strconv.Atoi(m[1])
+		return n
 	}
 	first := parseListing(t, "listing-1.html")
-	if n := run("listing-1.html", "2026-12-01"); n != len(first) || n != 10 {
+	if n := run("listing-1.html", "2026-12-01"); n != len(first) || n != 11 {
 		t.Fatalf("the first run inserted %d of %d", n, len(first))
 	}
 	for _, v := range phdViews {
@@ -306,6 +299,14 @@ func phdTracker(t *testing.T, ask string) {
 		t.Fatalf("a third run inserted %d", n)
 	}
 	all := parseListing(t, "listing-2.html")
+	// The Persian item is stored once, as the first run spelled it.
+	if got := call("query", map[string]any{"project": name, "sql": "SELECT title, institution, first_seen FROM opportunities WHERE country = 'Iran'"}); !strings.Contains(got, "دکتری زبان\u200cشناسی رایانشی، ورودی ۱۴۰۶ | دانشگاه کوهستان | 2026-12-01") || !strings.Contains(got, "(1 row)") {
+		t.Errorf("the Persian item: %s", got)
+	}
+	// The match keys are Jenab's own: agent SQL can't read them.
+	if r, err := l.call(ctx, "query", map[string]any{"project": name, "sql": "SELECT * FROM _jenab_match"}); err != nil || !r.IsError {
+		t.Errorf("a query of the match keys: %v %s", err, resultText(r))
+	}
 
 	// What the page shows matches the items, as of today by the clock
 	// the views use: SQLite's date('now'), in UTC.
@@ -344,7 +345,8 @@ func phdTracker(t *testing.T, ask string) {
 		t.Errorf("deadline by 2026-12-31: %v\n%s", got, text)
 	}
 	// Each write asked: the project, the table, the two inserts, five
-	// views and the page; none under Don't ask.
+	// views and the page; none under Don't ask. The third run would add
+	// nothing, so it asked nothing and wrote no change.
 	asks := a.seen()
 	if want := map[string]int{config.MCPAskNever: 0, config.MCPAskAlways: 10}[ask]; len(asks) != want {
 		t.Errorf("%d cards: %q", len(asks), asks)
