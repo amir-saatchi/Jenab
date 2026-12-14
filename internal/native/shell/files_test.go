@@ -143,6 +143,19 @@ func (x *fixture) filesTab(t *testing.T) {
 	x.settle(nil)
 }
 
+// listed tells the Files panel's top folder, as of the Shell's count of
+// changes, lists key. It is false while the first page loads.
+func (x *fixture) listed(key string) bool {
+	v := x.st.Files.Folder(p, "", x.st.Shell.Rev[p])
+	return v.Folder != nil && slices.ContainsFunc(v.Folder.Objects, func(o app.Object) bool { return o.Key == key })
+}
+
+// loaded tells the Files panel's top folder, as of the Shell's count of
+// changes, has a listing: so !listed means the key is gone, not loading.
+func (x *fixture) loaded() bool {
+	return x.st.Files.Folder(p, "", x.st.Shell.Rev[p]).Folder != nil
+}
+
 func TestTheFilesTabOpensAFileNextToTheChat(t *testing.T) {
 	bothFiles(t, func(t *testing.T, x *fixture) {
 		if !kit.HasRole(x.tt, "complementary", "Project") {
@@ -226,25 +239,26 @@ func TestAFileIsDeletedAndPutBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		x.settle(nil)
+		// While a folder lists again, Files.Folder keeps showing the old
+		// listing, so a non-nil Folder doesn't tell the reload is in: wait
+		// for the change to be told (Rev moves on, on the UI thread) and for
+		// the listing to show it.
+		rev := x.st.Shell.Rev[p]
 		if err := x.tt.ChooseMenuItem("Delete"); err != nil {
 			t.Fatalf("%v; menu %q", err, x.tt.Menu())
 		}
 		// No time passes until Undo: the toast closes after a few seconds.
-		x.loop.Drain(func() bool { return len(x.f.Bucket.Deleted) == 1 })
-		x.tt.Frame()
-		if !x.loop.Drain(func() bool { return x.st.Files.Folder(p, "", x.st.Shell.Rev[p]).Folder != nil }) {
-			t.Fatal("the folder did not reload")
+		if !x.loop.Drain(func() bool { return x.st.Shell.Rev[p] > rev && x.loaded() && !x.listed(photoKey) }) {
+			t.Fatalf("the deleted file is still listed (rev %d, was %d)", x.st.Shell.Rev[p], rev)
 		}
 		x.tt.Frame()
 		shows(t, x.tt, "Deleted "+photoKey)
-		listed := x.st.Files.Folder(p, "", x.st.Shell.Rev[p]).Folder.Objects
-		if slices.ContainsFunc(listed, func(o app.Object) bool { return o.Key == photoKey }) {
-			t.Error("the deleted file is still listed")
-		}
 		shot(t, x, "deleted")
+		rev = x.st.Shell.Rev[p]
 		x.click(t, "Undo")
-		x.settle(func() bool { return len(x.f.Bucket.Deleted) == 0 })
-		x.settle(func() bool { return x.st.Files.Folder(p, "", x.st.Shell.Rev[p]).Folder != nil })
+		if !x.settle(func() bool { return x.st.Shell.Rev[p] > rev && x.listed(photoKey) }) {
+			t.Fatalf("the file put back is not listed (rev %d, was %d)", x.st.Shell.Rev[p], rev)
+		}
 		x.settle(nil)
 		shows(t, x.tt, photoKey+" is back")
 	})
