@@ -16,8 +16,9 @@ type Tool struct {
 	Title       string
 	Description string
 	InputSchema json.RawMessage
-	// Writes: the tool changes something, after the user approves it in
-	// the app (SPEC 8.12). The others only read.
+	// Writes: the tool changes something, when the user's setting allows
+	// it and, if it asks, after the user approves it in the app (SPEC
+	// 8.12). The others only read.
 	Writes bool
 	// Replaces: a write that can replace what is there, such as a view
 	// saved again, so its destructiveHint is true.
@@ -37,10 +38,11 @@ var WriteTools = []string{"create_project", "create_table", "insert", "update_me
 // IsWrite reports whether name is a write tool.
 func IsWrite(name string) bool { return slices.Contains(WriteTools, name) }
 
-// approvalNote ends each write tool's description.
-const approvalNote = " The user approves it in the Jenab app, never over MCP: the call waits for the answer, " +
-	"up to 5 minutes, and a denial comes back as an error with the user's note. If no one answers in time, the card stays open: " +
-	"call again with the same arguments to get the answer, and the write runs at most once. " +
+// approvalNote ends each write tool's description. The bridge lists the
+// tools while the app is closed, so it can't depend on the user's setting.
+const approvalNote = " Depending on the user's setting in Jenab, the write runs at once, or Jenab first asks the user to approve it in the app, " +
+	"never over MCP: then the call waits for the answer, up to 5 minutes, and a denial comes back as an error with the user's note. " +
+	"If no one answers in time, the card stays open: call again with the same arguments to get the answer, and the write runs at most once. " +
 	"The user can undo it in Jenab, under the project's changes from other apps."
 
 // projectProp is the project argument every tool but list_projects takes.
@@ -132,12 +134,12 @@ func makeToolList() []Tool {
 	return out
 }
 
-// writeTools are the write tools of SPEC 8.12, each asked in the app.
+// writeTools are the write tools of SPEC 8.12.
 func writeTools() []Tool {
 	return []Tool{
 		{Name: "create_project", Title: "Create a project", Writes: true,
 			Description: "Create a new, empty Jenab project with this name. Only when the user asked for a new project; " +
-				"Jenab's setting for it must be on. The new project lets other apps write to it, each write approved as usual." + approvalNote,
+				"Jenab must allow other apps to make changes. Other apps can then use the new project as any other." + approvalNote,
 			InputSchema: json.RawMessage(`{"type":"object","properties":{
 				"name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "The project's name, such as \"PhD opportunities\"."}
 			},"required":["name"],"additionalProperties":false}`)},

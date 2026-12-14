@@ -36,6 +36,6 @@ func BridgeMain() int {
 func settingOff(path string) func() bool {
 	return func() bool {
 		s, _ := config.LoadSettingsOrDefaults(path)
-		return !s.MCPServer
+		return !s.MCPOn()
 	}
 }

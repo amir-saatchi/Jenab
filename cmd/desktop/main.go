@@ -114,6 +114,8 @@ func run() (err error) {
 	// TASK-084). That file is in this logs folder, where the next start
 	// makes a crash log of it without the secrets, not in MyGo's.
 	mygo.App.SetPath(mygo.PathLogs, paths.Logs)
+	// The MCP settings of TASK-085 and TASK-086 become mcp (TASK-087).
+	migrated, migrateErr := config.MigrateSettings(paths.Settings)
 	settings, problems := config.LoadSettingsOrDefaults(paths.Settings)
 	defaultData := paths.DataFolder
 	paths = paths.WithDataFolder(settings.DataFolder)
@@ -135,6 +137,12 @@ func run() (err error) {
 	}
 	for _, p := range problems {
 		log.Warn("setting ignored", "problem", p.String())
+	}
+	switch {
+	case migrateErr != nil:
+		log.Warn("app: the old MCP settings couldn't be rewritten; they are still read", "err", migrateErr)
+	case migrated:
+		log.Info("app: the MCP settings were rewritten as mcp", "mcp", settings.MCP)
 	}
 	// After an update the Apps entry still had the version installed.
 	if wrote, err := refreshAppsEntry(v.Version); err != nil {
@@ -238,8 +246,8 @@ func run() (err error) {
 	// 8.12); the setting applies at once.
 	mcpHost := mcpserver.NewHost(paths.Root, b.MCP.Call, log)
 	b.Settings.SetMCPStatus(mcpHost.Err)
-	mcpHost.Set(settings.MCPServer)
-	live.OnChange(func(s config.Settings) { mcpHost.Set(s.MCPServer) })
+	mcpHost.Set(settings.MCPOn())
+	live.OnChange(func(s config.Settings) { mcpHost.Set(s.MCPOn()) })
 
 	stores = state.NewStores(state.API{Projects: b.Project, Chats: b.Chat, Settings: b.Settings, System: b.System,
 		Bucket: app.NativeBucket{BucketService: b.Bucket}, Status: barStatus{b.System, b.Settings}, Links: b.Links,

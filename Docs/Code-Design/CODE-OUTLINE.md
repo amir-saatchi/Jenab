@@ -116,6 +116,7 @@ func run() error {
   - Calls go to `app.MCPService`, which runs the agent's tools and the page runner and opens projects with `project.Manager.OpenQuietly`.
   - `internal/mcpserver` holds the channel protocol (one connection per call, plus watch connections), the pipe with its owner, DACL and label, the bridge on `modelcontextprotocol/go-sdk`, and the gate and tap around the SDK.
   - Writes (TASK-086): `internal/app/mcpwrite.go` runs the checks, then the approval waits (`mcpWaits`: cards, held answers, `ask` and `takeOver`, keyed on the canonical call), and the write through the agent's tools. The UI side is `internal/native/state/mcp.go`, `shell/mcp.go` and `projects/changes.go`.
+  - The permission (TASK-087): `config.Settings.MCPOn`, `MCPWrites` and `MCPProjectOn` read `mcp`, `mcp_ask` and `mcp_off`; `config.MigrateSettings` maps the old keys at start. `NewServices` registers `Settings.OnChange` to call `mcpWaits.setMode`.
   - `store.ProjectDB.OnTables` reports the tables a commit, undo or migration touched; `project.TablesChanged` sends `project:tables`, and `OpenPages.TablesChanged` reruns the blocks whose `viewrun.Block.Reads` name one.
 - **Version:** `internal/version` reads the number from `mygo.json`, which the root package `jenab` (`jenab.go`) embeds, and the commit from Go's build info (DEVELOPMENT.md).
 

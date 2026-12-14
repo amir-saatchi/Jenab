@@ -141,7 +141,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-084](TASK-084-mygo-0-11.md) | Move to MyGo v0.11.1 | Task | Done | 3 |
 | [TASK-085](TASK-085-mcp-server-reads.md) | Jenab as an MCP server: read tools (8.12) | Task | Done | 3 |
 | [TASK-086](TASK-086-mcp-server-writes.md) | Jenab as an MCP server: writes with approval in the app, and the PhD tracker (8.12) | Task | Done | 3 |
-| [TASK-087](TASK-087-mcp-permission.md) | Other apps over MCP: one setting and a permission level (8.12) | Task | Open | 3 |
+| [TASK-087](TASK-087-mcp-permission.md) | Other apps over MCP: one setting and a permission level (8.12) | Task | Done | 3 |
 | [TASK-088](TASK-088-match-columns.md) | Match columns: no duplicate items on re-runs (2.2, 8.1) | Task | Open | 3 |
 
 ## Phase 1

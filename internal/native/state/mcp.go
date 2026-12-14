@@ -149,7 +149,7 @@ func (m *MCP) Answer(wid string, g chat.Grant) {
 				m.Waiting = slices.DeleteFunc(m.Waiting, func(w app.MCPApproval) bool { return w.ID == wid })
 				return
 			}
-			// The card still waits, maybe with other options: the level
+			// The card still waits, maybe with other options: the permission
 			// or an Always changed since it was drawn. It stays, as the app
 			// draws it now, so the user can choose again.
 			m.Load(nil)

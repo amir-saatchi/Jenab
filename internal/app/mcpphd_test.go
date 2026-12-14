@@ -234,12 +234,17 @@ rows:
 // table, insert the items, save the views and the dashboard; a re-run
 // with one item added inserts only that one, though another item's link
 // and title changed: the table's key is the folded title and institution,
-// not the link. Every write asks, and the user approves it Once.
+// not the link. Under Don't ask no write asks (TASK-087); under Ask,
+// allow Always every write asks, and the user approves it Once.
 func TestMCPPhDTracker(t *testing.T) {
-	e, _ := mcpEnv(t)
-	if _, _, err := e.settings.update(func(c *config.Settings) error { c.MCPCreateProjects = true; return nil }); err != nil {
-		t.Fatal(err)
+	for _, ask := range []string{config.MCPAskNever, config.MCPAskAlways} {
+		t.Run(ask, func(t *testing.T) { phdTracker(t, ask) })
 	}
+}
+
+func phdTracker(t *testing.T, ask string) {
+	e, _ := mcpEnv(t)
+	askBefore(t, e, ask)
 	l := startMCPLive(t, e)
 	a := approveAll(t, e)
 	ctx := context.Background()
@@ -339,9 +344,9 @@ func TestMCPPhDTracker(t *testing.T) {
 		t.Errorf("deadline by 2026-12-31: %v\n%s", got, text)
 	}
 	// Each write asked: the project, the table, the two inserts, five
-	// views and the page.
+	// views and the page; none under Don't ask.
 	asks := a.seen()
-	if len(asks) != 10 {
+	if want := map[string]int{config.MCPAskNever: 0, config.MCPAskAlways: 10}[ask]; len(asks) != want {
 		t.Errorf("%d cards: %q", len(asks), asks)
 	}
 	t.Logf("cards: %q", asks)

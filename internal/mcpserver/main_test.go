@@ -17,7 +17,11 @@ func TestSettingOff(t *testing.T) {
 		t.Error("no file: the setting reads as on")
 	}
 	for src, want := range map[string]bool{
-		"mcp_server: true\n":  false,
+		"mcp: read\n":         false,
+		"mcp: change\n":       false,
+		"mcp: off\n":          true,
+		"mcp: maybe\n":        true,  // not a value: the default
+		"mcp_server: true\n":  false, // TASK-086's key, before the app rewrites it
 		"mcp_server: false\n": true,
 		"mcp_server: [oops\n": true, // can't be parsed
 	} {

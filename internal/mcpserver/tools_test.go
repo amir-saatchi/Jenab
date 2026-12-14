@@ -53,8 +53,11 @@ func TestToolList(t *testing.T) {
 		if tl.Writes != IsWrite(tl.Name) {
 			t.Errorf("%s: Writes %v", tl.Name, tl.Writes)
 		}
-		if tl.Writes && !strings.Contains(tl.Description, "approves it in the Jenab app") {
-			t.Errorf("%s: the description doesn't say the user approves it", tl.Name)
+		// The text can't depend on the setting (TASK-087): it says Jenab
+		// may ask, and that the same call again gets the answer.
+		if tl.Writes && (!strings.Contains(tl.Description, "Depending on the user's setting in Jenab") ||
+			!strings.Contains(tl.Description, "call again with the same arguments")) {
+			t.Errorf("%s: the description doesn't say Jenab may ask the user, and how to call again", tl.Name)
 		}
 	}
 	// Nothing over MCP answers, lists or changes approvals, deletes,

@@ -2,9 +2,11 @@ package projects
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/amir-saatchi/jenab/internal/app"
+	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/native/kit"
 	"github.com/amir-saatchi/jenab/internal/native/state"
@@ -69,6 +71,9 @@ func (s *Screens) openPage(p id.Project, section string) {
 	}
 	s.host, s.hostProblem, s.levelBusy = "", "", false
 	st.Hosts.Load(p)
+	if st.MCP != nil && st.Settings.View == nil {
+		s.report(st.Settings.Load()) // for the project's MCP switch; the shell reads them at start
+	}
 	if st.MCP != nil {
 		st.MCP.LoadChanges(p)
 	}
@@ -98,6 +103,9 @@ func (s *Screens) body(c *kit.Context, p id.Project, name string) {
 			}
 		}, nil)
 		s.FolderWarning(c)
+		if s.Stores.MCP != nil {
+			s.otherApps(c, p)
+		}
 	})
 	if s.ProjectMemory != nil {
 		kit.SettingsDivider(c)
@@ -119,6 +127,36 @@ func (s *Screens) body(c *kit.Context, p id.Project, name string) {
 			s.OpenExport(p)
 		}
 	})
+}
+
+// otherAppsLabel is the project's own MCP switch (SPEC 8.12, TASK-087).
+const otherAppsLabel = "Other apps can use this project"
+
+// otherApps is the project's switch for other apps over MCP: on by
+// default; off keeps the project out of list_projects and refuses every
+// call on it (mcp_off in config.yaml).
+func (s *Screens) otherApps(c *kit.Context, p id.Project) {
+	st := s.Stores
+	v := st.Settings.View
+	text := "Agents on this computer, such as Claude Code, can use it over MCP, as Settings › General › Other apps (MCP) allows. Off keeps it from them."
+	kit.SettingRow(c, otherAppsLabel, text, func() {
+		if v == nil {
+			return
+		}
+		on := v.Settings.MCPProjectOn(string(p))
+		if kit.Switch(c, &on, otherAppsLabel).Changed() {
+			st.Settings.Edit(func(c *config.Settings) { c.MCPOff = SetMCPOff(c.MCPOff, string(p), !on) })
+		}
+	})
+}
+
+// SetMCPOff is list with project p kept from other apps (off) or not.
+func SetMCPOff(list []string, p string, off bool) []string {
+	out := slices.DeleteFunc(slices.Clone(list), func(x string) bool { return x == p })
+	if off {
+		out = append(out, p)
+	}
+	return out
 }
 
 // level is the approval level's choice. One change runs at a time, so

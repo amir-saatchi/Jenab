@@ -26,9 +26,6 @@ type ChatService struct {
 	secrets  *secret.Store // for Export's redaction; nil redacts nothing
 	settings *Settings     // the providers whose keys Export hides, and the model aliases; may be nil
 	registry *store.Registry
-	// mcpWaits are the writes from other apps that wait; their cards
-	// follow the level. May be nil.
-	mcpWaits *mcpWaits
 }
 
 // ChatItem is a row of the chat list.
@@ -321,13 +318,9 @@ func (s *ChatService) SetLevel(ctx context.Context, p id.Project, c id.Chat, lev
 	if err != nil {
 		return &levelError{level: level}
 	}
-	if err := s.orch.SetLevel(ctx, p, c, l); err != nil {
-		return err
-	}
-	if s.mcpWaits != nil {
-		s.mcpWaits.setLevel(p, l)
-	}
-	return nil
+	// Writes from other apps don't follow the level: they have their own
+	// permission (mcp_ask, SPEC 8.12).
+	return s.orch.SetLevel(ctx, p, c, l)
 }
 
 // SearchRequest is a history search (SPEC 2.3).

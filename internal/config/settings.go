@@ -33,19 +33,37 @@ type Settings struct {
 	DevTools   bool              `yaml:"dev_tools" json:"dev_tools"`
 	// DesktopControl is "Let agents use other apps' windows" (SPEC 8.10).
 	DesktopControl bool `yaml:"desktop_control" json:"desktop_control"`
-	// MCPServer is "Let other apps read my projects (MCP)" (SPEC 8.12).
-	MCPServer bool `yaml:"mcp_server" json:"mcp_server"`
-	// MCPWrites are the projects, by ID, that other apps may change over
-	// MCP: each write still asks the user in the app (SPEC 8.12). It works
-	// only while MCPServer is on.
-	MCPWrites []string `yaml:"mcp_writes" json:"mcp_writes"`
-	// MCPCreateProjects is "Let other apps create projects" (SPEC 8.12):
-	// each create_project still asks the user in the app.
-	MCPCreateProjects bool `yaml:"mcp_create_projects" json:"mcp_create_projects"`
+	// MCP is "Other apps (MCP)" (SPEC 8.12): off, read (read only) or
+	// change (read and change).
+	MCP string `yaml:"mcp" json:"mcp"`
+	// MCPAsk is "Ask before changes", with MCP at change: never (don't
+	// ask), always (ask, allow Always) or every (ask every time).
+	MCPAsk string `yaml:"mcp_ask" json:"mcp_ask"`
+	// MCPOff are the projects, by ID, kept from other apps: "Other apps can
+	// use this project" is off in their settings.
+	MCPOff []string `yaml:"mcp_off" json:"mcp_off"`
 }
 
-// MCPWritesOn reports whether other apps may change project p over MCP.
-func (s Settings) MCPWritesOn(p string) bool { return slices.Contains(s.MCPWrites, p) }
+// The values of mcp and mcp_ask (SPEC 8.12).
+const (
+	MCPModeOff    = "off"
+	MCPModeRead   = "read"
+	MCPModeChange = "change"
+
+	MCPAskNever  = "never"
+	MCPAskAlways = "always"
+	MCPAskEvery  = "every"
+)
+
+// MCPOn reports whether other apps may use Jenab over MCP at all.
+func (s Settings) MCPOn() bool { return s.MCP == MCPModeRead || s.MCP == MCPModeChange }
+
+// MCPWrites reports whether other apps may change projects over MCP.
+func (s Settings) MCPWrites() bool { return s.MCP == MCPModeChange }
+
+// MCPProjectOn reports whether other apps may use project p: the project
+// isn't kept from them in its settings.
+func (s Settings) MCPProjectOn(p string) bool { return !slices.Contains(s.MCPOff, p) }
 
 // ContextSettings size the history window (SPEC 3.6).
 type ContextSettings struct {
@@ -211,9 +229,124 @@ func decode(root *yaml.Node) (Settings, []Problem, error) {
 			probs = append(probs, typeProblem(msg))
 		}
 	}
+	legacyMCP(root, &s)
 	probs = append(probs, unknownKeys(root, reflect.TypeFor[Settings](), "")...)
 	probs = append(probs, s.check(root)...)
 	return s, probs, nil
+}
+
+// legacyKeys are the MCP settings of TASK-085 and TASK-086, which mcp,
+// mcp_ask and mcp_off replaced (TASK-087). They are read while the file
+// has no mcp, and a save removes them.
+var legacyKeys = []string{"mcp_server", "mcp_writes", "mcp_create_projects"}
+
+// legacyMCP maps the old MCP settings in root to mcp, when root has no
+// mcp of its own: mcp_server off is off; on with no project in
+// mcp_writes and mcp_create_projects off is read; any write switch on is
+// change. A value of the wrong type counts as off or empty.
+func legacyMCP(root *yaml.Node, s *Settings) {
+	if k, _ := lookup(root, "mcp"); k != nil {
+		return
+	}
+	var server, create bool
+	var writes []string
+	found := false
+	for key, into := range map[string]any{"mcp_server": &server, "mcp_writes": &writes, "mcp_create_projects": &create} {
+		if _, v := lookup(root, key); v != nil {
+			found = true
+			_ = v.Decode(into)
+		}
+	}
+	if !found {
+		return
+	}
+	switch {
+	case !server:
+		s.MCP = MCPModeOff
+	case len(writes) == 0 && !create:
+		s.MCP = MCPModeRead
+	default:
+		s.MCP = MCPModeChange
+	}
+}
+
+// HasLegacyKeys reports whether the settings file at path has the old MCP
+// settings, which MigrateSettings removes.
+func HasLegacyKeys(path string) bool {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var doc yaml.Node
+	if yaml.Unmarshal(src, &doc) != nil {
+		return false
+	}
+	root := docRoot(&doc)
+	for _, key := range legacyKeys {
+		if k, _ := lookup(root, key); k != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// MigrateSettings rewrites config.yaml at the app's start when it has the
+// old MCP settings (TASK-087): their value goes to mcp, in the place of
+// mcp_server, and the old keys go. A file that can't be read or parsed is
+// left as it is. It reports whether it rewrote the file.
+func MigrateSettings(path string) (bool, error) {
+	if !HasLegacyKeys(path) {
+		return false, nil
+	}
+	s, _, err := LoadSettings(path)
+	if err != nil {
+		return false, nil
+	}
+	if err := SaveSettings(path, s); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// dropLegacy removes the old MCP settings from root, the file being
+// saved. While root has no mcp, the new keys take the place of the first
+// old one, with default.yaml's comments, so the file reads as a new one.
+func dropLegacy(root *yaml.Node) {
+	at := -1
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if slices.Contains(legacyKeys, root.Content[i].Value) {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return
+	}
+	var fresh []*yaml.Node
+	if k, _ := lookup(root, "mcp"); k == nil {
+		var def yaml.Node
+		if yaml.Unmarshal(defaultYAML, &def) == nil {
+			for _, key := range []string{"mcp", "mcp_ask", "mcp_off"} {
+				if _, has := lookup(root, key); has != nil {
+					continue
+				}
+				if k, v := lookup(docRoot(&def), key); k != nil {
+					fresh = append(fresh, k, v)
+				}
+			}
+		}
+	}
+	content := make([]*yaml.Node, 0, len(root.Content)+len(fresh))
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if i == at {
+			content = append(content, fresh...)
+		}
+		if slices.Contains(legacyKeys, root.Content[i].Value) {
+			continue
+		}
+		content = append(content, root.Content[i], root.Content[i+1])
+	}
+	root.Content = content
 }
 
 func typeProblem(msg string) Problem {
@@ -234,6 +367,9 @@ func unknownKeys(n *yaml.Node, t reflect.Type, prefix string) []Problem {
 		k, v := n.Content[i], n.Content[i+1]
 		path := prefix + k.Value
 		f, ok := fieldByKey(t, k.Value)
+		if !ok && prefix == "" && slices.Contains(legacyKeys, k.Value) {
+			continue // read by legacyMCP, removed by the next save
+		}
 		if !ok {
 			probs = append(probs, Problem{Path: path, Line: k.Line, Msg: "unknown setting, ignored"})
 			continue
@@ -331,6 +467,8 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 	oneOf("ui.theme", &s.UI.Theme, d.UI.Theme, "light", "dark", "system")
 	oneOf("updates.mode", &s.Updates.Mode, d.Updates.Mode, "automatic", "notify", "off")
 	oneOf("updates.channel", &s.Updates.Channel, d.Updates.Channel, "stable", "beta")
+	oneOf("mcp", &s.MCP, d.MCP, MCPModeOff, MCPModeRead, MCPModeChange)
+	oneOf("mcp_ask", &s.MCPAsk, d.MCPAsk, MCPAskNever, MCPAskAlways, MCPAskEvery)
 	return probs
 }
 
@@ -389,6 +527,8 @@ func SaveSettings(path string, s Settings) error {
 		}
 	}
 	root := docRoot(&doc)
+	// The old MCP settings go; mcp takes the place of the first.
+	dropLegacy(root)
 	// loaded is what LoadSettings makes of the file. An entry the file has
 	// but loaded doesn't was rejected at load, not removed by the user.
 	cur, _, err := decode(root)
@@ -453,6 +593,11 @@ func merge(old, next, loaded *yaml.Node, t reflect.Type) {
 			lineComment(ok2, ov)
 		case f.Type.Kind() == reflect.Slice && ov.Kind == yaml.SequenceNode && hasID(f.Type.Elem()):
 			mergeList(ov, nv, f.Type.Elem())
+		case f.Type.Kind() == reflect.Slice:
+			// A list such as mcp_off: its comment stays on the key's line,
+			// as a filled map's does.
+			setValue(ov, nv)
+			lineComment(ok2, ov)
 		default:
 			setValue(ov, nv)
 		}

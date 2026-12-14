@@ -25,9 +25,11 @@ import (
 )
 
 // Writes from other apps over MCP (SPEC 8.12). Each runs through the
-// agent's own tool, with the agent's limits, after the user approves it
-// in the app: the approval card waits in the app (MCPService.Waiting),
-// never over MCP, and no MCP tool can answer, list or change approvals.
+// agent's own tool, with the agent's limits, as the user's permission for
+// changes says (mcp_ask, TASK-087): at once (never), or after the user
+// approves it in the app (always, every). The approval card waits in the
+// app (MCPService.Waiting), never over MCP, and no MCP tool can answer,
+// list or change approvals. The chat's approval level plays no part.
 // The call waits without a transaction. After ApprovalWait it returns an
 // error that says the write waits for approval, and the card stays open:
 // the same call again joins it, or gets the answer the user gave
@@ -46,9 +48,14 @@ const (
 )
 
 // kindOnceKept ends the kind of a Once given while an Always for its
-// group was in force, below Strict: the record of the click, which
-// leaves the Always as the newest decision.
+// group was in force, at Ask, allow Always: the record of the click,
+// which leaves the Always as the newest decision.
 const kindOnceKept = ":once_kept"
+
+// kindOneWrite ends the kind of an answer given while the permission
+// wasn't Ask, allow Always: it answers its own write alone, so it leaves
+// every Always as it was, to count again at Ask, allow Always.
+const kindOneWrite = ":one_write"
 
 // MCPApproval is a write from another app that waits for the user's
 // answer in the app (SPEC 8.12).
@@ -75,6 +82,11 @@ type MCPApproval struct {
 type mcpAnswer struct {
 	grant chat.Grant
 	note  string
+	// mode is the permission (mcp_ask) the card was answered at.
+	mode string
+	// byUser: the user gave it on a card; else the permission or an
+	// Always in force did.
+	byUser bool
 }
 
 // mcpAsk is a call that asks the user: its card, and what the card's
@@ -86,14 +98,18 @@ type mcpAsk struct {
 	// the parts of the card that the project gives, not the spelling of
 	// the arguments.
 	same string
-	// level is the project's approval level, had whether an Always for
-	// the card's group is in force, and latest the ID of the newest
+	// mode is the permission for changes (mcp_ask), had whether an Always
+	// for the card's group is in force, and latest the ID of the newest
 	// decision on the group; zero for a creation.
-	level    project.Level
+	mode     string
 	had      bool
 	latestID id.Approval
 	// onAnswer records the answer, before any call sees it; may be nil.
 	onAnswer func(mcpAnswer)
+	// joinOnly: the call only joins an open card of the same call, or
+	// takes its answer; with none, ask returns errNoCard and shows none.
+	// For Don't ask, where only a card shown before still asks.
+	joinOnly bool
 	// run does the answered write.
 	run func(context.Context, mcpAnswer) mcpserver.ToolResult
 }
@@ -106,12 +122,12 @@ type mcpWait struct {
 	same     string
 	onAnswer func(mcpAnswer)
 
-	level     project.Level         // the project's level now
+	mode      string                // the permission for changes now (mcp_ask)
 	had       bool                  // an Always for the card's group is in force now
 	callers   int                   // calls that wait for it now
 	answering bool                  // the answer is being recorded: it doesn't run out meanwhile
 	ans       mcpAnswer             // set once answered is closed
-	ansLevel  project.Level         // the level the answer was given at
+	ansMode   string                // the permission the answer was given at
 	shown     []chat.ApprovalOption // the options as last drawn
 	ver       int                   // counts the changes to shown
 	answered  chan struct{}         // closed when the user answers
@@ -124,32 +140,38 @@ type mcpWait struct {
 }
 
 // card is x's card as the user sees it now. For rows, memory, and views
-// and pages, the options follow the project's level and Always at the
-// time it is drawn, not when it was made.
+// and pages, the options follow the permission for changes and the
+// group's Always at the time it is drawn, not when it was made: Always is
+// offered only at Ask, allow Always (mcp_ask always). Elsewhere a card
+// shows Once or Deny, which answer its own write alone; it is drawn so
+// only while it waits from before the permission changed, or at Ask
+// every time.
 func (x *mcpWait) card() chat.Approval {
 	c := x.a.Card
 	what, grouped := alwaysWhat[c.Kind]
 	if !grouped {
 		return c
 	}
-	strict := x.level == project.Strict
+	always := x.mode == config.MCPAskAlways
 	once := chat.ApprovalOption{Label: "Once", Grant: chat.GrantOnce}
 	deny := chat.ApprovalOption{Label: "Deny", Grant: chat.GrantDeny}
 	if x.had {
-		if strict {
-			// The newest answer counts, so at Strict any answer ends the
-			// Always.
-			once.Label = "Once (replaces the earlier Always)"
-			c.Why += fmt.Sprintf(" At Strict each write asks; either answer replaces your earlier Always for %s.", what)
-		} else {
+		if always {
 			// The Always came after the card: Once keeps it (recordAnswer),
 			// and Deny, the newest decision, ends it.
 			deny.Label = "Deny (ends the earlier Always)"
 			c.Why += fmt.Sprintf(" Your Always for %s is in force: Once keeps it, Deny ends it.", what)
+		} else if x.mode == config.MCPAskEvery {
+			c.Why += fmt.Sprintf(" Your Always for %s isn't used while Jenab asks every time; this answer leaves it, and it counts again at Ask, allow Always.", what)
+		} else {
+			c.Why += fmt.Sprintf(" Your Always for %s stays as it is.", what)
 		}
 	}
+	if x.mode == config.MCPAskNever {
+		c.Why += " This card waits from before you chose Don't ask, so it still needs your answer, for this write alone."
+	}
 	c.Options = []chat.ApprovalOption{once}
-	if !strict {
+	if always {
 		c.Options = append(c.Options, chat.ApprovalOption{Label: alwaysLabel(c.Kind, x.a.Client), Grant: chat.GrantAlways})
 	}
 	c.Options = append(c.Options, deny)
@@ -166,7 +188,7 @@ func (x *mcpWait) redraw() {
 
 // stale reports whether a call r can't join x: the project changed since
 // x's card showed, so its answer would be to another write, or x's answer
-// came before a level change, or it is an Always that is no longer the
+// came before the permission changed, or it is an Always that is no longer the
 // newest decision on its group. An Always is recorded under the card's
 // ID, so that compares rows, not times. A Once answers this write alone,
 // so a decision on another card leaves it.
@@ -176,7 +198,7 @@ func (x *mcpWait) stale(r mcpAsk) bool {
 	}
 	select {
 	case <-x.answered:
-		return x.ansLevel != r.level || (x.ans.grant == chat.GrantAlways && r.latestID != x.a.Card.ID)
+		return x.ansMode != r.mode || (x.ans.grant == chat.GrantAlways && r.latestID != x.a.Card.ID)
 	default:
 		return false
 	}
@@ -225,15 +247,16 @@ type mcpGroup struct {
 	kind, target string
 }
 
-// setLevel is project p's new approval level, for the cards drawn from
-// now and for the answers given before it.
-func (w *mcpWaits) setLevel(p id.Project, l project.Level) {
+// setMode is the new permission for changes (mcp_ask), for the cards
+// drawn from now and for the answers given before it. It answers no card:
+// each still needs the user's answer, on the options drawn now.
+func (w *mcpWaits) setMode(mode string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	n := 0
 	for _, x := range w.byKey {
-		if x.a.Project == p && x.level != l {
-			x.level = l
+		if x.mode != mode {
+			x.mode = mode
 			n++
 		}
 	}
@@ -278,6 +301,9 @@ var errStillWaiting = errors.New("app: the card still waits")
 // replaced, as the project changed meanwhile.
 var errAskedAgain = errors.New("app: asked again on a new card")
 
+// errNoCard is a joinOnly call with no card of the same call to join.
+var errNoCard = errors.New("app: no card to join")
+
 // ask shows r's card, or joins the card of the same call (r.key) that is
 // open already, and waits until wait runs out or ctx ends. The first call
 // that sees the answer runs it with r.run, without ctx's cancel, so a
@@ -297,17 +323,25 @@ func (w *mcpWaits) ask(ctx context.Context, r mcpAsk, wait time.Duration) (mcpse
 		close(x.ended)
 		x = nil
 	}
+	if x == nil && r.joinOnly {
+		w.mu.Unlock()
+		return mcpserver.ToolResult{}, errNoCard
+	}
 	if x == nil {
 		if err := w.fullLocked(r.a.Client); err != nil {
 			w.mu.Unlock()
 			return mcpserver.ToolResult{}, err
 		}
-		x = &mcpWait{a: r.a, key: r.key, same: r.same, onAnswer: r.onAnswer,
+		x = &mcpWait{a: r.a, key: r.key, same: r.same, onAnswer: r.onAnswer, mode: r.mode, had: r.had,
 			answered: make(chan struct{}), fin: make(chan struct{}), ended: make(chan struct{})}
 		w.byKey[r.key] = x
 		w.waits = append(w.waits, x)
 	}
-	x.level, x.had = r.level, r.had
+	// A card that is open already keeps its own mode and had: setMode and
+	// setHad keep them current, while r's were read when this call began
+	// and may be older. A new card's may be older too, if the permission
+	// changed between that read and this lock; Answer reads it live and
+	// refuses an answer to options drawn from it.
 	x.callers++
 	if x.expiry != nil {
 		x.expiry.Stop()
@@ -364,10 +398,13 @@ func (w *mcpWaits) done(key string) (mcpserver.ToolResult, bool) {
 	}
 }
 
-// takeOver runs the call key without asking, as an Always for its group
-// is in force now; false means the call must ask instead. With run, the
-// write as an answered card runs it (ask), so the run gets an answer:
-// the Always in force, or a Deny held for this call.
+// takeOver runs the call key without asking, with the answer ans: an
+// Always for its group is in force now, or the permission doesn't ask
+// (never); false means the call must ask instead. With run, the write as
+// an answered card runs it (ask), so the run gets an answer: ans, or a
+// Deny held for this call. With takeOpen false, an open card of the same
+// call that no one answered isn't taken over: the call joins it in ask,
+// as a card shown before the permission changed still needs an answer.
 //   - No card or answer of the same call: it runs.
 //   - A call runs that card's answer already: this call joins the run and
 //     gets its result, so the write runs once.
@@ -382,16 +419,23 @@ func (w *mcpWaits) done(key string) (mcpserver.ToolResult, bool) {
 //     an Always came after still refuses this one call, which fails safe,
 //     and the call after it runs under the Always.
 //   - A call that joins a run waits approvalWait at most, as in ask.
-func (w *mcpWaits) takeOver(ctx context.Context, key string,
+func (w *mcpWaits) takeOver(ctx context.Context, key string, ans mcpAnswer, takeOpen bool,
 	run func(context.Context, mcpAnswer) mcpserver.ToolResult) (mcpserver.ToolResult, bool, error) {
-	always := mcpAnswer{grant: chat.GrantAlways}
 	w.mu.Lock()
 	x := w.byKey[key]
+	open := false
+	if x != nil {
+		select {
+		case <-x.answered:
+		default:
+			open = true
+		}
+	}
 	switch {
 	case x == nil:
 		w.mu.Unlock()
-		return run(ctx, always), true, nil
-	case x.answering:
+		return run(ctx, ans), true, nil
+	case x.answering, open && !x.claimed && !takeOpen:
 		w.mu.Unlock()
 		return mcpserver.ToolResult{}, false, nil
 	case x.claimed:
@@ -413,13 +457,9 @@ func (w *mcpWaits) takeOver(ctx context.Context, key string,
 			return mcpserver.ToolResult{}, true, ctx.Err()
 		}
 	}
-	ans := always
-	select {
-	case <-x.answered:
-		if x.ans.grant == chat.GrantDeny {
-			ans = x.ans
-		}
-	default:
+	if !open {
+		// The answer held for this call is its answer: a Deny refuses it.
+		ans = x.ans
 	}
 	x.claimed = true
 	x.callers++
@@ -544,11 +584,12 @@ func (w *mcpWaits) dropLocked(x *mcpWait) {
 	}
 }
 
-// cardLive is a card's project as it is when the user answers: its level,
-// and whether an Always for the card's group is in force.
+// cardLive is what a card's options depend on as it is when the user
+// answers: the permission for changes, and whether an Always for the
+// card's group is in force.
 type cardLive struct {
-	level project.Level
-	had   bool
+	mode string
+	had  bool
 }
 
 // target is the card wid's project and group, for reading them live;
@@ -568,7 +609,7 @@ func (w *mcpWaits) target(wid string) (mcpGroup, bool) {
 // errOptionsChanged is an answer to a card whose options changed since
 // the user saw them.
 var errOptionsChanged = &UIError{Kind: KindInvalid,
-	Message: "The approval level or an Always changed since this card showed; choose again."}
+	Message: "The permission for changes from other apps, or an Always, changed since this card showed; choose again."}
 
 // answer gives the waiting write wid the user's answer. seen is the
 // card's version the user answered (MCPApproval.Version); 0 checks only
@@ -587,7 +628,10 @@ func (w *mcpWaits) answer(wid string, seen int, g chat.Grant, note string, live 
 	x := w.waits[i]
 	before := x.ver
 	if live != nil {
-		x.level, x.had = live.level, live.had
+		x.mode = live.mode
+		if _, grouped := alwaysWhat[x.a.Card.Kind]; grouped {
+			x.had = live.had
+		}
 	}
 	x.redraw()
 	if x.ver != before {
@@ -610,14 +654,15 @@ func (w *mcpWaits) answer(wid string, seen int, g chat.Grant, note string, live 
 	if x.expiry != nil {
 		x.expiry.Stop()
 	}
+	mode := x.mode
 	w.changed()
 	w.mu.Unlock()
-	ans := mcpAnswer{grant: g, note: note}
+	ans := mcpAnswer{grant: g, note: note, mode: mode, byUser: true}
 	defer func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		x.answering = false
-		x.ans, x.ansLevel = ans, x.level
+		x.ans, x.ansMode = ans, ans.mode
 		close(x.answered)
 		if x.callers == 0 {
 			w.holdLocked(x)
@@ -650,14 +695,9 @@ func minutes(d time.Duration) string {
 	return d.String()
 }
 
-// Texts for the switches that are off (SPEC 8.12).
-func writesOffText(name string) string {
-	return fmt.Sprintf("Jenab doesn't let other apps change the project %q: its switch is off. Reading it still works. "+
-		"To write, the user turns on Settings › General › Let other apps change these projects › %s in Jenab; then call the tool again.", name, name)
-}
-
-const createOffText = "Jenab doesn't let other apps create projects: its setting is off. " +
-	"The user can turn on Settings › General › Let other apps create projects (MCP) in Jenab, or create the project there; then call the tool again."
+// changesOffText is a write whose call waited while the user took back
+// the permission for changes, or kept the project from other apps.
+const changesOffText = "Not written: while this write waited, the user stopped letting other apps change this project in Jenab. Reading may still work."
 
 // clientLabel is a client's name for the card: "claude-code" is "Claude
 // Code".
@@ -676,9 +716,18 @@ func clientLabel(client string) string {
 const mcpRisk = "This comes from another app on this computer, not from a chat in Jenab. Its agent may have read web pages or files, " +
 	"so check that this is what you want. You can undo it in the project's settings, under Changes from other apps."
 
-// writesOn reports whether other apps may change project p.
-func (s *MCPService) writesOn(p id.Project) bool {
-	return s.settings != nil && s.settings.Get().MCPWritesOn(string(p))
+// askMode is the permission for changes from other apps (mcp_ask):
+// never, always or every.
+func (s *MCPService) askMode() string {
+	if s.settings == nil {
+		return config.MCPAskEvery
+	}
+	return s.settings.Get().MCPAsk
+}
+
+// changesOn reports whether other apps may change project p now.
+func (s *MCPService) changesOn(p id.Project) bool {
+	return s.writesOn() && s.projectOn(p)
 }
 
 // configGuide is the guide to views and pages: the config-guide skill,
@@ -843,13 +892,12 @@ func canonNumber(s string) string {
 	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
-// write runs a write tool on an open project: the switch, the checks, the
-// approval in the app, then the agent's tool.
+// write runs a write tool on an open project: the checks, the permission
+// for changes (mcp_ask), and the approval in the app when it asks, then
+// the agent's tool. Call has checked that other apps may change the
+// project.
 func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name string, m map[string]json.RawMessage) mcpserver.ToolResult {
 	p := env.Project
-	if !s.writesOn(p.ID) {
-		return mcpserver.TextResult(writesOffText(p.Name), true)
-	}
 	key := callKey(p.ID, client, name, m)
 	if res, ok := s.waits.done(key); ok {
 		return res
@@ -871,44 +919,55 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 	if pr.noop {
 		return run(ctx)
 	}
-	level, err := p.Level(ctx)
-	if err != nil {
-		return failed(name, err)
-	}
+	// The permission is read once, here: a write that started under Don't
+	// ask, or under an Always at Ask, allow Always, finishes as such even
+	// if the user chooses Ask every time while it runs. Only a call that
+	// waits on a card sees the change (setMode, and Answer's live read).
+	mode := s.askMode()
 	kind, target := writeKind(name), "mcp:"+client
 	had := false // an Always for this group is in force
 	var latestID id.Approval
-	if kind != KindMCPCreateTable {
+	// Don't ask uses no Always, so it doesn't read the approvals: a store
+	// that fails to read them doesn't stop its write.
+	if kind != KindMCPCreateTable && mode != config.MCPAskNever {
 		last, ok, err := p.DB.LatestApproval(ctx, kind, target)
 		if err != nil {
 			return failed(name, err)
 		}
 		had, latestID = ok && last.Answer == chat.GrantAlways, last.ID
 	}
-	// Auto never approves an outside write by itself, and Strict asks for
-	// each one; creations ask every time.
 	answered := func(ctx context.Context, ans mcpAnswer) mcpserver.ToolResult {
 		if ans.grant == chat.GrantDeny {
 			return mcpserver.TextResult(denyText(ans.note), true)
 		}
-		// The switch may have gone off while the card waited.
-		if !s.writesOn(p.ID) {
-			return mcpserver.TextResult(writesOffText(p.Name), true)
+		// The permission may have gone while the card waited.
+		if !s.changesOn(p.ID) {
+			return mcpserver.TextResult(changesOffText, true)
 		}
 		return run(ctx)
 	}
-	if had && level != project.Strict {
-		res, ok, err := s.waits.takeOver(ctx, key, answered)
-		switch {
-		case errors.Is(err, errStillWaiting):
-			return mcpserver.TextResult(waitText("this write"), true)
-		case err != nil:
-			return writeFailed(name, err)
-		case ok:
-			return res
-		}
-		// The card of this call is being answered: its answer counts.
+	// Don't ask runs the write now, and so does an Always for its group at
+	// Ask, allow Always. Ask every time asks for each one, and leaves the
+	// Always unused. A card of the same call shown before the permission
+	// changed still needs an answer (takeOver's takeOpen).
+	var res mcpserver.ToolResult
+	ok := false
+	switch {
+	case mode == config.MCPAskNever:
+		res, ok, err = s.waits.takeOver(ctx, key, mcpAnswer{grant: chat.GrantOnce, mode: mode}, false, answered)
+	case mode == config.MCPAskAlways && had && kind != KindMCPCreateTable:
+		res, ok, err = s.waits.takeOver(ctx, key, mcpAnswer{grant: chat.GrantAlways, mode: mode}, true, answered)
 	}
+	switch {
+	case errors.Is(err, errStillWaiting):
+		return mcpserver.TextResult(waitText("this write"), true)
+	case err != nil:
+		return writeFailed(name, err)
+	case ok:
+		return res
+	}
+	// Otherwise it asks; or the card of this call is open or being
+	// answered, and its answer counts.
 	card := pr.card
 	card.ID = id.Approval(id.New())
 	card.Kind, card.Target = kind, target
@@ -916,16 +975,16 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 	card.Risk = mcpRisk
 	if kind == KindMCPCreateTable {
 		card.Options = []chat.ApprovalOption{{Label: "Once", Grant: chat.GrantOnce}, {Label: "Deny", Grant: chat.GrantDeny}}
-	} // the others' options follow the level and the Always when the card is drawn (mcpWait.card)
+	} // the others' options follow the permission and the Always when the card is drawn (mcpWait.card)
 	same := pr.same
 	if same == "" {
 		same = strings.Join([]string{card.Ask, card.Details, card.Before, card.After}, "\x00")
 	}
 	a := MCPApproval{ID: string(card.ID), Project: p.ID, ProjectName: p.Name, Client: client, Tool: name, Card: card, At: time.Now()}
-	res, err := s.waits.ask(ctx, mcpAsk{
-		key: key, a: a, same: same, level: level, had: had, latestID: latestID,
+	res, err = s.waits.ask(ctx, mcpAsk{
+		key: key, a: a, same: same, mode: mode, had: had, latestID: latestID, joinOnly: mode == config.MCPAskNever,
 		onAnswer: func(ans mcpAnswer) {
-			s.recordAnswer(p.ID, store.Approval{ID: card.ID, Kind: kind, Target: target, Answer: ans.grant, Note: ans.note, Source: id.SourceUser})
+			s.recordAnswer(p.ID, store.Approval{ID: card.ID, Kind: kind, Target: target, Answer: ans.grant, Note: ans.note, Source: id.SourceUser}, ans.mode)
 		},
 		run: answered,
 	}, approvalWait)
@@ -934,6 +993,9 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 		return mcpserver.TextResult(waitText("this write"), true)
 	case errors.Is(err, errAskedAgain):
 		return mcpserver.TextResult(askedAgainText, true)
+	case errors.Is(err, errNoCard):
+		// Don't ask, and the card it would have joined went meanwhile.
+		return answered(ctx, mcpAnswer{grant: chat.GrantOnce, mode: mode})
 	case err != nil:
 		return writeFailed(name, err)
 	}
@@ -945,9 +1007,10 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 const askedAgainText = "Not written: the project changed while this write waited for approval in Jenab, so a newer call of it shows a new card there. " +
 	"Call the tool again with the same arguments to wait for that card."
 
-// recordAnswer keeps the user's answer to a card in _jenab_approvals.
-// The call that asked may be gone, so it opens the project itself.
-func (s *MCPService) recordAnswer(pid id.Project, rec store.Approval) {
+// recordAnswer keeps the user's answer to a card in _jenab_approvals,
+// given at the permission mode. The call that asked may be gone, so it
+// opens the project itself.
+func (s *MCPService) recordAnswer(pid id.Project, rec store.Approval, mode string) {
 	ctx := context.Background()
 	p, err := s.projects.OpenQuietly(ctx, pid)
 	if err != nil {
@@ -957,23 +1020,29 @@ func (s *MCPService) recordAnswer(pid id.Project, rec store.Approval) {
 	defer p.Release()
 	g := mcpGroup{pid, rec.Kind, rec.Target}
 	_, grouped := alwaysWhat[rec.Kind]
-	if grouped && rec.Answer == chat.GrantOnce {
-		// At Standard or Auto, a Once while an Always for the group is in
-		// force, given after the card showed, changes nothing: the write
-		// runs, and the Always stays. At Strict it replaces the Always, as
-		// the card says.
-		// The click is still kept, under a kind of its own that Approved
-		// and LatestApproval don't read.
-		level, err := p.Level(ctx)
-		if err == nil && level != project.Strict {
-			if had, err := p.DB.Approved(ctx, rec.Kind, rec.Target); err == nil && had {
-				rec.Kind += kindOnceKept
-				rec.Note = strings.TrimSpace("Once while an Always was in force; the Always stays. " + rec.Note)
-				if err := p.DB.RecordApproval(ctx, rec); err != nil {
-					s.log.Warn("mcp: the approval couldn't be recorded", "project", pid, "err", err)
-				}
-				return
+	switch {
+	case grouped && mode != config.MCPAskAlways:
+		// Outside Ask, allow Always an answer is for its own write: it
+		// neither uses nor ends an Always, which counts again at Ask,
+		// allow Always. The click is kept under a kind of its own that
+		// Approved and LatestApproval don't read.
+		rec.Kind += kindOneWrite
+		rec.Note = strings.TrimSpace("Answered for this write alone; an Always stays as it was. " + rec.Note)
+		if err := p.DB.RecordApproval(ctx, rec); err != nil {
+			s.log.Warn("mcp: the approval couldn't be recorded", "project", pid, "err", err)
+		}
+		return
+	case grouped && rec.Answer == chat.GrantOnce:
+		// A Once while an Always for the group is in force, given after
+		// the card showed, changes nothing: the write runs, and the Always
+		// stays. The click is still kept, under a kind of its own.
+		if had, err := p.DB.Approved(ctx, rec.Kind, rec.Target); err == nil && had {
+			rec.Kind += kindOnceKept
+			rec.Note = strings.TrimSpace("Once while an Always was in force; the Always stays. " + rec.Note)
+			if err := p.DB.RecordApproval(ctx, rec); err != nil {
+				s.log.Warn("mcp: the approval couldn't be recorded", "project", pid, "err", err)
 			}
+			return
 		}
 	}
 	if err := p.DB.RecordApproval(ctx, rec); err != nil {
@@ -1266,13 +1335,10 @@ func tableProblem(err error) error {
 	return err
 }
 
-// createProject makes a new project after the user approves it (SPEC
-// 8.12). The new project gets the writes switch on, since the user
-// approved its creation.
+// createProject makes a new project, after the user approves it when
+// the permission for changes asks (SPEC 8.12). A card for it offers Once
+// (Create) or Deny only. Other apps may use the new project as any other.
 func (s *MCPService) createProject(ctx context.Context, client string, m map[string]json.RawMessage) mcpserver.ToolResult {
-	if s.settings == nil || !s.settings.Get().MCPCreateProjects {
-		return mcpserver.TextResult(createOffText, true)
-	}
 	if err := noArgs("create_project", m, "name"); err != nil {
 		return writeFailed("create_project", err)
 	}
@@ -1296,11 +1362,30 @@ func (s *MCPService) createProject(ctx context.Context, client string, m map[str
 		ID: id.Approval(id.New()), Kind: KindMCPCreateProject, Target: "mcp:" + client,
 		Ask:  fmt.Sprintf("Create the project %q?", name),
 		Why:  askedBy(client),
-		Risk: "It makes an empty project. " + clientLabel(client) + " may then write to it, and each write asks you here, as for every project other apps change.",
+		Risk: "It makes an empty project. " + clientLabel(client) + " may then use it as any other project, as your setting for changes from other apps allows.",
 		Options: []chat.ApprovalOption{
 			{Label: "Create", Grant: chat.GrantOnce},
 			{Label: "Deny", Grant: chat.GrantDeny},
 		},
+	}
+	run := func(ctx context.Context, ans mcpAnswer) mcpserver.ToolResult {
+		if ans.grant == chat.GrantDeny {
+			return mcpserver.TextResult(strings.Replace(denyText(ans.note), "Not written", "Not created", 1), true)
+		}
+		return s.makeProject(ctx, client, name, card, ans)
+	}
+	mode := s.askMode() // read once, as in write
+	if mode == config.MCPAskNever {
+		// Don't ask; a card of the same creation shown before still asks.
+		res, ok, err := s.waits.takeOver(ctx, key, mcpAnswer{grant: chat.GrantOnce, mode: mode}, false, run)
+		switch {
+		case errors.Is(err, errStillWaiting):
+			return mcpserver.TextResult(strings.Replace(waitText("creating the project"), "Not written yet", "Not created yet", 1), true)
+		case err != nil:
+			return writeFailed("create_project", err)
+		case ok:
+			return res
+		}
 	}
 	// A denied creation has no project to keep its answer in; the app's
 	// log keeps it.
@@ -1312,16 +1397,13 @@ func (s *MCPService) createProject(ctx context.Context, client string, m map[str
 	a := MCPApproval{ID: string(card.ID), ProjectName: name, Client: client, Tool: "create_project", Card: card, At: time.Now()}
 	// The key has the name in lower case, so every call of it is the
 	// same creation.
-	res, err := s.waits.ask(ctx, mcpAsk{key: key, a: a, same: key, onAnswer: logDeny,
-		run: func(ctx context.Context, ans mcpAnswer) mcpserver.ToolResult {
-			if ans.grant == chat.GrantDeny {
-				return mcpserver.TextResult(strings.Replace(denyText(ans.note), "Not written", "Not created", 1), true)
-			}
-			return s.makeProject(ctx, client, name, card, ans)
-		}}, approvalWait)
+	res, err := s.waits.ask(ctx, mcpAsk{key: key, a: a, same: key, mode: mode, onAnswer: logDeny,
+		joinOnly: mode == config.MCPAskNever, run: run}, approvalWait)
 	switch {
 	case errors.Is(err, errStillWaiting):
 		return mcpserver.TextResult(strings.Replace(waitText("creating the project"), "Not written yet", "Not created yet", 1), true)
+	case errors.Is(err, errNoCard):
+		return run(ctx, mcpAnswer{grant: chat.GrantOnce, mode: mode})
 	case err != nil:
 		return writeFailed("create_project", err)
 	}
@@ -1329,25 +1411,40 @@ func (s *MCPService) createProject(ctx context.Context, client string, m map[str
 }
 
 // nameTaken returns create_project's error when a project has the name
-// already.
+// already. A project other apps may use is named, with its ID; one kept
+// from them (mcp_off) isn't: the text then says nothing of it (SPEC 8.12).
 func (s *MCPService) nameTaken(ctx context.Context, name string) (mcpserver.ToolResult, bool) {
 	ps, err := s.projects.List(ctx)
 	if err != nil {
 		return failed("create_project", err), true
 	}
+	hidden := false
 	for _, p := range ps {
-		if strings.EqualFold(strings.TrimSpace(p.Name), name) {
-			return mcpserver.TextResult(fmt.Sprintf("Not created: there is a project named %q already (ID %s); use it, or ask the user for another name", p.Name, p.ID), true), true
+		if !strings.EqualFold(strings.TrimSpace(p.Name), name) {
+			continue
 		}
+		if !s.projectOn(p.ID) {
+			hidden = true
+			continue
+		}
+		return mcpserver.TextResult(fmt.Sprintf("Not created: there is a project named %q already (ID %s); use it, or ask the user for another name", p.Name, p.ID), true), true
+	}
+	if hidden {
+		return mcpserver.TextResult(nameUnusableText, true), true
 	}
 	return mcpserver.ToolResult{}, false
 }
 
-// makeProject creates the approved project and turns its writes switch
-// on.
+// nameUnusableText refuses create_project for a name only projects kept
+// from other apps have, without naming them.
+const nameUnusableText = "Not created: that name can't be used; ask the user for another name."
+
+// makeProject creates the project, approved or allowed by the
+// permission, and records the answer in it when a card asked.
 func (s *MCPService) makeProject(ctx context.Context, client, name string, card chat.Approval, ans mcpAnswer) mcpserver.ToolResult {
-	if !s.settings.Get().MCPCreateProjects {
-		return mcpserver.TextResult(createOffText, true)
+	// The permission may have gone while the card waited.
+	if !s.writesOn() {
+		return mcpserver.TextResult(strings.Replace(changesOffText, "change this project", "make changes", 1), true)
 	}
 	// A project of that name may have come while the card waited.
 	if res, taken := s.nameTaken(ctx, name); taken {
@@ -1357,28 +1454,13 @@ func (s *MCPService) makeProject(ctx context.Context, client, name string, card 
 	if err != nil {
 		return failed("create_project", err)
 	}
-	switched := true
-	if _, _, err := s.settings.update(func(c *config.Settings) error {
-		if !slices.Contains(c.MCPWrites, string(pid)) {
-			c.MCPWrites = append(slices.Clone(c.MCPWrites), string(pid))
-		}
-		return nil
-	}); err != nil {
-		s.log.Warn("mcp: the writes switch couldn't be turned on", "project", pid, "err", err)
-		switched = false
+	if ans.byUser {
+		s.recordAnswer(pid, store.Approval{ID: card.ID, Kind: KindMCPCreateProject, Target: card.Target, Answer: ans.grant, Note: ans.note, Source: id.SourceUser}, ans.mode)
 	}
-	s.recordAnswer(pid, store.Approval{ID: card.ID, Kind: KindMCPCreateProject, Target: card.Target, Answer: ans.grant, Note: ans.note, Source: id.SourceUser})
 	if s.emit != nil {
 		s.emit(EventProjects, pid)
 	}
-	text := fmt.Sprintf("Created the project %q, ID %s. It is empty: create_table makes its tables. ", name, pid)
-	if switched {
-		text += "Other apps may write to it; each write asks the user in Jenab."
-	} else {
-		text += "Its switch for writes from other apps couldn't be turned on, so writes to it are refused until the user turns it on " +
-			"in Jenab, under Settings › General › Let other apps change these projects."
-	}
-	return mcpserver.TextResult(text, false)
+	return mcpserver.TextResult(fmt.Sprintf("Created the project %q, ID %s. It is empty: create_table makes its tables.", name, pid), false)
 }
 
 func maps0(m map[string]json.RawMessage) map[string]json.RawMessage {
@@ -1409,21 +1491,15 @@ func (s *MCPService) Waiting(ctx context.Context) (_ []MCPApproval, err error) {
 // only the project as it is now.
 func (s *MCPService) Answer(ctx context.Context, wid string, version int, g chat.Grant, note string) (err error) {
 	defer s.guard("mcp.answer", &err)
-	var live *cardLive
+	// The permission and the Always as they are now, not as the card was
+	// last drawn: a change may not have reached the waits yet.
+	live := &cardLive{mode: s.askMode()}
 	if g, ok := s.waits.target(wid); ok {
-		// The level and the Always as they are now, not as the card was
-		// last drawn: a change may not have reached the waits yet.
 		p, err := s.projects.OpenQuietly(ctx, g.project)
 		if err != nil {
 			return err
 		}
-		level, err := p.Level(ctx)
-		if err == nil {
-			var had bool
-			if had, err = p.DB.Approved(ctx, g.kind, g.target); err == nil {
-				live = &cardLive{level: level, had: had}
-			}
-		}
+		live.had, err = p.DB.Approved(ctx, g.kind, g.target)
 		p.Release()
 		if err != nil {
 			return err

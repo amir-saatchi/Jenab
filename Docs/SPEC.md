@@ -2165,9 +2165,7 @@ Two chat parts ask the user something and make the turn wait: the **approval car
   - If the card is scrolled out of view, a bar above the composer shows what is waiting, with a button that scrolls to it.
   - The card stays open until the user answers or presses *Stop*. If the user writes a message instead, the card is closed as *Deny*, with the message as the note. *Stop* closes it as stopped, and nothing is recorded.
 - **Record:** decisions are stored in `_jenab_approvals` with what, when, the answer and who gave it, as a source (2.5): `user`, or `auto` for the Auto level. The newest decision for a target counts, so a later *Deny* revokes an *Always*. The card then shows the result, e.g. "Approved 10:14".
-  - At Strict, a *Once* given while an *Always* is in force is the newest decision too, so it ends the *Always*; the card says so ("Once (replaces the earlier Always)").
-  - Below Strict, a *Once* given while an *Always* is in force is recorded under its own kind (`<kind>:once_kept`), so the *Always* stays. That card's *Deny* reads "Deny (ends the earlier Always)".
-  - A card's options follow the level and the *Always* in force when it is drawn. An answer to options the user no longer sees is refused with "choose again", and the card is drawn anew (TASK-086).
+  - The cards for other apps' writes over MCP have their own rules for *Once* while an *Always* is in force (8.12).
 - **Turns started by the app** (8.3) wait the same way. Scheduled runs never ask: everything they need is approved when the pipeline is saved (10).
 
 **Approval levels.** The user picks how much is asked: **Strict**, **Standard** (the default) or **Auto**.
@@ -2395,7 +2393,8 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - Each tool call goes over a named pipe to the running app, which answers with the same services and limits as the agent's tools. So the guard, the single writer, the change log, undo and live updates stay in one place.
   - It is built on the official `modelcontextprotocol/go-sdk`, the SDK of 8.7.
 - **Off by default:** *Settings → General → Other apps (MCP)*: *Off*, *Read only* or *Read and change* (`mcp` in `config.yaml`, TASK-087). It replaces TASK-085's `mcp_server` and TASK-086's two write switches; on first start the old values map to it: the read switch off is *Off*, on with no write switch is *Read only*, and any write switch on is *Read and change*.
-  - A project can be kept from other apps in its own settings: *Other apps can use this project*, on by default (`mcp_off`, a list of project IDs in `config.yaml`). Off leaves it out of `list_projects` and refuses every call on it.
+  - The old keys are removed when the app starts; an older build reading the new file ignores the new keys and treats MCP as off. Moving from TASK-086, any project's write switch on gives *Read and change* for every project.
+  - A project can be kept from other apps in its own settings: *Other apps can use this project*, on by default (`mcp_off`, a list of project IDs in `config.yaml`). Off leaves it out of `list_projects` and refuses every call on it. `create_project` with a name only such projects have is refused without naming them. IDs of projects that are gone stay in the list, since a project folder put back keeps its ID.
   - The setting shows the command to add Jenab to Claude Code, with the app's own path quoted for the shell it names: PowerShell on Windows (single quotes), bash or zsh elsewhere.
   - It takes effect without a restart. Turning it off disconnects connected clients until they reconnect.
   - While it is off, the app creates no pipe, the bridge still lists its tools, and a call says how to turn the setting on. A settings file that can't be read counts as off, as it does for the app.
@@ -2432,10 +2431,12 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - Source `mcp:<client>` (2.5), from the client's name; it labels the change, it doesn't prove who made it. One call is one change.
   - **Permission for changes** (TASK-087): with *Read and change*, a second choice, *Ask before changes* (`mcp_ask`), works like the permission modes of Claude's apps:
     - **Don't ask** (the default): writes run at once. Each is still a change with source `mcp:<client>`, listed with *Undo* below.
-    - **Ask, allow Always:** every write asks with the card below, which offers *Always* for its group.
-    - **Ask every time:** every write asks with *Once* or *Deny*. Earlier *Always* decisions are kept but not used, and count again when the choice goes back to *Ask, allow Always*.
+    - **Ask, allow Always:** every write asks with the card below, which offers *Always* for its group; an *Always* in force runs the write with no card. A *Once* given while an *Always* is in force is recorded under its own kind (`<kind>:once_kept`), so the *Always* stays; that card's *Deny* reads "Deny (ends the earlier Always)".
+    - **Ask every time:** every write asks with *Once* or *Deny*. Earlier *Always* decisions are kept but not used, and count again when the choice goes back to *Ask, allow Always*. Answers are recorded under `<kind>:one_write`, so neither a *Once* nor a *Deny* ends an *Always*.
     - It covers every write tool, `create_project` and `create_table` included; when asking, those two offer *Once* or *Deny* only.
-    - It is separate from the chat's approval level (8.8). Changing it doesn't answer cards already shown: the user answers them.
+    - It is separate from the chat's approval level (8.8). Changing it doesn't answer cards already shown: the user answers them, and under *Don't ask* such a card says it still needs an answer for that write alone.
+    - A card's options follow the permission and the *Always* in force when it is drawn, and each change counts a version. An answer to options the user no longer sees is refused with "choose again", and the card is drawn anew.
+    - A write reads the permission once, when its call starts: one already running finishes under it even if the user switches to *Ask every time* meanwhile.
   - **Approval in the app, never over MCP:**
     - When the permission asks, a write shows the approval card (8.8) over every screen, with a desktop notification while the window isn't in front, and the Waiting inbox counts it.
     - The options are *Once*, *Always for <group> from apps that call themselves <client>, in this project*, and *Deny* with an optional note. The groups are new rows (`insert`, kind `mcp_rows`), project memory (`update_memory`, `mcp_memory`), and saved views and pages (`save_view`, `save_page`, `mcp_views`). `create_project` and `create_table` offer *Once* or *Deny* only.

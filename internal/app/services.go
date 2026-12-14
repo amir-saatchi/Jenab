@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/agent"
+	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
@@ -72,10 +73,14 @@ func NewServices(s Services) Bound {
 	}
 	views := &ViewService{base: b, projects: s.Projects, now: time.Now}
 	waits := &mcpWaits{emit: emit}
+	if s.Settings != nil {
+		// The cards of writes from other apps follow the permission for
+		// changes (mcp_ask) as it changes; none is answered by it.
+		s.Settings.OnChange(func(c config.Settings) { waits.setMode(c.MCPAsk) })
+	}
 	return Bound{
 		Project: &ProjectService{base: b, projects: s.Projects, emit: emit},
-		Chat: &ChatService{base: b, orch: s.Orchestrator, projects: s.Projects, secrets: s.Secrets, settings: s.Settings, registry: s.Registry,
-			mcpWaits: waits},
+		Chat:    &ChatService{base: b, orch: s.Orchestrator, projects: s.Projects, secrets: s.Secrets, settings: s.Settings, registry: s.Registry},
 		Settings: &SettingsService{base: b, settings: s.Settings, models: s.Models, secrets: s.Secrets, registry: s.Registry,
 			started: s.Started, ollamaUp: ollamaRunning, now: time.Now},
 		Bucket: &BucketService{base: b, projects: s.Projects, openFile: s.OpenFile},

@@ -107,6 +107,10 @@ func mcpEnv(t *testing.T) (*env, id.Project) {
 	t.Helper()
 	e := newEnv(t, t.TempDir())
 	pid := seedCoins(t, e.pm, "Coins")
+	// Other apps may read (Settings › General › Other apps (MCP)).
+	if _, _, err := e.settings.update(func(c *config.Settings) error { c.MCP = config.MCPModeRead; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	// A first query starts a query worker, which the guard's 10 s query
 	// limit counts; a freshly built test binary can take long to start.
 	// Start one now, outside any timing.
@@ -151,8 +155,8 @@ func TestMCPReadTools(t *testing.T) {
 		{"query", `{"project":"Nope","sql":"SELECT 1"}`, []string{`there is no project "Nope"`, "Coins"}, true},
 		{"query", `{"project":7,"sql":"SELECT 1"}`, []string{"project must be a string"}, true},
 		{"query", `[1]`, []string{"must be a JSON object"}, true},
-		// Writes are off for the project by default (SPEC 8.12).
-		{"insert", `{"table":"prices","rows":[{"day":"2026-11-20","coin":"BTC","price":1}]}`, []string{"its switch is off", "Let other apps change these projects"}, true},
+		// Read only refuses writes (SPEC 8.12).
+		{"insert", `{"table":"prices","rows":[{"day":"2026-11-20","coin":"BTC","price":1}]}`, []string{"Read only", "Read and change"}, true},
 		{"bucket_delete", `{"key":"a"}`, []string{"there is no tool bucket_delete"}, true},
 		{"run_command", `{}`, []string{"there is no tool run_command"}, true},
 	}
@@ -581,16 +585,24 @@ func TestMCPLive(t *testing.T) {
 	}
 	// The setting off: the pipe is gone, and the running bridge ends, as
 	// it does when the app quits.
+	setMCP := func(mode string) {
+		t.Helper()
+		if _, _, err := e.settings.update(func(c *config.Settings) error { c.MCP = mode; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMCP(config.MCPModeOff)
 	l.host.Set(false)
 	l.waitDone(t, mcpserver.ExitAppGone)
 	// A bridge started while it is off says how to turn it on.
-	l.connect(t, e, func() bool { return !e.settings.Get().MCPServer })
+	l.connect(t, e, func() bool { return !e.settings.Get().MCPOn() })
 	r, err = l.call(ctx, "list_projects", map[string]any{})
 	if err != nil || !r.IsError || resultText(r) != mcpserver.SettingOffText {
 		t.Fatalf("with the setting off: %v %s", err, resultText(r))
 	}
 	// Turned on, that same bridge finds the app. The old pipe instance
 	// may still be closing; the host tries again until it listens.
+	setMCP(config.MCPModeRead)
 	l.host.Set(true)
 	select {
 	case <-l.host.Ready():

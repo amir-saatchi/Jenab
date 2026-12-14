@@ -19,13 +19,12 @@ import (
 	"github.com/amir-saatchi/jenab/internal/store"
 )
 
-// writesOn turns on writes from other apps for the projects.
-func writesOn(t *testing.T, e *env, ps ...id.Project) {
+// askBefore lets other apps change projects (Read and change), asking
+// before changes as ask says: never, always or every (TASK-087).
+func askBefore(t *testing.T, e *env, ask string) {
 	t.Helper()
 	if _, _, err := e.settings.update(func(c *config.Settings) error {
-		for _, p := range ps {
-			c.MCPWrites = append(c.MCPWrites, string(p))
-		}
+		c.MCP, c.MCPAsk = config.MCPModeChange, ask
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -99,25 +98,47 @@ func approvalsOf(t *testing.T, e *env, pid id.Project) []store.Approval {
 
 const btcRow = `{"table":"prices","rows":[{"day":"2026-11-20","coin":"BTC","price":92000}]}`
 
-// With the switch off, a write is refused with a clear text and nothing
-// asks; create_project has its own switch (SPEC 8.12).
+// Off and Read only refuse every write with a clear text, and nothing
+// asks or is written (SPEC 8.12, TASK-087). Off refuses reads too.
 func TestMCPWriteSwitchOff(t *testing.T) {
 	e, _ := mcpEnv(t)
-	for _, c := range []struct{ tool, args, want string }{
-		{"insert", btcRow, "Let other apps change these projects › Coins"},
-		{"update_memory", `{"section":"goals","content":"x","expected_revision":1}`, "its switch is off"},
-		{"save_view", `{"config":"id: x"}`, "its switch is off"},
-		{"create_table", `{"name":"t","columns":[{"name":"a","type":"TEXT"}],"primary_key":["a"]}`, "its switch is off"},
-		{"create_project", `{"name":"New"}`, "Let other apps create projects (MCP)"},
-	} {
-		r := mcpCall(e, "claude-code", c.tool, c.args)
-		if !r.IsError || !strings.Contains(r.Text(), c.want) {
-			t.Errorf("%s: %v %s", c.tool, r.IsError, r.Text())
+	writes := []struct{ tool, args string }{
+		{"insert", btcRow},
+		{"update_memory", `{"section":"goals","content":"x","expected_revision":1}`},
+		{"save_view", `{"config":"id: x"}`},
+		{"save_page", `{"config":"id: x"}`},
+		{"create_table", `{"name":"t","columns":[{"name":"a","type":"TEXT"}],"primary_key":["a"]}`},
+		{"create_project", `{"name":"New"}`},
+	}
+	for _, mode := range []string{config.MCPModeRead, config.MCPModeOff} {
+		if _, _, err := e.settings.update(func(c *config.Settings) error {
+			c.MCP, c.MCPAsk = mode, config.MCPAskNever
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
+		want := readOnlyText
+		if mode == config.MCPModeOff {
+			want = mcpserver.SettingOffText
+			if r := mcpCall(e, "claude-code", "list_projects", `{}`); !r.IsError || r.Text() != want {
+				t.Errorf("off, list_projects: %s", r.Text())
+			}
+		}
+		for _, c := range writes {
+			r := mcpCall(e, "claude-code", c.tool, c.args)
+			if !r.IsError || r.Text() != want {
+				t.Errorf("%s, %s: %v %s", mode, c.tool, r.IsError, r.Text())
+			}
+		}
+	}
+	if !strings.Contains(readOnlyText, "Settings › General › Other apps (MCP) is Read only") ||
+		!strings.Contains(mcpserver.SettingOffText, "Settings › General › Other apps (MCP)") {
+		t.Error("the texts don't say where the setting is")
 	}
 	if ws, _ := e.svc.MCP.Waiting(context.Background()); len(ws) != 0 {
 		t.Errorf("cards wait: %+v", ws)
 	}
+	askBefore(t, e, config.MCPAskNever) // to read again
 	if got := countRows(t, e, "SELECT count(*) AS n FROM prices"); !strings.Contains(got, "4") {
 		t.Errorf("rows: %s", got)
 	}
@@ -127,7 +148,7 @@ func TestMCPWriteSwitchOff(t *testing.T) {
 // mcp:<client>, as one change; the answer is recorded with source user.
 func TestMCPWriteOnce(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	res := callAsync(e, "claude-code", "insert", btcRow)
 	card := nextCard(t, e)
 	if card.Project != pid || card.ProjectName != "Coins" || card.Client != "claude-code" || card.Tool != "insert" {
@@ -193,7 +214,7 @@ func TestMCPWriteOnce(t *testing.T) {
 // Deny refuses the write and gives the user's note back.
 func TestMCPWriteDeny(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	res := callAsync(e, "claude-code", "insert", btcRow)
 	card := nextCard(t, e)
 	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, "maybe", ""); err == nil {
@@ -223,8 +244,8 @@ func TestMCPWriteDeny(t *testing.T) {
 // later Deny revokes it.
 func TestMCPWriteAlways(t *testing.T) {
 	e, pid := mcpEnv(t)
-	other := seedCoins(t, e.pm, "Coins two")
-	writesOn(t, e, pid, other)
+	seedCoins(t, e.pm, "Coins two")
+	askBefore(t, e, config.MCPAskAlways)
 	res := callAsync(e, "claude-code", "insert", `{"project":"Coins","table":"prices","rows":[{"day":"2026-11-20","coin":"BTC","price":1}]}`)
 	card := nextCard(t, e)
 	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantAlways, ""); err != nil {
@@ -264,35 +285,50 @@ func TestMCPWriteAlways(t *testing.T) {
 			t.Errorf("%+v: written after Deny", c)
 		}
 	}
-	// At Strict, Always isn't offered and each write asks, even after an
-	// Always (SPEC 8.12).
-	p, err := e.pm.OpenQuietly(context.Background(), pid)
-	if err != nil {
-		t.Fatal(err)
+	// The chat's approval level plays no part (TASK-087): at Strict, set
+	// from the chat's chip, the Always still covers the write.
+	setChatLevel(t, e, pid, "strict")
+	if r := mcpCall(e, "claude-code", "insert", `{"project":"Coins","table":"prices","rows":[{"day":"2026-11-23","coin":"BTC","price":4}]}`); r.IsError ||
+		!strings.Contains(r.Text(), "Inserted 1 row") {
+		t.Fatalf("at Strict under the Always: %s", r.Text())
 	}
-	if err := p.SetLevel(context.Background(), project.Strict); err != nil {
-		t.Fatal(err)
+	if ws, _ := e.svc.MCP.Waiting(context.Background()); len(ws) != 0 {
+		t.Errorf("cards at Strict: %+v", ws)
 	}
-	res = callAsync(e, "claude-code", "insert", `{"project":"Coins","table":"prices","rows":[{"day":"2026-11-23","coin":"BTC","price":4}]}`)
+	// Ask every time: Always isn't offered and each write asks, even
+	// after an Always, which isn't used. A Deny there doesn't end it.
+	askBefore(t, e, config.MCPAskEvery)
+	res = callAsync(e, "claude-code", "insert", `{"project":"Coins","table":"prices","rows":[{"day":"2026-11-24","coin":"BTC","price":5}]}`)
 	card = nextCard(t, e)
-	if slices.ContainsFunc(card.Card.Options, func(o chat.ApprovalOption) bool { return o.Grant == chat.GrantAlways }) {
-		t.Errorf("Strict offers Always: %+v", card.Card.Options)
+	if g := grants(card.Card); !slices.Equal(g, []chat.Grant{chat.GrantOnce, chat.GrantDeny}) || card.Card.Options[1].Label != "Deny" ||
+		!strings.Contains(card.Card.Why, "Your Always for new rows isn't used while Jenab asks every time") {
+		t.Errorf("Ask every time card: %+v", card.Card)
 	}
-	// Any answer at Strict replaces the Always, and the card says so.
-	if card.Card.Options[0].Label != "Once (replaces the earlier Always)" || !strings.Contains(card.Card.Why, "replaces your earlier Always for new rows") {
-		t.Errorf("Strict card: %+v", card.Card)
+	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantAlways, ""); err == nil {
+		t.Error("an Always was taken at Ask every time")
 	}
 	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantDeny, ""); err != nil {
 		t.Fatal(err)
 	}
-	result(t, res)
-	// Auto never approves an outside write by itself: back at Auto, the
-	// Deny revoked the Always, so it asks.
-	if err := p.SetLevel(context.Background(), project.Auto); err != nil {
-		t.Fatal(err)
+	if r := result(t, res); !r.IsError {
+		t.Errorf("written after Deny: %s", r.Text())
 	}
-	p.Release()
-	res = callAsync(e, "claude-code", "insert", `{"project":"Coins","table":"prices","rows":[{"day":"2026-11-24","coin":"BTC","price":5}]}`)
+	if !approved(t, e, pid, KindMCPRows, "mcp:claude-code") {
+		t.Error("the Deny at Ask every time ended the Always")
+	}
+	if as := approvalsOf(t, e, pid); as[0].Kind != KindMCPRows+kindOneWrite || as[0].Answer != chat.GrantDeny {
+		t.Errorf("the Deny's record: %+v", as[0])
+	}
+	// Back at Ask, allow Always, the Always counts again: no card. The
+	// chat's Auto changes nothing either.
+	askBefore(t, e, config.MCPAskAlways)
+	setChatLevel(t, e, pid, "auto")
+	if r := mcpCall(e, "claude-code", "insert", `{"project":"Coins","table":"prices","rows":[{"day":"2026-11-25","coin":"BTC","price":6}]}`); r.IsError ||
+		!strings.Contains(r.Text(), "Inserted 1 row") {
+		t.Fatalf("the Always back at Ask, allow Always: %s", r.Text())
+	}
+	// Another client in Coins has no Always: Auto doesn't approve it.
+	res = callAsync(e, "other-app", "insert", `{"project":"Coins","table":"prices","rows":[{"day":"2026-11-26","coin":"BTC","price":7}]}`)
 	card = nextCard(t, e)
 	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantOnce, ""); err != nil {
 		t.Fatal(err)
@@ -302,13 +338,26 @@ func TestMCPWriteAlways(t *testing.T) {
 	}
 }
 
+// setChatLevel sets the project's approval level as the chat's chip does.
+func setChatLevel(t *testing.T, e *env, pid id.Project, level string) {
+	t.Helper()
+	ctx := context.Background()
+	op, err := e.svc.Project.Open(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Chat.SetLevel(ctx, pid, op.Mother, level); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Past the wait limit, the call returns an error that says the write
 // waits for approval in Jenab, and the card stays open. The same call
 // again gets the answer the user gave meanwhile, and the write runs once;
 // other arguments make a new card.
 func TestMCPWriteWaitLimit(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	defer func(d time.Duration) { approvalWait = d }(approvalWait)
 	approvalWait = 300 * time.Millisecond
 	start := time.Now()
@@ -368,8 +417,8 @@ func TestMCPWriteWaitLimit(t *testing.T) {
 // A card no call waits for goes after holdWait, and its answer can't be
 // given then.
 func TestMCPWriteCardExpires(t *testing.T) {
-	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	e, _ := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
 	defer func(d, h time.Duration) { approvalWait, holdWait = d, h }(approvalWait, holdWait)
 	approvalWait, holdWait = 100*time.Millisecond, 300*time.Millisecond
 	if r := mcpCall(e, "claude-code", "insert", btcRow); !strings.Contains(r.Text(), "Not written yet") {
@@ -396,8 +445,8 @@ func TestMCPWriteCardExpires(t *testing.T) {
 // answer, and the same call again gets the answer. A Deny holds for that
 // call too.
 func TestMCPWriteCancelled(t *testing.T) {
-	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	e, _ := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan mcpserver.ToolResult, 1)
 	go func() { done <- e.svc.MCP.Call(ctx, "claude-code", "insert", json.RawMessage(btcRow)) }()
@@ -424,7 +473,7 @@ func TestMCPWriteCancelled(t *testing.T) {
 // once: both get its result.
 func TestMCPWriteSameCallTwice(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	a := callAsync(e, "claude-code", "insert", btcRow)
 	card := nextCard(t, e)
 	b := callAsync(e, "claude-code", "insert", btcRow)
@@ -540,8 +589,8 @@ func TestMCPWaitsCaps(t *testing.T) {
 
 // A write that would fail fails before the user is asked.
 func TestMCPWriteChecksFirst(t *testing.T) {
-	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	e, _ := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
 	for _, c := range []struct{ tool, args, want string }{
 		{"insert", `{"table":"prices","rows":[{"day":"2026-11-20","price":1}]}`, "coin"},
 		{"insert", `{"table":"nope","rows":[{"a":1}]}`, "nope"},
@@ -572,7 +621,7 @@ func TestMCPWriteChecksFirst(t *testing.T) {
 // Redo puts it back; only an mcp: change is undone this way.
 func TestMCPUndoFromList(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	res := callAsync(e, "claude-code", "insert", btcRow)
 	card := nextCard(t, e)
 	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantOnce, ""); err != nil {
@@ -642,7 +691,7 @@ func TestMCPUndoFromList(t *testing.T) {
 // goes through the agent's tool and lands in the list.
 func TestMCPWriteKinds(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	approve := func(tool, args string) mcpserver.ToolResult {
 		t.Helper()
 		res := callAsync(e, "claude-code", tool, args)
@@ -755,13 +804,12 @@ func TestMCPWriteKinds(t *testing.T) {
 	}
 }
 
-// create_project asks, then makes the project with writes on, and records
-// the answer in it; Deny makes nothing.
+// create_project asks at Ask, allow Always with Create or Deny only, then
+// makes the project, which other apps may use, and records the answer in
+// it; Deny makes nothing.
 func TestMCPCreateProject(t *testing.T) {
 	e, _ := mcpEnv(t)
-	if _, _, err := e.settings.update(func(c *config.Settings) error { c.MCPCreateProjects = true; return nil }); err != nil {
-		t.Fatal(err)
-	}
+	askBefore(t, e, config.MCPAskAlways)
 	res := callAsync(e, "claude-code", "create_project", `{"name":"PhD opportunities"}`)
 	card := nextCard(t, e)
 	if card.Project != "" || card.ProjectName != "PhD opportunities" || card.Card.Kind != KindMCPCreateProject || len(card.Card.Options) != 2 {
@@ -793,8 +841,8 @@ func TestMCPCreateProject(t *testing.T) {
 			pid = p.ID
 		}
 	}
-	if pid == "" || !e.settings.Get().MCPWritesOn(string(pid)) {
-		t.Fatalf("the project %q, writes on %v", pid, e.settings.Get().MCPWrites)
+	if pid == "" || !e.settings.Get().MCPProjectOn(string(pid)) || !strings.Contains(mcpCall(e, "claude-code", "list_projects", `{}`).Text(), string(pid)) {
+		t.Fatalf("the project %q, kept from other apps %v", pid, e.settings.Get().MCPOff)
 	}
 	as := approvalsOf(t, e, pid)
 	if len(as) != 1 || as[0].Kind != KindMCPCreateProject || as[0].Source != id.SourceUser {
@@ -827,7 +875,7 @@ func TestMCPCreateProject(t *testing.T) {
 // don't.
 func TestMCPTablesEvent(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	tables := func(from int) [][]string {
 		e.sink.mu.Lock()
 		defer e.sink.mu.Unlock()

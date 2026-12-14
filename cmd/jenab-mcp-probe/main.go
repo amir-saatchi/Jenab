@@ -63,7 +63,8 @@ var (
 	newer = flag.String("want", "", "update: the version the update brings")
 	hold  = flag.Duration("hold", 2*time.Minute, "hold: how long to keep the app up; a file named stop in -home ends it sooner")
 	mcpOn = flag.Bool("on", true, "hold: the MCP setting")
-	allow = flag.Bool("writes", false, "hold: let other apps change every project and create projects (each write still asks in the app)")
+	allow = flag.Bool("writes", false, "hold: let other apps change projects (Other apps (MCP): Read and change), asking as -ask says")
+	ask   = flag.String("ask", "never", "hold -writes: Ask before changes: never, always or every")
 )
 
 func main() {
@@ -307,7 +308,10 @@ func setSetting(mcp bool, updates string) error {
 	if err != nil {
 		return err
 	}
-	s.MCPServer = mcp
+	s.MCP = config.MCPModeOff
+	if mcp {
+		s.MCP = config.MCPModeRead
+	}
 	s.Updates.Mode = updates
 	return config.SaveSettings(p.Settings, s)
 }
@@ -1101,10 +1105,10 @@ func holdApp() error {
 	}
 	defer setSetting(true, "off")
 	if *allow {
-		if err := setWrites(true); err != nil {
+		if err := setWrites(*ask); err != nil {
 			return err
 		}
-		defer setWrites(false)
+		defer setWrites("")
 	}
 	stopFile := filepath.Join(*home, "stop")
 	os.Remove(stopFile)
@@ -1122,7 +1126,7 @@ func holdApp() error {
 	if raw, err := json.Marshal(map[string]any{"port": a.port, "token": a.token}); err == nil && os.WriteFile(port, raw, 0o600) == nil {
 		defer os.Remove(port)
 	}
-	fmt.Printf("the app is up (MCP setting %v, writes %v); holding for %v or until %s exists\n", *mcpOn, *allow, *hold, filepath.Base(stopFile))
+	fmt.Printf("the app is up (MCP setting %v, writes %v, ask %s); holding for %v or until %s exists\n", *mcpOn, *allow, *ask, *hold, filepath.Base(stopFile))
 	end := time.Now().Add(*hold)
 	for time.Now().Before(end) {
 		if _, err := os.Stat(stopFile); err == nil {
@@ -1141,14 +1145,16 @@ func holdApp() error {
 	return err
 }
 
-// writes checks TASK-086's writes with real processes: the bridge asks to
-// add a row to Coins; the card shows in the app (a screenshot is saved in
-// -home); Once lets it in, Deny with a note refuses the next; the change
-// shows in the project's list from other apps, and Undo there takes the
-// row out. The answers and the undo go through the UI's store, as the
-// buttons do.
+// writes checks the writes of TASK-086 and TASK-087 with real
+// processes. Under Don't ask, the bridge adds a row to Coins with no card.
+// Then Settings is set to Ask every time, as its radio does: the next
+// insert shows a card with Once and Deny only (a screenshot is saved in
+// -home); Once lets it in, Deny with a note refuses the next. Both
+// changes show in the project's list from other apps, and Undo there
+// takes the newest row out. The setting, the answers and the undo go
+// through the UI's store, as the controls do.
 func writes() error {
-	if err := setWrites(true); err != nil {
+	if err := setWrites(config.MCPAskNever); err != nil {
 		return err
 	}
 	a, err := startApp()
@@ -1202,12 +1208,33 @@ func writes() error {
 		}
 		return nil, errors.New("no card showed in the app in 20 s")
 	}
+	// Don't ask: the write runs with no card.
+	r0 := <-insert("2026-11-17")
+	fmt.Printf("under Don't ask: isError=%v %q %v\n", r0.isErr, clip(r0.txt, 300), r0.err)
+	if r0.err != nil || r0.isErr || !strings.Contains(r0.txt, "Change ") {
+		return errors.New("Don't ask didn't write at once")
+	}
+	body, err := a.bench("GET", "/mcp")
+	if err != nil {
+		return err
+	}
+	var none struct{ Waiting []any }
+	if json.Unmarshal(body, &none) != nil || len(none.Waiting) != 0 {
+		return fmt.Errorf("a card waits under Don't ask: %s", clip(string(body), 300))
+	}
+	fmt.Printf("rows after Don't ask: %q\n", count())
+	if _, err := a.bench("POST", "/mcp/setting?ask="+config.MCPAskEvery); err != nil {
+		return err
+	}
 	res := insert("2026-11-20")
 	c, err := card()
 	if err != nil {
 		return err
 	}
 	fmt.Printf("the card: %v\n", c)
+	if opts := fmt.Sprint(c["options"]); strings.Contains(opts, "always:") || !strings.Contains(opts, "once:") || !strings.Contains(opts, "deny:") {
+		return fmt.Errorf("under Ask every time the card offers %s, want Once and Deny only", opts)
+	}
 	// The picture is taken as the window draws, even covered: the probe
 	// doesn't bring it to the front, where a person could answer it. The
 	// bridge has one reader, so nothing else is called while the insert
@@ -1239,7 +1266,7 @@ func writes() error {
 	if r.err != nil || !r.isErr || !strings.Contains(r.txt, "not this one") {
 		return errors.New("Deny didn't refuse with the note")
 	}
-	body, err := a.bench("POST", "/mcp/changes?name=Coins")
+	body, err = a.bench("POST", "/mcp/changes?name=Coins")
 	if err != nil {
 		return err
 	}
@@ -1251,8 +1278,8 @@ func writes() error {
 	}
 	json.Unmarshal(body, &cs)
 	fmt.Printf("changes from other apps: %+v\n", cs)
-	if len(cs) != 1 {
-		return fmt.Errorf("%d changes in the list, want 1", len(cs))
+	if len(cs) != 2 {
+		return fmt.Errorf("%d changes in the list, want 2 (Don't ask, then Once)", len(cs))
 	}
 	time.Sleep(300 * time.Millisecond)
 	list := filepath.Join(*home, "changes.png")
@@ -1269,7 +1296,7 @@ func writes() error {
 	for deadline := time.Now().Add(10 * time.Second); !undone && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		body, _ = a.bench("GET", "/mcp")
 		var s struct{ Changes []struct{ Undone bool } }
-		undone = json.Unmarshal(body, &s) == nil && len(s.Changes) == 1 && s.Changes[0].Undone
+		undone = json.Unmarshal(body, &s) == nil && len(s.Changes) == 2 && s.Changes[0].Undone && !s.Changes[1].Undone
 	}
 	fmt.Printf("the list after Undo: %s\n", clip(string(body), 400))
 	if !undone {
@@ -1284,31 +1311,18 @@ func writes() error {
 	return err
 }
 
-// setWrites turns writes from other apps on, or off, for every project
-// of the scratch home, and lets them create projects.
-func setWrites(on bool) error {
+// setWrites lets other apps change the projects of the scratch home
+// (Read and change), asking as ask says (never, always or every); "" sets
+// Read only.
+func setWrites(ask string) error {
 	p := paths(*home)
 	s, _, err := config.LoadSettings(p.Settings)
 	if err != nil {
 		return err
 	}
-	s.MCPServer, s.MCPWrites, s.MCPCreateProjects = true, nil, on
-	if on {
-		ctx := context.Background()
-		reg, err := store.OpenRegistry(ctx, p.Registry)
-		if err != nil {
-			return err
-		}
-		pm := project.NewManager(project.Deps{Paths: p, Registry: reg})
-		ps, err := pm.List(ctx)
-		pm.CloseAll(ctx)
-		reg.Close()
-		if err != nil {
-			return err
-		}
-		for _, x := range ps {
-			s.MCPWrites = append(s.MCPWrites, string(x.ID))
-		}
+	s.MCP = config.MCPModeRead
+	if ask != "" {
+		s.MCP, s.MCPAsk = config.MCPModeChange, ask
 	}
 	return config.SaveSettings(p.Settings, s)
 }

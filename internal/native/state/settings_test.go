@@ -195,12 +195,12 @@ func TestAConnectWaitsForTheSaveBeforeIt(t *testing.T) {
 }
 
 // A change made outside the UI after the settings were read, such as a
-// project another app created over MCP turning its writes switch on,
+// project the user kept from other apps in another window,
 // stays when the user then changes the theme without reading them again.
 func TestAnEditKeepsAChangeMadeOutsideTheUI(t *testing.T) {
 	s, f, l, _ := newSettings(t)
 	f.mu.Lock()
-	f.disk.MCPWrites = []string{"new-project"}
+	f.disk.MCPOff = []string{"new-project"}
 	f.mu.Unlock()
 	done := s.SetTheme("dark")
 	f.release(t, l)
@@ -209,6 +209,6 @@ func TestAnEditKeepsAChangeMadeOutsideTheUI(t *testing.T) {
 	}
 	disk := f.onDisk()
 	same(t, disk.UI.Theme, "dark")
-	same(t, len(disk.MCPWrites), 1)
-	same(t, s.View.Settings.MCPWrites[0], "new-project")
+	same(t, len(disk.MCPOff), 1)
+	same(t, s.View.Settings.MCPOff[0], "new-project")
 }

@@ -7,35 +7,30 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
 )
 
-// The UI read the settings, then another app created a project over MCP,
-// which turned its writes switch on; the user then changed the theme
-// without reading the settings again. The save keeps the new project's
+// The UI read the settings, then the project's own settings kept a
+// project from other apps (mcp_off); the user then changed the theme
+// without reading the settings again. The save keeps the project's
 // switch, and the theme changes.
-func TestSaveChangesKeepsAProjectMadeOverMCP(t *testing.T) {
-	e, _ := mcpEnv(t)
+func TestSaveChangesKeepsAProjectKeptFromOtherApps(t *testing.T) {
+	e, pid := mcpEnv(t)
 	ctx := context.Background()
-	if _, _, err := e.settings.update(func(c *config.Settings) error { c.MCPCreateProjects = true; return nil }); err != nil {
-		t.Fatal(err)
-	}
 	ui, err := e.svc.Settings.Get(ctx) // what the UI has
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := callAsync(e, "claude-code", "create_project", `{"name":"PhD opportunities"}`)
-	card := nextCard(t, e)
-	if err := e.svc.MCP.Answer(ctx, card.ID, 0, chat.GrantOnce, ""); err != nil {
+	if _, err := e.svc.Settings.SaveChanges(ctx, ui.Settings, func() config.Settings {
+		next := ui.Settings
+		next.MCPOff = []string{string(pid)}
+		return next
+	}()); err != nil {
 		t.Fatal(err)
 	}
-	if r := result(t, res); r.IsError {
-		t.Fatal(r.Text())
-	}
-	made := e.settings.Get().MCPWrites
+	made := e.settings.Get().MCPOff
 	if len(made) != 1 {
-		t.Fatalf("writes on: %v", made)
+		t.Fatalf("kept from other apps: %v", made)
 	}
 	next := ui.Settings
 	next.UI.Theme = "dark"
@@ -43,39 +38,38 @@ func TestSaveChangesKeepsAProjectMadeOverMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := e.settings.Get(); got.UI.Theme != "dark" || !slices.Equal(got.MCPWrites, made) || !got.MCPCreateProjects {
-		t.Errorf("after the save: theme %q, writes %v, create %v", got.UI.Theme, got.MCPWrites, got.MCPCreateProjects)
+	if got := e.settings.Get(); got.UI.Theme != "dark" || !slices.Equal(got.MCPOff, made) || got.MCP != config.MCPModeRead {
+		t.Errorf("after the save: theme %q, kept %v, mcp %q", got.UI.Theme, got.MCPOff, got.MCP)
 	}
-	if !slices.Equal(v.Settings.MCPWrites, made) {
-		t.Errorf("the view: %v", v.Settings.MCPWrites)
+	if !slices.Equal(v.Settings.MCPOff, made) {
+		t.Errorf("the view: %v", v.Settings.MCPOff)
 	}
 	// Save, which replaces every setting, would have dropped it.
 	if _, err := e.svc.Settings.Save(ctx, next); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.settings.Get().MCPWrites; len(got) != 0 {
+	if got := e.settings.Get().MCPOff; len(got) != 0 {
 		t.Errorf("Save kept %v", got)
 	}
 }
 
-// MergeSettings writes only what changed from base to next.
 func TestMergeSettings(t *testing.T) {
 	base := config.Defaults()
-	base.MCPWrites = []string{"a", "b"}
+	base.MCPOff = []string{"a", "b"}
 	base.LLM.Models = map[string]string{"mother": "x", "worker": "y"}
 	cur := base
-	cur.MCPWrites = []string{"a", "b", "c"} // added meanwhile
-	cur.UI.Theme = "light"                  // changed meanwhile
+	cur.MCPOff = []string{"a", "b", "c"} // added meanwhile
+	cur.UI.Theme = "light"               // changed meanwhile
 	cur.LLM.Models = map[string]string{"mother": "x", "worker": "y", "schema": "z"}
 	next := base
-	next.MCPWrites = []string{"b", "d"} // a off, d on
+	next.MCPOff = []string{"b", "d"} // a taken out, d put in
 	next.LLM.Models = map[string]string{"mother": "x2"}
 	got, err := MergeSettings(base, next, cur)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(got.MCPWrites, ",") != "b,c,d" {
-		t.Errorf("mcp_writes: %v", got.MCPWrites)
+	if strings.Join(got.MCPOff, ",") != "b,c,d" {
+		t.Errorf("mcp_off: %v", got.MCPOff)
 	}
 	if got.UI.Theme != "light" {
 		t.Errorf("theme: %q", got.UI.Theme)
@@ -101,7 +95,7 @@ func TestMergeSettings(t *testing.T) {
 		t.Errorf("models: %s", raw)
 	}
 	// Nothing changed: cur as it is.
-	if same, _ := MergeSettings(base, base, cur); same.UI.Theme != "light" || len(same.MCPWrites) != 3 {
+	if same, _ := MergeSettings(base, base, cur); same.UI.Theme != "light" || len(same.MCPOff) != 3 {
 		t.Errorf("no change: %+v", same)
 	}
 }

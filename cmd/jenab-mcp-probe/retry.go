@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/amir-saatchi/jenab/internal/config"
 )
 
 // retry checks a write that no one answers in time, through the real
@@ -20,7 +22,7 @@ import (
 // asks again. It takes the app's whole wait (5 minutes), so it isn't in
 // "all".
 func retry() error {
-	if err := setWrites(true); err != nil {
+	if err := setWrites(config.MCPAskEvery); err != nil {
 		return err
 	}
 	a, err := startApp()

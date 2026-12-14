@@ -9,6 +9,7 @@ import (
 
 	"github.com/amir-saatchi/jenab/internal/app"
 	"github.com/amir-saatchi/jenab/internal/chat"
+	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/native/state"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -25,6 +26,7 @@ func init() {
 		mux.HandleFunc("POST /mcp/answer", b.mcpAnswer)
 		mux.HandleFunc("POST /mcp/changes", b.mcpChanges)
 		mux.HandleFunc("POST /mcp/undo", b.mcpUndo)
+		mux.HandleFunc("POST /mcp/setting", b.mcpSetting)
 	})
 }
 
@@ -91,6 +93,36 @@ func (b *bench) mcpAnswer(w http.ResponseWriter, r *http.Request) {
 	})
 	if wid == "" {
 		http.Error(w, "no card waits with the option "+string(g), http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// mcpSetting sets Other apps (MCP) to mode (off, read or change) and,
+// with ask, Ask before changes (never, always or every), as Settings ›
+// General does (TASK-087). It answers once the setting is saved.
+func (b *bench) mcpSetting(w http.ResponseWriter, r *http.Request) {
+	mode, ask := r.URL.Query().Get("mode"), r.URL.Query().Get("ask")
+	var done <-chan error
+	b.ui(func() {
+		mark("mcp setting %s %s", mode, ask)
+		done = b.st.Settings.Edit(func(c *config.Settings) {
+			if mode != "" {
+				c.MCP = mode
+			}
+			if ask != "" {
+				c.MCPAsk = ask
+			}
+		})
+	})
+	select {
+	case err := <-done:
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	case <-time.After(10 * time.Second):
+		http.Error(w, "the setting wasn't saved in 10 s", http.StatusGatewayTimeout)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

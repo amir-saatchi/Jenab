@@ -329,8 +329,8 @@ func TestStoresMCPChanges(t *testing.T) {
 	}
 }
 
-// A project another app made reads the projects and the settings again:
-// its writes switch went on in the settings.
+// A project another app made reads the projects and the settings again,
+// so a change to the settings made outside the UI shows too.
 func TestStoresProjectsEventReadsTheSettings(t *testing.T) {
 	l := newLoop()
 	f := &fakeSettings{}
@@ -340,8 +340,8 @@ func TestStoresProjectsEventReadsTheSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
-	f.disk.MCPWrites = []string{"p9"}
+	f.disk.MCPOff = []string{"p9"}
 	f.mu.Unlock()
 	s.Apply(app.EventProjects, id.Project("p9"))
-	until(t, l, func() bool { return s.Settings.View != nil && len(s.Settings.View.Settings.MCPWrites) == 1 })
+	until(t, l, func() bool { return s.Settings.View != nil && len(s.Settings.View.Settings.MCPOff) == 1 })
 }

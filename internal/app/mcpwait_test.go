@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
+	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/mcpserver"
-	"github.com/amir-saatchi/jenab/internal/project"
 )
 
 func insertRow(day string) string {
@@ -39,14 +39,12 @@ func cards(t *testing.T, e *env, n int) []MCPApproval {
 	}
 }
 
-func setLevel(t *testing.T, e *env, pid id.Project, l project.Level) {
+// setAskQuietly sets Ask before changes without telling the waits, as a
+// change that hasn't reached them yet: only the live read in Answer sees
+// it.
+func setAskQuietly(t *testing.T, e *env, ask string) {
 	t.Helper()
-	p, err := e.pm.OpenQuietly(context.Background(), pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.Release()
-	if err := p.SetLevel(context.Background(), l); err != nil {
+	if _, _, err := e.settings.write(func(c *config.Settings) error { c.MCPAsk = ask; return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -61,10 +59,10 @@ func grants(c chat.Approval) []chat.Grant {
 
 // A Once on another waiting card of the group, given after an Always,
 // keeps the Always: the write runs and no decision is recorded. The card
-// says what Deny would do, and follows the level when it is drawn.
+// says what Deny would do, and follows the permission when it is drawn.
 func TestMCPWriteLaterOnceKeepsAlways(t *testing.T) {
 	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	askBefore(t, e, config.MCPAskAlways)
 	a := callAsync(e, "claude-code", "insert", insertRow("2026-11-21"))
 	nextCard(t, e)
 	b := callAsync(e, "claude-code", "insert", insertRow("2026-11-22"))
@@ -94,25 +92,25 @@ func TestMCPWriteLaterOnceKeepsAlways(t *testing.T) {
 	if r := mcpCall(e, "claude-code", "insert", insertRow("2026-11-23")); r.IsError || !strings.Contains(r.Text(), "Inserted 1 row") {
 		t.Errorf("the Always is gone: %s", r.Text())
 	}
-	// The level changes to Strict after the card showed, by a way the
-	// waits don't hear of: the answer reads it live, refuses the card the
-	// user saw, and the list then draws it at Strict, with no Always.
+	// The permission changes to Ask every time after the card showed, by
+	// a way the waits don't hear of: the answer reads it live, refuses the
+	// card the user saw, and the list then draws it with no Always.
 	c := callAsync(e, "other-app", "insert", insertRow("2026-11-24"))
 	cc := nextCard(t, e)
 	if !slices.Contains(grants(cc.Card), chat.GrantAlways) {
-		t.Fatalf("Standard card: %+v", cc.Card.Options)
+		t.Fatalf("Ask, allow Always card: %+v", cc.Card.Options)
 	}
-	setLevel(t, e, pid, project.Strict)
+	setAskQuietly(t, e, config.MCPAskEvery)
 	err := e.svc.MCP.Answer(context.Background(), cc.ID, 0, chat.GrantOnce, "")
 	if ue, ok := errors.AsType[*UIError](err); !ok || ue.Kind != KindInvalid || !strings.Contains(ue.Message, "choose again") {
 		t.Fatalf("an answer to the card as it was: %v", err)
 	}
 	cc = nextCard(t, e)
 	if slices.Contains(grants(cc.Card), chat.GrantAlways) {
-		t.Errorf("Strict card offers Always: %+v", cc.Card.Options)
+		t.Errorf("Ask every time card offers Always: %+v", cc.Card.Options)
 	}
 	if err := e.svc.MCP.Answer(context.Background(), cc.ID, 0, chat.GrantAlways, ""); err == nil {
-		t.Error("an Always was taken at Strict")
+		t.Error("an Always was taken at Ask every time")
 	}
 	if err := e.svc.MCP.Answer(context.Background(), cc.ID, 0, chat.GrantOnce, ""); err != nil {
 		t.Fatal(err)
@@ -120,19 +118,25 @@ func TestMCPWriteLaterOnceKeepsAlways(t *testing.T) {
 	if r := result(t, c); r.IsError {
 		t.Fatal(r.Text())
 	}
-	// At Strict a later Once replaces the Always, and the card made before
-	// the level changed says so when drawn.
+	// At Ask every time a write from claude-code asks, though its Always
+	// is in force; the Once leaves the Always, which counts again at Ask,
+	// allow Always.
+	askBefore(t, e, config.MCPAskEvery)
 	d := callAsync(e, "claude-code", "insert", insertRow("2026-11-25"))
 	cd := nextCard(t, e)
-	if cd.Card.Options[0].Label != "Once (replaces the earlier Always)" {
-		t.Errorf("Strict card: %+v", cd.Card.Options)
+	if g := grants(cd.Card); !slices.Equal(g, []chat.Grant{chat.GrantOnce, chat.GrantDeny}) || cd.Card.Options[0].Label != "Once" {
+		t.Errorf("Ask every time card: %+v", cd.Card.Options)
 	}
 	if err := e.svc.MCP.Answer(context.Background(), cd.ID, 0, chat.GrantOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	result(t, d)
-	if ok := approved(t, e, pid, KindMCPRows, "mcp:claude-code"); ok {
-		t.Error("the Once at Strict didn't replace the Always")
+	if !approved(t, e, pid, KindMCPRows, "mcp:claude-code") {
+		t.Error("the Once at Ask every time ended the Always")
+	}
+	askBefore(t, e, config.MCPAskAlways)
+	if r := mcpCall(e, "claude-code", "insert", insertRow("2026-11-26")); r.IsError || !strings.Contains(r.Text(), "Inserted 1 row") {
+		t.Errorf("the Always at Ask, allow Always again: %s", r.Text())
 	}
 }
 
@@ -152,17 +156,18 @@ func approved(t *testing.T, e *env, pid id.Project, kind, target string) bool {
 
 // An answer that a call picks up later counts only as it was given: a
 // write that ran under an Always leaves nothing behind, and an answer
-// given before a level change, or an Always that a newer decision
+// given before the permission changed, or an Always that a newer decision
 // replaced, asks again.
 func TestMCPWriteStaleAnswerAsksAgain(t *testing.T) {
-	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	e, _ := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
 	defer func(d time.Duration) { approvalWait = d }(approvalWait)
 	approvalWait = 200 * time.Millisecond
 	rows := func() string { return countRows(t, e, "SELECT count(*) AS n FROM prices") }
+	client := "claude-code"
 	detached := func(args string) MCPApproval {
 		t.Helper()
-		if r := mcpCall(e, "claude-code", "insert", args); !strings.Contains(r.Text(), "Not written yet") {
+		if r := mcpCall(e, client, "insert", args); !strings.Contains(r.Text(), "Not written yet") {
 			t.Fatalf("result: %s", r.Text())
 		}
 		return nextCard(t, e)
@@ -170,7 +175,7 @@ func TestMCPWriteStaleAnswerAsksAgain(t *testing.T) {
 	// asksAgain: the call shows a new card, which is denied.
 	asksAgain := func(args, old string) {
 		t.Helper()
-		res := callAsync(e, "claude-code", "insert", args)
+		res := callAsync(e, client, "insert", args)
 		c := nextCard(t, e)
 		if c.ID == old {
 			t.Fatalf("the old card: %+v", c)
@@ -198,28 +203,32 @@ func TestMCPWriteStaleAnswerAsksAgain(t *testing.T) {
 	if left != 0 {
 		t.Errorf("%d entries stay after the write ran under the Always", left)
 	}
-	// At Strict the same call asks again: nothing runs without a card.
-	setLevel(t, e, pid, project.Strict)
+	// At Ask every time the same call asks again: nothing runs without a
+	// card.
+	askBefore(t, e, config.MCPAskEvery)
 	before := rows()
 	asksAgain(x, cx.ID)
 	if got := rows(); got != before {
 		t.Errorf("rows %s, then %s", before, got)
 	}
 
-	// Once at Strict; the level changes before the call again.
+	// Once at Ask every time; the permission changes before the call
+	// again. The Always of claude-code stays in force, as no answer at
+	// Ask every time ended it, so another client asks.
+	client = "other-app"
 	y := insertRow("2026-11-22")
 	cy := detached(y)
 	if err := e.svc.MCP.Answer(context.Background(), cy.ID, 0, chat.GrantOnce, ""); err != nil {
 		t.Fatal(err)
 	}
-	setLevel(t, e, pid, project.Standard)
+	askBefore(t, e, config.MCPAskAlways)
 	asksAgain(y, cy.ID)
 
 	// Always on a detached card, then a Deny on another card of the group,
 	// open since before, ends that Always before the call again.
 	z := insertRow("2026-11-23")
 	cz := detached(z)
-	w := callAsync(e, "claude-code", "insert", insertRow("2026-11-24"))
+	w := callAsync(e, client, "insert", insertRow("2026-11-24"))
 	cw := cards(t, e, 2)[1]
 	if err := e.svc.MCP.Answer(context.Background(), cz.ID, 0, chat.GrantAlways, ""); err != nil {
 		t.Fatal(err)
@@ -387,8 +396,8 @@ func TestMCPCallKeyCanonical(t *testing.T) {
 
 // A retry that spells its arguments another way joins its card.
 func TestMCPWriteRetrySpelledAnotherWay(t *testing.T) {
-	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	e, _ := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
 	defer func(d time.Duration) { approvalWait = d }(approvalWait)
 	approvalWait = 200 * time.Millisecond
 	if r := mcpCall(e, "claude-code", "insert", `{"table":"prices","rows":[{"day":"2026-11-21","coin":"BTC","price":1}]}`); !strings.Contains(r.Text(), "Not written yet") {
@@ -411,24 +420,25 @@ func TestMCPWriteRetrySpelledAnotherWay(t *testing.T) {
 // group, compared by row, not by time.
 func TestMCPWaitStaleByRow(t *testing.T) {
 	x := &mcpWait{a: MCPApproval{Card: chat.Approval{ID: "a1"}}, same: "s", answered: make(chan struct{}),
-		ans: mcpAnswer{grant: chat.GrantAlways}, ansLevel: project.Standard}
+		ans: mcpAnswer{grant: chat.GrantAlways}, ansMode: config.MCPAskAlways}
 	close(x.answered)
 	for _, c := range []struct {
 		latest id.Approval
-		level  project.Level
+		mode   string
 		stale  bool
 	}{
-		{"a1", project.Standard, false},
-		{"b2", project.Standard, true}, // a newer decision, even in the same millisecond
-		{"", project.Standard, true},   // not recorded
-		{"a1", project.Strict, true},
+		{"a1", config.MCPAskAlways, false},
+		{"b2", config.MCPAskAlways, true}, // a newer decision, even in the same millisecond
+		{"", config.MCPAskAlways, true},   // not recorded
+		{"a1", config.MCPAskEvery, true},
+		{"a1", config.MCPAskNever, true},
 	} {
-		if got := x.stale(mcpAsk{same: "s", level: c.level, latestID: c.latest}); got != c.stale {
+		if got := x.stale(mcpAsk{same: "s", mode: c.mode, latestID: c.latest}); got != c.stale {
 			t.Errorf("%+v: stale %v", c, got)
 		}
 	}
 	x.ans.grant = chat.GrantOnce
-	if x.stale(mcpAsk{same: "s", level: project.Standard, latestID: "b2"}) {
+	if x.stale(mcpAsk{same: "s", mode: config.MCPAskAlways, latestID: "b2"}) {
 		t.Error("a Once went stale with a decision on another card")
 	}
 }
@@ -438,8 +448,8 @@ func TestMCPWaitStaleByRow(t *testing.T) {
 // card over. The write runs once, both calls get its result, and the
 // card goes.
 func TestMCPWriteAlwaysTakesOverACard(t *testing.T) {
-	e, pid := mcpEnv(t)
-	writesOn(t, e, pid)
+	e, _ := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
 	x := insertRow("2026-11-21")
 	a := callAsync(e, "claude-code", "insert", x)
 	ca := nextCard(t, e)
@@ -547,7 +557,7 @@ func TestMCPWaitsTakeOverJoinsARun(t *testing.T) {
 	<-r.started // the first call runs it, slowly
 	second := make(chan mcpserver.ToolResult, 1)
 	go func() {
-		res, ok, err := w.takeOver(ctx, "k", r.run)
+		res, ok, err := w.takeOver(ctx, "k", alwaysAnswer, true, r.run)
 		if !ok || err != nil {
 			t.Errorf("takeOver: %v %v", ok, err)
 		}
@@ -581,7 +591,7 @@ func TestMCPWaitsTakeOverWaitsForAnAnswer(t *testing.T) {
 	answered := make(chan error, 1)
 	go func() { answered <- w.answer("w1", 0, chat.GrantDeny, "", nil) }()
 	<-recording
-	if _, ok, err := w.takeOver(ctx, "k", r.run); ok || err != nil {
+	if _, ok, err := w.takeOver(ctx, "k", alwaysAnswer, true, r.run); ok || err != nil {
 		t.Fatalf("took over a card being answered: %v %v", ok, err)
 	}
 	res := make(chan mcpserver.ToolResult, 1)
@@ -614,7 +624,7 @@ func TestMCPWaitsTakeOverKeepsAHeldDeny(t *testing.T) {
 	if err := w.answer("w1", 0, chat.GrantDeny, "no", nil); err != nil {
 		t.Fatal(err)
 	}
-	res, ok, err := w.takeOver(ctx, "k", r.run)
+	res, ok, err := w.takeOver(ctx, "k", alwaysAnswer, true, r.run)
 	if !ok || err != nil || res.Text() != "denied" || r.count() != 0 {
 		t.Errorf("%q %v %v, %d writes", res.Text(), ok, err, r.count())
 	}
@@ -631,10 +641,10 @@ func TestMCPWaitsAnswerChecksTheVersion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a := MCPApproval{ID: "w1", Project: "p1", Client: "c", Card: chat.Approval{Ask: "x?", Kind: KindMCPRows, Target: "mcp:c"}}
-	go w.ask(ctx, mcpAsk{key: "k", a: a, same: "1", level: project.Standard, run: newTakeOverRun().run}, time.Minute)
+	go w.ask(ctx, mcpAsk{key: "k", a: a, same: "1", mode: config.MCPAskAlways, run: newTakeOverRun().run}, time.Minute)
 	callersOf(t, w, "k", 1)
 	v1 := w.list()[0].Version
-	w.setLevel("p1", project.Strict) // the UI hasn't drawn it yet
+	w.setMode(config.MCPAskEvery) // the UI hasn't drawn it yet
 	v2 := w.list()[0].Version
 	if v1 < 1 || v2 != v1+1 {
 		t.Fatalf("versions %d, %d", v1, v2)
@@ -676,7 +686,7 @@ func TestMCPWaitsPanicInAWrite(t *testing.T) {
 	<-started
 	joined := make(chan mcpserver.ToolResult, 1)
 	go func() {
-		res, ok, err := w.takeOver(ctx, "k", newTakeOverRun().run)
+		res, ok, err := w.takeOver(ctx, "k", alwaysAnswer, true, newTakeOverRun().run)
 		if !ok || err != nil {
 			t.Errorf("takeOver: %v %v", ok, err)
 		}
@@ -736,7 +746,7 @@ func TestMCPWaitsTakeOverJoinWaitsAtMost(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-r.started
-	if _, ok, err := w.takeOver(ctx, "k", r.run); !ok || !errors.Is(err, errStillWaiting) {
+	if _, ok, err := w.takeOver(ctx, "k", alwaysAnswer, true, r.run); !ok || !errors.Is(err, errStillWaiting) {
 		t.Errorf("the joined call: %v %v", ok, err)
 	}
 	callersOf(t, w, "k", 1)
@@ -781,3 +791,6 @@ func TestMCPWaitsAnswerEndsOnAPanic(t *testing.T) {
 		t.Errorf("the call again: %q %v", res.Text(), err)
 	}
 }
+
+// alwaysAnswer is a take-over's answer under an Always in force.
+var alwaysAnswer = mcpAnswer{grant: chat.GrantAlways, mode: config.MCPAskAlways}

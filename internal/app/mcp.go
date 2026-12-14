@@ -66,6 +66,11 @@ func (s *MCPService) Call(ctx context.Context, client, name string, args json.Ra
 	if !mcpserver.Known(name) {
 		return mcpserver.TextResult("there is no tool "+name, true)
 	}
+	if s.settings != nil && !s.settings.Get().MCPOn() {
+		// The channel closes when the setting goes off; a call already on
+		// its way gets the bridge's text.
+		return mcpserver.TextResult(mcpserver.SettingOffText, true)
+	}
 	if t := bytes.TrimSpace(args); len(t) == 0 || string(t) == "null" {
 		args = json.RawMessage("{}")
 	}
@@ -89,11 +94,20 @@ func (s *MCPService) Call(ctx context.Context, client, name string, args json.Ra
 	case "config_guide":
 		return s.configGuide(m)
 	case "create_project":
+		if !s.writesOn() {
+			return mcpserver.TextResult(readOnlyText, true)
+		}
 		return s.createProject(ctx, client, m)
 	}
 	pid, err := s.resolve(ctx, pname)
 	if err != nil {
 		return mcpserver.TextResult(err.Error(), true)
+	}
+	if !s.projectOn(pid) {
+		return mcpserver.TextResult(projectOffText, true)
+	}
+	if mcpserver.IsWrite(name) && !s.writesOn() {
+		return mcpserver.TextResult(readOnlyText, true)
 	}
 	// Quietly: a read from another app isn't the user opening the
 	// project, so the recent list keeps its order and the UI hears nothing.
@@ -204,6 +218,32 @@ func noArgs(name string, m map[string]json.RawMessage, takes ...string) error {
 	return nil
 }
 
+// projectOffText is a call on a project the user keeps from other apps.
+const projectOffText = "Jenab doesn't let other apps use this project: the user turned off \"Other apps can use this project\" in its settings. " +
+	"Leave it alone, or ask the user to turn that on in Jenab, under the project's settings; then call the tool again."
+
+// readOnlyText is a write while other apps may only read.
+const readOnlyText = "Jenab lets other apps read its projects but not change them: Settings › General › Other apps (MCP) is Read only. " +
+	"To write, the user chooses Read and change there in Jenab; then call the tool again."
+
+// projectOn reports whether other apps may use project p: the user
+// hasn't kept it from them in its settings.
+func (s *MCPService) projectOn(p id.Project) bool {
+	return s.settings == nil || s.settings.Get().MCPProjectOn(string(p))
+}
+
+// writesOn reports whether other apps may change projects: Other apps
+// (MCP) is Read and change.
+func (s *MCPService) writesOn() bool {
+	return s.settings != nil && s.settings.Get().MCPWrites()
+}
+
+// visible are the projects other apps may use: those the user hasn't
+// kept from them.
+func (s *MCPService) visible(ps []store.ProjectEntry) []store.ProjectEntry {
+	return slices.DeleteFunc(slices.Clone(ps), func(p store.ProjectEntry) bool { return !s.projectOn(p.ID) })
+}
+
 func (s *MCPService) listProjects(ctx context.Context) mcpserver.ToolResult {
 	ps, err := s.projects.List(ctx)
 	if err != nil {
@@ -211,6 +251,9 @@ func (s *MCPService) listProjects(ctx context.Context) mcpserver.ToolResult {
 	}
 	if len(ps) == 0 {
 		return mcpserver.TextResult("There are no projects yet.", false)
+	}
+	if ps = s.visible(ps); len(ps) == 0 {
+		return mcpserver.TextResult("There are no projects other apps may use: the user keeps each one from them in Jenab.", false)
 	}
 	var b strings.Builder
 	b.WriteString("name | id | last opened\n")
@@ -231,16 +274,22 @@ func (s *MCPService) resolve(ctx context.Context, name string) (id.Project, erro
 	if err != nil {
 		return "", err
 	}
+	// A project kept from other apps isn't offered, but a call that
+	// names it gets the text that says so (Call).
+	shown := s.visible(ps)
 	if len(ps) == 0 {
 		return "", errors.New("there are no projects yet; create one in Jenab first")
 	}
-	names := make([]string, len(ps))
-	for i, p := range ps {
+	names := make([]string, len(shown))
+	for i, p := range shown {
 		names[i] = p.Name
 	}
 	if strings.TrimSpace(name) == "" {
-		if len(ps) == 1 {
-			return ps[0].ID, nil
+		switch len(shown) {
+		case 1:
+			return shown[0].ID, nil
+		case 0:
+			return "", errors.New("there are no projects other apps may use; the user can allow one in Jenab, under its settings")
 		}
 		return "", fmt.Errorf("say which project: %s", strings.Join(names, ", "))
 	}
@@ -252,6 +301,17 @@ func (s *MCPService) resolve(ctx context.Context, name string) (id.Project, erro
 		if strings.EqualFold(strings.TrimSpace(p.Name), strings.TrimSpace(name)) {
 			found = append(found, p)
 		}
+	}
+	if len(found) > 1 {
+		// Only projects other apps may use are counted or offered: a name
+		// kept from them by every project that has it finds one of them,
+		// which Call refuses with projectOffText, saying nothing of how
+		// many there are.
+		v := s.visible(found)
+		if len(v) == 0 {
+			return found[0].ID, nil
+		}
+		found = v
 	}
 	switch len(found) {
 	case 1:

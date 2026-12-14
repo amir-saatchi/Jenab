@@ -1,6 +1,6 @@
 # TASK-087 — Other apps over MCP: one setting and a permission level
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 3
 **Needs:** TASK-086
 
@@ -40,3 +40,13 @@ As TASK-086: only scratch data folders, no model requests without asking, no liv
 - The one setting and the permission work in the bench build, with Claude Code (a helper session on a scratch home) writing under `never` with no cards and under `every` with a card per write.
 - The tests above pass.
 - A report at the branch root, `TASK-087-report.md`.
+
+## Result
+Done on 2026-12-14. Report: [TASK-087-report.md](reports/TASK-087-report.md).
+
+- **The setting:** `mcp: off | read | change` (default `off`), `mcp_ask: never | always | every` (default `never`) and `mcp_off`. *Settings → General* has one row, *Other apps (MCP)*, with *Ask before changes* under it at *Read and change*. The per-project writes list and the create switch are gone.
+- **Migration:** `config.MigrateSettings` runs before the settings load and removes the old keys; any write switch on gives `change`. An older build reads the new file with three "unknown setting" notes and MCP off. Tested on disk for each combination.
+- **The permission:** `never` writes with no card and records no approval; `always` is TASK-086's cards; `every` asks with *Once* or *Deny*, recorded under `<kind>:one_write`. The chat's level no longer plays a part: `Settings.OnChange` redraws the cards.
+- **Projects kept from other apps:** left out of `list_projects`, refused by name or ID; `create_project` doesn't reveal their names.
+- **Live checks** in a bench build on scratch homes: the probe's `writes` step under `never` and `every`, the Settings screens, an older build reading the new file, and Claude Code on `claude-haiku-5-5` (with the user's OK) writing with no card under *Don't ask* and with Once or Deny cards under *Ask every time*.
+- **Review:** one round. Fixed: `create_project` named a hidden project with its ID; the migration lacked an on-disk test; an open card could take a joining call's older mode; a `never` write read the approvals first. Kept, with reasons in the report: a running write keeps the mode it started with; stale `mcp_off` IDs aren't pruned.
