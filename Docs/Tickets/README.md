@@ -212,6 +212,27 @@ Phase 3 is views and pages (PROPOSAL 9, SPEC 5). The Go side comes first: storag
 | [P3-13](P3-13-phase-3-acceptance.md) | Phase 3 acceptance | P3-01 to P3-12, P3-14 | Done |
 | [P3-14](P3-14-save-link-tool.md) | The `save_link` tool | P3-11 | Done |
 
+## Phase 4
+
+Phase 4 is pipelines and scheduling (PROPOSAL 9, SPEC 6). Expressions (P4-01) come first, then storage and validation (P4-02) and the runner (P4-03). The steps follow: data steps (P4-04), network steps (P4-06), connections (P4-07) and LLM steps (P4-08). Web search and feeds (P4-05) and the read-only workspace (P4-13) need nothing else, so they can start at once. The agent's run tools (P4-09), the scheduler (P4-10), notifications (P4-11) and the pipeline page (P4-12) join them, and the week-long Bitcoin run closes the phase (P4-14). Pipeline `db.insert` steps take the `insert` tool's `on_conflict` values and match columns (TASK-088, decided 2026-12-19).
+
+| ID | Title | Needs | Status |
+|---|---|---|---|
+| [P4-01](P4-01-expressions.md) | Expressions in pipelines | – | Open |
+| [P4-02](P4-02-pipeline-storage-and-validation.md) | Pipelines: format, validation and storage | P4-01 | Open |
+| [P4-03](P4-03-pipeline-runner.md) | The pipeline runner and the run log | P4-02 | Open |
+| [P4-04](P4-04-data-steps.md) | Database, transform, bucket and app steps, and Revert run | P4-03 | Open |
+| [P4-05](P4-05-web-search-and-feeds.md) | Web search and feeds | – | Open |
+| [P4-06](P4-06-network-steps.md) | Network steps and host rules in pipelines | P4-03, P4-05 | Open |
+| [P4-07](P4-07-connections.md) | API connections | P4-06 | Open |
+| [P4-08](P4-08-llm-steps.md) | LLM steps | P4-03 | Open |
+| [P4-09](P4-09-pipeline-tools.md) | Agent tools for runs: dry runs, runs and finish notices | P4-04, P4-06, P4-08 | Open |
+| [P4-10](P4-10-scheduler.md) | The scheduler and catch-up | P4-03 | Open |
+| [P4-11](P4-11-notifications-and-background.md) | Notifications and background mode | P4-10 | Open |
+| [P4-12](P4-12-pipeline-page.md) | The pipeline page and the Pipelines tab | P4-09, P4-10 | Open |
+| [P4-13](P4-13-workspace.md) | The read-only workspace | – | Open |
+| [P4-14](P4-14-phase-4-acceptance.md) | Phase 4 acceptance | P4-01 to P4-13 | Open |
+
 ## Notes
 
 The spikes ran under the working name Burrow, so their code, results and transcripts in `spikes/` still use it (`_burrow_` tables, `burrow.lock`). The tickets use the final name, Jenab.

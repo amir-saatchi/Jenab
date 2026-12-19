@@ -1368,11 +1368,12 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
 | Step | Inputs | Outputs |
 |---|---|---|
 | `db.query` | `sql`, `params` | `rows[]`, `count` |
-| `db.insert` | `table`, `row`, `on_conflict` (`error` / `ignore` / `upsert`), `conflict_key` | `inserted`, `updated`, `id` |
-| `db.insert_many` | `table`, `rows`, `on_conflict`, `conflict_key` | `inserted`, `updated`, `skipped` |
+| `db.insert` | `table`, `row`, `on_conflict` (`error` / `skip` / `update`), `conflict_key` | `inserted`, `updated`, `skipped`, `id` |
+| `db.insert_many` | `table`, `rows`, `on_conflict`, `conflict_key` | `inserted`, `updated`, `skipped`, `duplicates` |
 | `db.update` | `table`, `set`, `where`, `params` | `updated` |
 
-- `upsert` means `INSERT … ON CONFLICT(<conflict_key>) DO UPDATE SET` for the columns given in the row only; other columns are untouched. `conflict_key` defaults to the primary key.
+- `on_conflict` has the same values and rules as the `insert` tool (8.1, TASK-088), so a model learns one set: `error` (the default), `skip` or `update`. They match on the table's match columns (2.2) when it has them, else on `conflict_key`, which defaults to the primary key. Giving `conflict_key` for a table with match columns is a validation error. `update` sets only the columns given in the row; other columns are untouched (P4-04).
+- `duplicates` lists the possible duplicates, as `insert` does; they are added, and the run log shows them.
 - There is no `replace`. SQLite's `REPLACE` deletes and re-inserts the row, which clears columns not given and can trigger foreign-key delete actions.
 - `db.query` is read-only. `db.update` requires a non-empty `where`. Schema changes are **not** possible from pipelines; they go through the schema agent.
 
@@ -1437,12 +1438,12 @@ Pipelines cannot delete objects. Deletion is manual or through lifecycle rules.
 
 - All writes go through the project writer queue as background-priority requests (section 7).
 - Each `db.*` write step is its own short transaction. No transaction is ever held open across a network call, an LLM call or a wait for user approval.
-- `db.insert_many` writes in chunks of 500 rows, one transaction per chunk. Use `on_conflict: ignore` or `upsert` so a retried step is safe to repeat.
+- `db.insert_many` writes in chunks of 500 rows, one transaction per chunk. Use `on_conflict: skip` or `update` so a retried step is safe to repeat.
 - A run records the project's schema version when it starts. If the version has changed at a write step, the runner re-validates the remaining steps against the new schema. If they are still valid, the run continues. If not, the step fails with `schema_changed` and the validation errors.
 - Each run is recorded in `_jenab_runs` with the pipeline revision, trigger, schema version and token usage. Each step result is recorded in `_jenab_run_steps` with a preview truncated to 2 KB, with secrets redacted.
 - Retention: step previews 90 days, run records 1 year (configurable).
 - HTTP response limit for `http.get` and `html.extract`: 5 MB.
-- If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `upsert` updates them. The schema agent adds these columns to tables it creates for pipeline data.
+- If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `update` updates them. The schema agent adds these columns to tables it creates for pipeline data.
 
 ### 6.7 Network and secret rules
 
@@ -2495,7 +2496,7 @@ steps:
     use: db.insert
     with:
       table: btc_prices
-      on_conflict: upsert
+      on_conflict: update
       row:
         date: ${{ today() }}
         price: ${{ steps.price.json.close }}
@@ -2537,7 +2538,7 @@ steps:
     use: db.insert_many
     with:
       table: btc_news
-      on_conflict: ignore
+      on_conflict: skip
       rows: ${{ steps.news_rows.items }}
 ```
 
