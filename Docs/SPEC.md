@@ -1283,7 +1283,7 @@ Steps run in order. (`depends_on` for parallel branches is planned for a later v
 Expressions are written as `${{ ... }}` and evaluated with a sandboxed expression engine (`expr-lang/expr`).
 
 - If a value is **only** an expression, the result keeps its type (list, object, number).
-- If an expression is **inside** a string, the result is converted to text.
+- If an expression is **inside** a string, the result is converted to text. `$${{` writes a literal `${{`; to write a `$` just before an expression, write it as one: `${{ "$" }}${{ x }}` (P4-01).
 - Referencing a missing field is an error. Use `??` for a default: `${{ steps.price.json.close ?? 0 }}`.
 
 Available in expressions:
@@ -1295,7 +1295,7 @@ Available in expressions:
 | `item` | Current item inside `for_each` and per-item expressions |
 | `today()` | Current date as `YYYY-MM-DD` in the pipeline's timezone |
 | `now()` | Current time as RFC 3339 in UTC |
-| `date(s)`, `format_date(d, layout)`, `add_days(d, n)` | Date helpers |
+| `date(s)`, `format_date(d, layout)`, `add_days(d, n)` | Date helpers. `date(s)` takes a date (`2026-09-27`) or an RFC 3339 time, read in the pipeline's time zone. Dates are calendar days, so `add_days` never skips or repeats a day. `format_date` uses `YYYY`, `YY`, `MMMM`, `MMM`, `MM`, `DD`, `dddd`, `ddd`, `HH`, `mm` and `ss`; a date's time is `00:00` |
 | `map`, `filter`, `all`, `any`, `len`, `lower`, `upper`, `trim`, `split`, `join`, `round`, `int`, `float`, `string`, `flatten` | Allowed functions; other `expr` builtins are disabled. `flatten(list)` joins a list of lists into one list, one level deep |
 
 References may only point to **earlier** steps.
@@ -1304,20 +1304,24 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
 
 **Sandbox rules** (SPIKE-005):
 - **Syntax:**
-  - Allowed: literals, field and index access, arithmetic, comparisons, `and`/`or`/`not`, `in`, `contains`/`startsWith`/`endsWith`, `??`, `? :`, `if/else`, list and map literals, and pipes (`x | upper()`).
-  - Rejected when the pipeline is saved: `let`, `matches`, `..`, `$env`, method calls, and names starting with `__`.
-- **Strict fields:** a missing field or list index is an error, except on the left of `??`. The engine alone returns `nil`, so Jenab rewrites every field access into a strict lookup.
+  - Allowed: literals, field and index access (a negative index counts from the end), arithmetic, comparisons, `and`/`or`/`not`, `in`, `contains`/`startsWith`/`endsWith`, `??`, `? :`, `if/else`, list and map literals, and pipes (`x | upper()`).
+  - Rejected when the pipeline is saved: `let`, `matches`, `..`, `$env`, method calls, names starting with `__`, slicing (`a[1:3]`), unary `+`, `?.`, a bare `steps` or `inputs` (they need a name after them, so the reference check sees every read), and a function's name without a call.
+- **Strict fields:** a missing field or list index is an error, except in a default chain. In `a ?? b ?? c`, the reads `a` and `b` give `null` when something on their path is missing or null, and only the last default is strict. `??` covers field and index reads only: `len(steps.a.missing) ?? 0` is an error, and so is reading a field of a number or of text. The engine alone returns `nil`, so Jenab rewrites every field access into a strict lookup.
 - **Limits per evaluation:**
   - source at most 4 KB
   - at most 500 syntax nodes
   - list functions may not nest inside a predicate (`filter(a, any(b, …))` is rejected), so cost stays linear in the list size
-  - at most 1 MB of text built, counted across `+` and all text functions
+  - each text built at most 1 MB, and at most 8 MB of text built in all, counted across `+`, the text functions and text written into a string; text passed on unchanged doesn't count
+  - comparison work at most 10 million units (an item compared by `in`, `==` or `!=`, or 64 bytes of text compared), so a comparison inside a predicate can't cost the square of a list
+  - `split` and `flatten` make at most a million list elements
   - the result must be a finite number (no `Inf` or `NaN`)
-- **Timeouts:** expressions evaluated at step start get a 1 s watchdog. Per-item expressions run inside the step timeout. The engine cannot be cancelled, so these timeouts only stop waiting; the limits above bound the actual cost.
+  - An evaluation is one value with all its expressions, or one item of a per-item field.
+- **Timeouts:** expressions evaluated at step start get a 1 s watchdog. Per-item expressions run inside the step timeout. The engine cannot be cancelled, so these timeouts only stop waiting; the limits above bound the actual cost, and an evaluation nobody waits for stops at its next read of a value.
 - **Environment:** only JSON-like values (objects, lists, text, numbers, booleans, null), never Go values with methods.
 - **Numbers:**
-  - Whole JSON numbers that fit in int64 are decoded as integers, so `%` works and SQLite stores them as `INTEGER`.
-  - Integer `+`, `-` and `*` report overflow.
+  - Whole numbers are integers, also when they come as a float (from JSON, `10 / 2` or `round(2.5)`), up to 2^53, so `%` works and SQLite stores them as `INTEGER`.
+  - Integer `+`, `-` and `*` report overflow. `/` gives a float, and dividing by zero is an error, as is a float too large to hold, so a result is always finite.
+  - An integer and a float compare by their exact values. `-0` is written `0`.
 - **Map literal as a predicate body:** it needs parentheses: `map(list, ({symbol: .id, value: .price}))`.
 - **Engine upgrades:** the sandbox depends on the engine's syntax tree types, so the SPIKE-005 cases run in CI.
 

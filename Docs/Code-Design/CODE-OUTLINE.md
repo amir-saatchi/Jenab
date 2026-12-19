@@ -597,9 +597,11 @@ func (m *Manager) Call(ctx context.Context, p id.Project, server, tool string, a
 ### `expr`, `script`, `schedule`
 
 ```go
-// expr (6.4)
-func Compile(src string, env Env) (*Program, error)          // only the listed syntax; size and nesting limits
-func (p *Program) Eval(ctx context.Context, vars map[string]any) (any, error) // 1 s watchdog
+// expr (6.4, P4-01): internal/expr on expr-lang/expr v1.17.8
+func Compile(src string, c Config) (*Program, error)         // whitelist check, then a rewrite into strict, checked and counted calls; Config{Location, Now, Scope}
+func (p *Program) Eval(ctx context.Context, env *Env) (any, error) // EvalStart adds the 1 s watchdog; Refs lists steps/inputs/item reads
+func CompileTemplate(v any, c Config) (*Template, error)      // a YAML value with ${{ }} in it, shared by validation and the runner; EvalEach for per-item fields
+func NewEnv(v Vars) (*Env, error)                            // JSON-like values only, whole numbers as int64; WithItem adds item
 
 // script (SPIKE-016)
 func Serve(in io.Reader, out io.Writer) error                 // child side

@@ -1,6 +1,6 @@
 # P4-01 — Expressions in pipelines
 **Type:** Feature
-**Status:** Open
+**Status:** Done
 **Gate:** 4 (Phase 4)
 **Needs:** –
 **Requirements:** R-51
@@ -25,3 +25,12 @@ The sandboxed `${{ … }}` expressions that pipelines use, as a package of their
 - Tests for each rule above, with SPIKE-005's cases: refused syntax, strict fields and `??`, the limits (a 1 MB text bomb, a nested predicate, a 501-node expression), integer overflow, non-finite results, the date helpers across a DST change in a named zone, and the watchdog.
 - No Go value with methods can reach the environment: a test passes one in and expects a refusal.
 - The package imports nothing from `store`, `tool`, `agent` or the network.
+
+## Result
+Done on 2026-12-19. Report: [P4-01-report](reports/P4-01-report.md).
+
+- **Package:** `internal/expr`, on `expr-lang/expr` v1.17.8 (approved 2026-12-19, checked against SPIKE-005's hashes, no dependencies of its own). `Compile`/`Program` (Eval, EvalStart with the 1 s watchdog, Refs), `CompileTemplate`/`Template` (Eval, EvalEach for per-item fields), `NewEnv`/`WithItem`, and `Scope` for validation step 6. Every error has line, column, a hint and its path.
+- **Sandbox:** a whitelist check on the tree as written, then a rewrite: every read goes through `__var` so an abandoned evaluation stops, every field access is strict (lenient in a `??` chain), arithmetic and comparisons go through checked and counted functions. Only `map`, `filter`, `all`, `any`, `len` and `round` of the engine's builtins stay.
+- **Decisions** (now in SPEC 6.4): slicing, unary `+`, `?.`, a bare `steps` or `inputs` and a bare function name are refused; `a ?? b ?? c` is lenient on `a` and `b`; division by zero and non-finite floats are errors; whole numbers are int64 up to 2^53 in the environment, results and literals; integers and floats compare exactly; text is at most 1 MB a value and 8 MB an evaluation; comparisons at most 10 million units; dates are calendar days; `$${{` writes a literal `${{`.
+- **Speed:** about 1.4 µs an item for a per-item field (idle machine). A 10k × 10k `in` stops at about 60 ms on the comparison budget, before the watchdog.
+- **Review:** three rounds. The first had 7 Medium and 9 Low points (later-step reads past the scope check, the `??` chain, division by zero, float integers, slicing Persian text by bytes, the quadratic text and comparison costs), the second 1 Medium and 5 Low (JSON size over-estimated, `-0`, unary `+`, exact int/float comparison, escape positions). All are fixed. No sandbox escape was found. `-race` waits for CI (no cgo here).

@@ -8,6 +8,7 @@ require (
 	github.com/anthropics/anthropic-sdk-go v1.75.0
 	github.com/danieljoos/wincred v1.2.3
 	github.com/egoist/mygo v0.11.1
+	github.com/expr-lang/expr v1.17.8
 	github.com/google/go-cmp v0.7.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/oklog/ulid/v2 v2.1.2
