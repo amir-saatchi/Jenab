@@ -132,8 +132,7 @@ type UndoResult struct {
 	Links bool `json:"links,omitempty"`
 }
 
-// internalNouns name the internal targets in a summary. Phase 4 adds
-// pipelines.
+// internalNouns name the internal targets in a summary.
 var internalNouns = map[string][2]string{
 	"_jenab_objects": {"file", "files"},
 	RoleItem:         {"chat role", "chat roles"},
@@ -141,6 +140,7 @@ var internalNouns = map[string][2]string{
 	UserMemoryItem:   {"user memory section", "user memory sections"},
 	viewTable:        {"view", "views"},
 	pageTable:        {"page", "pages"},
+	pipelineTable:    {"pipeline", "pipelines"},
 	linksTable:       {"saved link", "saved links"},
 }
 
@@ -1463,6 +1463,7 @@ var reverters = map[string]reverter{
 	memoryTable:      (*undoRun).revertMemory,
 	viewTable:        (*undoRun).revertConfig,
 	pageTable:        (*undoRun).revertConfig,
+	pipelineTable:    (*undoRun).revertConfig,
 	linksTable:       (*undoRun).revertLink,
 }
 

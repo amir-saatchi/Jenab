@@ -276,6 +276,26 @@ func numbered(err error, item int) error {
 	return &Error{Msg: err.Error(), Item: item}
 }
 
+// Whole reports whether s is one expression and nothing else, spaces and
+// line breaks around it aside: the string a Template turns into the
+// expression's result, with its type, and not into text. Validation
+// (P4-02) needs it of a field that takes a value or an expression, such
+// as if or count.
+func Whole(s string) bool {
+	pieces, spans, err := scan(s)
+	return err == nil && len(spans) == 1 && strings.TrimSpace(pieces[0]) == "" && strings.TrimSpace(pieces[1]) == ""
+}
+
+// Literals is the text of s around its expressions, one piece more than
+// there are expressions, with $${{ written as ${{: what a Template writes
+// as it is. Expressions are found as a Template finds them, so a "}}" in
+// a quoted string doesn't end one. ok is false when an expression isn't
+// closed; compiling s reports it.
+func Literals(s string) (pieces []string, ok bool) {
+	pieces, _, err := scan(s)
+	return pieces, err == nil
+}
+
 // span is one ${{ … }} in a string: open and close are the byte offsets
 // of "${{" and just after "}}", from and to those of the source inside.
 type span struct{ open, from, to, close int }

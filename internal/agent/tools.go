@@ -124,6 +124,14 @@ func (r *runner) toolList(ctx context.Context, t *turn, ws string) []tool.Tool {
 	if ws != "" {
 		have |= tool.WhenWorkspace
 	}
+	cfgs, err := r.p.DB.HasConfigs(ctx)
+	if err != nil {
+		r.o.d.Log.Warn("agent: reading the configs for the tool list", "project", r.cs.key.p, "err", err)
+		return all
+	}
+	if cfgs {
+		have |= tool.WhenConfigs
+	}
 	// Two entries tell: cache/ and another one.
 	l, err := r.p.DB.ListObjects(ctx, "", "", 2)
 	if err != nil {

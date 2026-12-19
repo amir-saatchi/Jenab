@@ -37,7 +37,7 @@ func saveView(t *testing.T, p *ProjectDB, src id.Source, cid, yaml string, expec
 // configRow is a config's row as it is, deleted or not; zero if none.
 func configRow(t *testing.T, p *ProjectDB, kind ConfigKind, cid string) Config {
 	t.Helper()
-	cs, err := Query(context.Background(), p.DB, "SELECT "+configCols+" FROM "+kind.table()+" WHERE id = ?", []any{cid}, scanConfig(kind))
+	cs, err := Query(context.Background(), p.DB, "SELECT "+kind.cols()+" FROM "+kind.table()+" WHERE id = ?", []any{cid}, scanConfig(kind))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestConfigSaveReviseDelete(t *testing.T) {
 	for name, s := range map[string]ConfigSave{
 		"no source":    {Kind: KindView, ID: "a", Type: "table", YAML: "x: 1"},
 		"no kind":      {ID: "a", Type: "table", YAML: "x: 1", Source: msg("t")},
-		"bad kind":     {Kind: "pipeline", ID: "a", Type: "table", YAML: "x: 1", Source: msg("t")},
+		"bad kind":     {Kind: "workflow", ID: "a", Type: "table", YAML: "x: 1", Source: msg("t")},
 		"empty ID":     {Kind: KindView, Type: "table", YAML: "x: 1", Source: msg("t")},
 		"ID with a /":  {Kind: KindView, ID: "a/b", Type: "table", YAML: "x: 1", Source: msg("t")},
 		"ID with a :":  {Kind: KindView, ID: "a:b", Type: "table", YAML: "x: 1", Source: msg("t")},

@@ -41,7 +41,7 @@ func TestBlockOneBuiltin(t *testing.T) {
 		sys := req.System[0].Text
 		if strings.Contains(sys, "Requests with several parts") || strings.Contains(sys, "You direct the other chats") ||
 			!strings.Contains(sys, "- config-guide: ") || !strings.Contains(sys, "- sql-queries: ") ||
-			!strings.Contains(sys, "keeps a project: tables in a local database and views. This version has no pipelines yet. You work") ||
+			!strings.Contains(sys, "keeps a project: tables in a local database, pipelines that fetch data, and views. You work") ||
 			!strings.Contains(sys, "If no tool can do what the user asks") {
 			t.Errorf("request %d, block 1:\n%s", i, sys)
 		}

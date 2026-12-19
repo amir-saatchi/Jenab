@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -15,15 +16,27 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// Validator checks views and pages before they are saved (SPEC 10): the
-// parse and the JSON Schema with the page checks (step 1), references
-// (3), the project's tables (4) and the SQL (5). Steps 2 and 6 to 9 are
-// for pipelines. Every check runs and every issue comes back, so the model
-// can fix them all in one try. The checks make no network or model call,
-// and they are the same for every model.
+// Validator checks views, pages and pipelines before they are saved (SPEC
+// 10): the parse and the JSON Schema with the page checks (step 1),
+// references (3), the project's tables (4) and the SQL (5), and for
+// pipelines their steps (2), expressions (6), trigger (7) and network
+// rules (8). Every check runs and every issue comes back, so the model can
+// fix them all in one try. The checks make no network or model call, and
+// they are the same for every model.
 type Validator struct {
-	Reg *Registry // nil for Default
-	Env Env       // nil skips steps 3 to 5
+	Reg   *Registry // nil for Default
+	Env   Env       // nil skips the checks against the project
+	Steps *Catalog  // nil for Steps
+	// Conns are the user's connections (P4-07); nil has none.
+	Conns Connections
+	// SearchProvider, when set, says whether a search provider is set up,
+	// which a web.search with source web needs (SPEC 6.5); nil doesn't
+	// check (P4-06).
+	SearchProvider func() bool
+	// Model, when set, checks a model an llm step names: a model alias of
+	// config.yaml, or a provider's model, with "" when it can be used and
+	// else why not. nil doesn't check (P4-08 sets it in ForProject).
+	Model func(name string) string
 }
 
 // View checks a view. The view is nil when the config doesn't load; err
@@ -50,8 +63,10 @@ func (v *Validator) Page(ctx context.Context, src []byte) (*Page, Result, error)
 	return out, r.result(), r.err
 }
 
-// Config checks a view or a page: a config with no type is a page, unless
-// it has a query or fields and no rows. parsed is a *View or a *Page; kind is "" when the config doesn't
+// Config checks a view, a page or a pipeline: a config with a field only
+// pipelines have and no type or rows is a pipeline (isPipeline); one with
+// no type is a page, unless it has a query or fields and no rows. parsed
+// is a *View, a *Page or a *Pipeline; kind is "" when the config doesn't
 // load.
 func (v *Validator) Config(ctx context.Context, src []byte) (kind store.ConfigKind, parsed any, res Result, err error) {
 	r := v.newRun(ctx, "")
@@ -59,9 +74,14 @@ func (v *Validator) Config(ctx context.Context, src []byte) (kind store.ConfigKi
 	if !ok {
 		return "", nil, r.result(), nil
 	}
+	m := d.value.(map[string]any)
+	if isPipeline(m) {
+		r.kind = store.KindPipeline
+		p := r.pipeline(d.value)
+		return store.KindPipeline, p, r.result(), r.err
+	}
 	// A config without a type is a page when it has rows, or when it has
 	// nothing only a view has, as a page with its rows misspelled.
-	m := d.value.(map[string]any)
 	_, rows := m["rows"]
 	_, typ := m["type"]
 	_, query := m["query"]
@@ -78,13 +98,20 @@ func (v *Validator) Config(ctx context.Context, src []byte) (kind store.ConfigKi
 
 // run is one check of one config.
 type run struct {
-	ctx  context.Context
-	reg  *Registry
-	env  Env
-	kind store.ConfigKind
-	doc  *doc
-	res  Result
-	err  error // the first failure of the project; the check goes on without it
+	ctx   context.Context
+	reg   *Registry
+	env   Env
+	cat   *Catalog
+	conns Connections
+	srch  func() bool
+	model func(string) string
+	kind  store.ConfigKind
+	src   []byte
+	doc   *doc
+	res   Result
+	err   error // the first failure of the project; the check goes on without it
+
+	hosts map[string]bool // a pipeline's literal hosts (step 8)
 
 	schemaPaths []string // where the schemas found errors; Go's issues under them are dropped
 
@@ -99,8 +126,9 @@ type run struct {
 
 // saved is a saved config as the checks see it.
 type saved struct {
-	cfg  store.Config
-	view *View // a view's parse; nil when it doesn't parse
+	cfg      store.Config
+	view     *View     // a view's parse; nil when it doesn't parse
+	pipeline *Pipeline // a pipeline's parse
 }
 
 // prepared is a query's SQL check.
@@ -114,12 +142,17 @@ func (v *Validator) newRun(ctx context.Context, kind store.ConfigKind) *run {
 	if reg == nil {
 		reg = Default
 	}
-	return &run{ctx: ctx, reg: reg, env: v.Env, kind: kind,
+	cat := v.Steps
+	if cat == nil {
+		cat = Steps
+	}
+	return &run{ctx: ctx, reg: reg, env: v.Env, cat: cat, conns: v.Conns, srch: v.SearchProvider, model: v.Model, kind: kind,
 		configs: map[string]*saved{}, ids: map[store.ConfigKind][]string{},
-		tables: map[string]*store.Table{}, queries: map[string]*prepared{}}
+		tables: map[string]*store.Table{}, queries: map[string]*prepared{}, hosts: map[string]bool{}}
 }
 
 func (r *run) load(src []byte) (*doc, bool) {
+	r.src = src
 	d, err := load(src)
 	if err != nil {
 		var le *loadError
@@ -157,6 +190,11 @@ func (r *run) result() Result {
 	for k := range out.Issues {
 		out.Issues[k].schema = false
 	}
+	out.Hosts = nil
+	for h := range r.hosts {
+		out.Hosts = append(out.Hosts, h)
+	}
+	slices.Sort(out.Hosts)
 	return out
 }
 
@@ -176,11 +214,17 @@ func (r *run) add(step Step, ptr string, key, warning bool, msg string) {
 
 // schema checks v, at base in the config, against s.
 func (r *run) schema(s *jsonschema.Schema, v any, base string) bool {
+	return r.schemaStep(s, v, base, StepParse)
+}
+
+// schemaStep is schema with the issues reported as step's: a pipeline
+// step's with is step 2's (SPEC 10).
+func (r *run) schemaStep(s *jsonschema.Schema, v any, base string, step Step) bool {
 	issues := checkSchema(s, v)
 	for _, i := range issues {
 		p := base + i.ptr
 		at := r.doc.at(p, i.key)
-		r.res.Issues = append(r.res.Issues, Issue{Step: StepParse, Path: p, Line: at.line, Col: at.col, Msg: i.msg, schema: true})
+		r.res.Issues = append(r.res.Issues, Issue{Step: step, Path: p, Line: at.line, Col: at.col, Msg: i.msg, schema: true})
 		r.schemaPaths = append(r.schemaPaths, p)
 	}
 	return len(issues) == 0
@@ -246,7 +290,7 @@ func (r *run) commonView(c *Check, v *View) {
 	r.checkFilters(c, "/filters", v.Filters, params)
 	for i, a := range v.Actions {
 		if a.RunPipeline != "" {
-			c.Pipeline(Ptr("actions", i, "run_pipeline"), a.RunPipeline)
+			c.RunButton(Ptr("actions", i, "run_pipeline"), a.RunPipeline)
 		}
 	}
 	if v.Query == "" {
@@ -256,7 +300,8 @@ func (r *run) commonView(c *Check, v *View) {
 	r.bindings(c, v)
 }
 
-// checkID checks the config's id, and that the other kind doesn't have it.
+// checkID checks the config's id, and that no config of another kind has
+// it.
 func (r *run) checkID(id string) {
 	if id == "" {
 		return
@@ -265,12 +310,14 @@ func (r *run) checkID(id string) {
 		r.add(StepParse, "/id", false, false, fmt.Sprintf("an ID is 1 to %d letters, digits, _ or -, starting with a letter or digit", store.MaxConfigID))
 		return
 	}
-	other := store.KindPage
-	if r.kind == store.KindPage {
-		other = store.KindView
-	}
-	if s := r.saved(other, id); s != nil {
-		r.add(StepReferences, "/id", false, false, fmt.Sprintf("a %s has the ID %s; views and pages share their IDs, so choose another", other, s.cfg.ID))
+	for _, other := range store.ConfigKinds {
+		if other == r.kind {
+			continue
+		}
+		if s := r.saved(other, id); s != nil {
+			r.add(StepReferences, "/id", false, false, fmt.Sprintf("a %s has the ID %s; views, pages and pipelines share their IDs, so choose another", other, s.cfg.ID))
+			return
+		}
 	}
 }
 
@@ -519,7 +566,7 @@ func (r *run) target(c *Check, base, what, pipeline, page, form string) {
 	}
 	switch {
 	case pipeline != "":
-		c.Pipeline(base+"/run_pipeline", pipeline)
+		c.RunButton(base+"/run_pipeline", pipeline)
 	case page != "":
 		c.PageRef(base+"/open_page", page)
 	case form != "":
@@ -548,8 +595,11 @@ func (r *run) saved(kind store.ConfigKind, id string) *saved {
 		return nil
 	}
 	s := &saved{cfg: cfg}
-	if cfg.Kind == store.KindView {
+	switch cfg.Kind {
+	case store.KindView:
 		s.view, _ = ParseView(r.reg, []byte(cfg.YAML))
+	case store.KindPipeline:
+		s.pipeline, _ = ParsePipeline([]byte(cfg.YAML))
 	}
 	r.configs[k] = s
 	return s

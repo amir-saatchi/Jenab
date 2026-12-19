@@ -16,6 +16,7 @@ const (
 	userMemoryItem    = "_jenab_user_memory" // store.UserMemoryItem; key the section
 	viewItem          = "_jenab_views"       // key view:<id>
 	pageItem          = "_jenab_pages"       // key page:<id>
+	pipelineItem      = "_jenab_pipelines"   // key pipeline:<id>
 	linkItem          = "_jenab_links"       // key link:<id>; the conflict's Name names it
 )
 
@@ -65,6 +66,8 @@ func ItemName(it store.UndoItem) string {
 		return "the view " + Isolate(strings.TrimPrefix(it.Key, "view:"))
 	case it.Table == pageItem:
 		return "the page " + Isolate(strings.TrimPrefix(it.Key, "page:"))
+	case it.Table == pipelineItem:
+		return "the pipeline " + Isolate(strings.TrimPrefix(it.Key, "pipeline:"))
 	case it.Table == linkItem:
 		return "a saved link"
 	case it.Key == "":

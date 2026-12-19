@@ -131,3 +131,13 @@ func IsSQLiteError(err error) bool {
 	var se *sqlite.Error
 	return errors.As(err, &se)
 }
+
+// PrepareWrite is ProjectDB.PrepareWrite in the migration's transaction,
+// against the schema after its steps.
+func (t *DependentTx) PrepareWrite(q string) error {
+	stmt, err := t.tx.PrepareContext(t.ctx, q)
+	if err != nil {
+		return err
+	}
+	return stmt.Close()
+}

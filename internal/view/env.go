@@ -74,3 +74,23 @@ func (e ProjectEnv) Object(ctx context.Context, key string) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// WritePreparer is an Env that can prepare a write a pipeline step runs,
+// without running it, so SQLite checks it as it will run (P4-02). An Env
+// without it checks the step's condition as a SELECT's only.
+type WritePreparer interface {
+	PrepareWrite(ctx context.Context, q string) error
+}
+
+func (e ProjectEnv) PrepareWrite(ctx context.Context, q string) error {
+	return e.DB.PrepareWrite(ctx, q)
+}
+
+// ForProject is the validator of the open project db: the one the config
+// tools save with and the project card marks broken configs with, so they
+// agree. P4-06, P4-07 and P4-08 set its search provider, connections and
+// model check here, once (Validator.SearchProvider, Conns, Model); until
+// then it has none of them.
+func ForProject(db *store.ProjectDB) *Validator {
+	return &Validator{Env: ProjectEnv{DB: db}}
+}

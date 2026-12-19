@@ -165,10 +165,19 @@ func cid(s string) map[string]string { return map[string]string{"id": s} }
 func TestConfigToolSpecs(t *testing.T) {
 	for _, tl := range ConfigTools() {
 		s := tl.Spec()
-		if s.Areas != Views || s.When != WhenTables {
+		// A pipeline may only fetch and notify, so save_pipeline needs no
+		// table.
+		areas, when := Views, WhenTables
+		switch s.Name {
+		case "save_pipeline":
+			areas, when = Pipelines, 0
+		case "validate", "read_config", "delete_config":
+			when = WhenTables | WhenConfigs
+		}
+		if s.Areas != areas || s.When != when {
 			t.Errorf("%s: areas %v, when %v", s.Name, s.Areas, s.When)
 		}
-		wantWrite := s.Name == "save_view" || s.Name == "save_page" || s.Name == "delete_config"
+		wantWrite := s.Name == "save_view" || s.Name == "save_page" || s.Name == "save_pipeline" || s.Name == "delete_config"
 		if (s.Effects == WritesDB) != wantWrite || (!wantWrite && s.Effects != ReadsDB) {
 			t.Errorf("%s: effects %v", s.Name, s.Effects)
 		}
@@ -258,7 +267,7 @@ func TestValidate(t *testing.T) {
 func TestReadConfig(t *testing.T) {
 	ct := newConfigTurn(t)
 	msg := ct.fail(t, "read_config", cid("btc_price_chart"))
-	contains(t, msg, `No view or page "btc_price_chart": the project has none saved.`)
+	contains(t, msg, `No view, page or pipeline "btc_price_chart": the project has none saved.`)
 	ct.ok(t, "save_view", cfg(chartYAML))
 	ct.ok(t, "save_page", cfg(pageYAML))
 	r := ct.ok(t, "read_config", cid("btc_price_chart"))
@@ -270,7 +279,7 @@ func TestReadConfig(t *testing.T) {
 		t.Errorf("read: %q", r.Text)
 	}
 	msg = ct.fail(t, "read_config", cid("btc"))
-	contains(t, msg, `No view or page "btc". Saved: btc_price_chart, bitcoin.`)
+	contains(t, msg, `No view, page or pipeline "btc". Saved: btc_price_chart, bitcoin.`)
 }
 
 func TestOpenPage(t *testing.T) {
@@ -306,7 +315,7 @@ func TestOpenPage(t *testing.T) {
 	msg = ct.fail(t, "open_page", cid("btc_price_chart"))
 	contains(t, msg, "btc_price_chart is a view, not a page")
 	msg = ct.fail(t, "open_page", cid("nope"))
-	contains(t, msg, `No view or page "nope"`)
+	contains(t, msg, `No view, page or pipeline "nope"`)
 }
 
 func TestDeleteConfig(t *testing.T) {
@@ -332,7 +341,7 @@ rows:
 	msg = ct.fail(t, "delete_config", cid("bitcoin"))
 	contains(t, msg, "Not deleted: the page bitcoin is used by page keywords.")
 	msg = ct.fail(t, "delete_config", cid("gone"))
-	contains(t, msg, `No view or page "gone"`)
+	contains(t, msg, `No view, page or pipeline "gone"`)
 
 	// A page nothing uses is deleted, with its chip; then its views are free.
 	r := ct.ok(t, "delete_config", cid("keywords"))

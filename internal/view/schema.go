@@ -42,12 +42,21 @@ func schemaFile(name string) []byte {
 	return b
 }
 
+// PipelineDefsURL is the pipeline schema, whose definitions a step's
+// input schema may $ref, as "pipeline.json#/$defs/int": a value of a type
+// or an expression in its place.
+const PipelineDefsURL = schemaBase + "pipeline.json"
+
 // compileSchema compiles a unit's schema, src, under the $id url, with the
-// definitions added.
+// definitions added, and the custom formats cron, iana-tz and go-duration
+// (SPEC 10).
 func compileSchema(url string, src []byte) (*jsonschema.Schema, error) {
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
 	c.AssertFormat()
+	for _, f := range customFormats {
+		c.RegisterFormat(f)
+	}
 	defs, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaFile("defs.json")))
 	if err != nil {
 		return nil, err
@@ -55,11 +64,21 @@ func compileSchema(url string, src []byte) (*jsonschema.Schema, error) {
 	if err := c.AddResource(DefsURL, defs); err != nil {
 		return nil, err
 	}
+	pdefs, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaFile("pipeline.json")))
+	if err != nil {
+		return nil, err
+	}
+	if url != PipelineDefsURL {
+		if err := c.AddResource(PipelineDefsURL, pdefs); err != nil {
+			return nil, err
+		}
+	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
 	if err != nil {
 		return nil, fmt.Errorf("view: schema %s: %w", url, err)
 	}
 	rawSchemas.Store(DefsURL, defs)
+	rawSchemas.Store(PipelineDefsURL, pdefs)
 	if url != DefsURL {
 		if err := c.AddResource(url, doc); err != nil {
 			return nil, err
@@ -100,9 +119,20 @@ func flatten(e *jsonschema.ValidationError, out *[]schemaIssue) {
 	ptr := pointer(e.InstanceLocation)
 	switch k := e.ErrorKind.(type) {
 	case *kind.AnyOf, *kind.OneOf:
+		// A choice of a value or an expression in its place says the
+		// value's problem, and that an expression would do.
 		var alts []schemaIssue
+		orExpr := false
 		for _, c := range e.Causes {
+			if exprChoice(c) {
+				orExpr = true
+				continue
+			}
 			flatten(c, &alts)
+		}
+		if len(alts) == 0 && orExpr {
+			*out = append(*out, schemaIssue{ptr, false, "is not an expression ${{ … }}"})
+			return
 		}
 		if len(alts) == 0 { // oneOf matched more than one
 			*out = append(*out, schemaIssue{ptr, false, k.LocalizedString(printer)})
@@ -116,7 +146,15 @@ func flatten(e *jsonschema.ValidationError, out *[]schemaIssue) {
 				parts = append(parts, a.msg)
 			}
 		}
-		*out = append(*out, schemaIssue{ptr, false, "must be one of these: " + strings.Join(dedupe(parts), "; or ")})
+		parts = dedupe(parts)
+		msg := "must be one of these: " + strings.Join(parts, "; or ")
+		if len(parts) == 1 {
+			msg = parts[0]
+		}
+		if orExpr {
+			msg += ", or an expression ${{ … }}"
+		}
+		*out = append(*out, schemaIssue{ptr, false, msg})
 		return
 	case *kind.AdditionalProperties:
 		known := knownFields(e.SchemaURL)
@@ -192,6 +230,21 @@ func flatten(e *jsonschema.ValidationError, out *[]schemaIssue) {
 	for _, c := range e.Causes {
 		flatten(c, out)
 	}
+}
+
+// exprChoice reports whether e is the failed choice of an expression in a
+// value's place: pipeline.json's expr.
+func exprChoice(e *jsonschema.ValidationError) bool {
+	if strings.HasSuffix(e.SchemaURL, "pipeline.json#/$defs/expr") {
+		return true
+	}
+	for _, c := range e.Causes {
+		// Only a $ref at the same value, not a choice deeper in it.
+		if len(c.InstanceLocation) == len(e.InstanceLocation) && exprChoice(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // jsonText writes a value as a config would: null, not <nil>.

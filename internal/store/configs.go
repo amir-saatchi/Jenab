@@ -17,28 +17,31 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Views and pages (SPEC 5) are configs: the YAML the agent wrote, kept as
-// written, comments too, with a revision. Each save and delete is one
+// Views, pages (SPEC 5) and pipelines (6) are configs: the YAML the agent
+// wrote, kept as written, comments too, with a revision. Each save and delete is one
 // change with its row entry, so Undo turn, rewind's Undo changes and the
 // conflict check cover them as they do memory sections (SPEC 2.5, 2.6).
 // The store doesn't read the YAML: a config is validated before it is
 // saved (P3-02), and the caller gives its type and title.
 
-// ConfigKind is a view or a page.
+// ConfigKind is a view, a page or a pipeline.
 type ConfigKind string
 
 const (
-	KindView ConfigKind = "view"
-	KindPage ConfigKind = "page"
+	KindView     ConfigKind = "view"
+	KindPage     ConfigKind = "page"
+	KindPipeline ConfigKind = "pipeline"
 )
 
-// ConfigKinds are the kinds, in the order lists give them.
-var ConfigKinds = []ConfigKind{KindView, KindPage}
+// ConfigKinds are the kinds, in the order lists give them. They share
+// their IDs: read_config and delete_config take an ID alone (SPEC 8.1).
+var ConfigKinds = []ConfigKind{KindView, KindPage, KindPipeline}
 
 // The tables of the kinds, and their UndoItem tables.
 const (
-	viewTable = "_jenab_views"
-	pageTable = "_jenab_pages"
+	viewTable     = "_jenab_views"
+	pageTable     = "_jenab_pages"
+	pipelineTable = "_jenab_pipelines"
 )
 
 func (k ConfigKind) table() string {
@@ -47,15 +50,21 @@ func (k ConfigKind) table() string {
 		return viewTable
 	case KindPage:
 		return pageTable
+	case KindPipeline:
+		return pipelineTable
 	}
 	return ""
 }
 
-func (k ConfigKind) other() ConfigKind {
-	if k == KindView {
-		return KindPage
+// others are the kinds other than k, which can't have its IDs.
+func (k ConfigKind) others() []ConfigKind {
+	var out []ConfigKind
+	for _, o := range ConfigKinds {
+		if o != k {
+			out = append(out, o)
+		}
 	}
-	return KindView
+	return out
 }
 
 // configTables is project.db format step 6: views and pages (SPEC 2.2,
@@ -82,30 +91,51 @@ var configTables = execAll(
 	) WITHOUT ROWID`,
 )
 
-// Config is a saved view or page. A deleted one has YAML "".
+// pipelineTables is project.db format step 9: pipelines (SPEC 2.2, 6.10,
+// P4-02), kept as views and pages are, with the Pause schedule flag. A
+// pipeline's type is "pipeline" and its title its description.
+var pipelineTables = execAll(
+	`CREATE TABLE _jenab_pipelines (
+		id         TEXT PRIMARY KEY,
+		type       TEXT NOT NULL,
+		title      TEXT NOT NULL,
+		config     TEXT NOT NULL,
+		revision   INTEGER NOT NULL,
+		updated_at TEXT NOT NULL,
+		updated_by TEXT NOT NULL,
+		paused     INTEGER NOT NULL DEFAULT 0
+	) WITHOUT ROWID`,
+)
+
+// Config is a saved view, page or pipeline. A deleted one has YAML "".
 type Config struct {
 	Kind ConfigKind `json:"kind"`
 	ID   string     `json:"id"`
 	// Type is a view's type (table, chart, stat, form, …); a page's is
-	// "page".
-	Type      string    `json:"type"`
+	// "page", a pipeline's "pipeline".
+	Type string `json:"type"`
+	// Title is a view's or a page's title, and a pipeline's description.
 	Title     string    `json:"title"`
 	YAML      string    `json:"yaml"` // as the agent wrote it
 	Revision  int       `json:"revision"`
 	UpdatedAt time.Time `json:"updated_at"`
 	UpdatedBy id.Source `json:"updated_by"` // who wrote it last
+	// Paused is a pipeline's Pause schedule flag (SPEC 6.10): scheduled
+	// and catch-up runs wait until it is cleared; manual runs still run.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // Live reports whether the config is there, not deleted.
 func (c Config) Live() bool { return c.YAML != "" }
 
-// Target is the config's change-log target, view:<id> or page:<id>.
+// Target is the config's change-log target, view:<id>, page:<id> or
+// pipeline:<id>.
 func (c Config) Target() string { return ConfigTarget(c.Kind, c.ID) }
 
 // ConfigTarget is a config's change-log target (SPEC 2.5).
 func ConfigTarget(kind ConfigKind, cid string) string { return string(kind) + ":" + cid }
 
-// ParseConfigTarget splits a target view:<id> or page:<id>.
+// ParseConfigTarget splits a target view:<id>, page:<id> or pipeline:<id>.
 func ParseConfigTarget(target string) (ConfigKind, string, bool) {
 	k, cid, ok := strings.Cut(target, ":")
 	if !ok || cid == "" || ConfigKind(k).table() == "" {
@@ -132,26 +162,27 @@ func changeOf(c Config) ConfigChange {
 	return ConfigChange{Kind: c.Kind, ID: c.ID, Op: op, Revision: c.Revision}
 }
 
-// ConfigSave is a save of one config, already validated.
+// ConfigSave is a save of one config, already validated. A pipeline's
+// save keeps its Pause schedule flag.
 type ConfigSave struct {
 	Kind  ConfigKind
 	ID    string
-	Type  string // a view's type; ignored for a page
-	Title string
+	Type  string // a view's type; ignored for a page and a pipeline
+	Title string // a pipeline's description
 	YAML  string
 	// Expected is the revision the writer read, to refuse a stale save;
 	// 0 saves over whatever is there.
 	Expected int
 	Source   id.Source
 	// Check, when set, runs in the save's transaction with every live
-	// view and page, before the write: an error refuses the save, wrapped
+	// view, page and pipeline, before the write: an error refuses the save, wrapped
 	// in ErrInvalid. It checks what the config refers to (P3-03), which
 	// may have gone since it was validated.
 	Check func(all []Config) error
 }
 
-// ConfigDelete is a delete of one config. Kind "" finds the view or the
-// page with the ID, as delete_config(id) does (SPEC 8.1).
+// ConfigDelete is a delete of one config. Kind "" finds the view, page or
+// pipeline with the ID, as delete_config(id) does (SPEC 8.1).
 type ConfigDelete struct {
 	Kind     ConfigKind
 	ID       string
@@ -168,10 +199,10 @@ type ConfigWrite struct {
 }
 
 var (
-	// ErrConfigIDTaken is a save of a view with a page's ID, or the
-	// reverse: delete_config and read_config take an ID alone, so views and
-	// pages share their IDs. It matches ErrInvalid.
-	ErrConfigIDTaken = errors.New("store: a view or a page already has this ID")
+	// ErrConfigIDTaken is a save of a config with the ID of one of
+	// another kind: delete_config and read_config take an ID alone, so
+	// views, pages and pipelines share their IDs. It matches ErrInvalid.
+	ErrConfigIDTaken = errors.New("store: a view, page or pipeline already has this ID")
 )
 
 // ConfigConflictError is a save or a delete whose expected revision is
@@ -197,7 +228,7 @@ const MaxConfigID = 64
 // given; P3-02 should normalize the YAML's id the same way.
 func NormConfigID(cid string) string { return norm.NFC.String(cid) }
 
-// CheckConfigID checks a view's or a page's ID: 1 to 64 letters, digits,
+// CheckConfigID checks a config's ID: 1 to 64 letters, digits,
 // _ or -, starting with a letter or digit.
 func CheckConfigID(cid string) error {
 	if utf8.RuneCountInString(cid) > MaxConfigID || !configID.MatchString(cid) {
@@ -208,11 +239,20 @@ func CheckConfigID(cid string) error {
 
 const configCols = "id, type, title, config, revision, updated_at, updated_by"
 
+// cols are the columns a config of kind is read from: a pipeline's has
+// its paused flag, the others 0 in its place.
+func (k ConfigKind) cols() string {
+	if k == KindPipeline {
+		return configCols + ", paused"
+	}
+	return configCols + ", 0"
+}
+
 func scanConfig(kind ConfigKind) func(*sql.Rows) (Config, error) {
 	return func(r *sql.Rows) (Config, error) {
 		c := Config{Kind: kind}
 		var at string
-		if err := r.Scan(&c.ID, &c.Type, &c.Title, &c.YAML, &c.Revision, &at, &c.UpdatedBy); err != nil {
+		if err := r.Scan(&c.ID, &c.Type, &c.Title, &c.YAML, &c.Revision, &at, &c.UpdatedBy, &c.Paused); err != nil {
 			return c, err
 		}
 		var err error
@@ -223,7 +263,7 @@ func scanConfig(kind ConfigKind) func(*sql.Rows) (Config, error) {
 
 // configIn reads one config's row, a deleted one too; nil if it never was.
 func configIn(tx *sql.Tx, kind ConfigKind, cid string) (*Config, error) {
-	cs, err := queryTx(tx, "SELECT "+configCols+" FROM "+kind.table()+" WHERE id = ?", []any{cid}, scanConfig(kind))
+	cs, err := queryTx(tx, "SELECT "+kind.cols()+" FROM "+kind.table()+" WHERE id = ?", []any{cid}, scanConfig(kind))
 	if err != nil || len(cs) == 0 {
 		return nil, err
 	}
@@ -255,10 +295,17 @@ func ConfigsTx(tx *sql.Tx, kind ConfigKind) ([]Config, error) {
 	if kind.table() == "" {
 		return nil, fault("%w: unknown config kind %q", ErrInvalid, kind)
 	}
-	return queryTx(tx, "SELECT "+configCols+" FROM "+kind.table()+" WHERE config <> '' ORDER BY id", nil, scanConfig(kind))
+	return queryTx(tx, "SELECT "+kind.cols()+" FROM "+kind.table()+" WHERE config <> '' ORDER BY id", nil, scanConfig(kind))
 }
 
 func putConfig(tx *sql.Tx, c Config) error {
+	if c.Kind == KindPipeline {
+		_, err := tx.Exec(`INSERT INTO `+pipelineTable+` (`+configCols+`, paused) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET type = excluded.type, title = excluded.title, config = excluded.config,
+				revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by, paused = excluded.paused`,
+			c.ID, c.Type, c.Title, c.YAML, c.Revision, formatTime(c.UpdatedAt), string(c.UpdatedBy), c.Paused)
+		return err
+	}
 	_, err := tx.Exec(`INSERT INTO `+c.Kind.table()+` (`+configCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET type = excluded.type, title = excluded.title, config = excluded.config,
 			revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
@@ -301,7 +348,7 @@ func sameConfig(cur, rev *Config) bool {
 	if !a.Live() || !b.Live() {
 		return a.Live() == b.Live()
 	}
-	return a.YAML == b.YAML && a.Type == b.Type && a.Title == b.Title
+	return a.YAML == b.YAML && a.Type == b.Type && a.Title == b.Title && a.Paused == b.Paused
 }
 
 // configKind is the row entry kind of a change from before to after.
@@ -345,7 +392,7 @@ func writeConfig(tx *sql.Tx, cur *Config, next Config, op string) (ConfigWrite, 
 }
 
 // SaveConfigTx saves s in tx with its change-log entry: target
-// view:<id> or page:<id>, op save, before and after the revisions. It is
+// view:<id>, page:<id> or pipeline:<id>, op save, before and after the revisions. It is
 // ProjectDB.SaveConfig inside a transaction the caller holds, such as a
 // migration updating its dependents (SPEC 7.5); the caller publishes the
 // change after the commit.
@@ -360,8 +407,8 @@ func SaveConfigTx(tx *sql.Tx, s ConfigSave) (ConfigWrite, error) {
 	if err := CheckConfigID(s.ID); err != nil {
 		return ConfigWrite{}, err
 	}
-	if s.Kind == KindPage {
-		s.Type = string(KindPage)
+	if s.Kind == KindPage || s.Kind == KindPipeline {
+		s.Type = string(s.Kind)
 	}
 	switch {
 	case strings.TrimSpace(s.YAML) == "":
@@ -378,7 +425,7 @@ func SaveConfigTx(tx *sql.Tx, s ConfigSave) (ConfigWrite, error) {
 	if err := checkExpected(s.Kind, s.ID, cur, s.Expected); err != nil {
 		return ConfigWrite{}, err
 	}
-	other, err := liveIn(tx, s.Kind.other(), s.ID)
+	other, err := liveOther(tx, s.Kind, s.ID)
 	if err != nil {
 		return ConfigWrite{}, err
 	}
@@ -390,12 +437,73 @@ func SaveConfigTx(tx *sql.Tx, s ConfigSave) (ConfigWrite, error) {
 	}
 	next := Config{Kind: s.Kind, ID: s.ID, Type: s.Type, Title: s.Title, YAML: s.YAML, Revision: 1, UpdatedAt: now(), UpdatedBy: s.Source}
 	if cur != nil {
+		// A save keeps the flag of the pipeline it replaces; one saved
+		// again after its delete starts with its schedule on.
+		next.Paused = cur.Live() && cur.Paused
 		if sameConfig(cur, &next) {
 			return ConfigWrite{Config: *cur}, nil
 		}
 		next.Revision = cur.Revision + 1
 	}
 	return writeConfig(tx, cur, next, "save")
+}
+
+// liveOther is the live config with the ID of a kind other than kind, or
+// nil: the kinds share their IDs.
+func liveOther(tx *sql.Tx, kind ConfigKind, cid string) (*Config, error) {
+	for _, k := range kind.others() {
+		c, err := liveIn(tx, k, cid)
+		if err != nil || c != nil {
+			return c, err
+		}
+	}
+	return nil, nil
+}
+
+// PipelinePause sets or clears a pipeline's Pause schedule flag (SPEC
+// 6.10).
+type PipelinePause struct {
+	ID       string
+	Paused   bool
+	Expected int // as in ConfigSave
+	Source   id.Source
+}
+
+// setPausedTx sets the flag in tx with its change-log entry, op pause or
+// resume. The pipeline's revision goes up, as for any change to it. A
+// pipeline that isn't there is ErrNotFound; one already so writes nothing.
+func setPausedTx(tx *sql.Tx, s PipelinePause) (ConfigWrite, error) {
+	if err := checkSource(s.Source); err != nil {
+		return ConfigWrite{}, err
+	}
+	s.ID = NormConfigID(s.ID)
+	cur, err := liveIn(tx, KindPipeline, s.ID)
+	if err != nil {
+		return ConfigWrite{}, err
+	}
+	if cur == nil {
+		return ConfigWrite{}, fmt.Errorf("%w: no pipeline %q", ErrNotFound, s.ID)
+	}
+	if err := checkExpected(KindPipeline, cur.ID, cur, s.Expected); err != nil {
+		return ConfigWrite{}, err
+	}
+	if cur.Paused == s.Paused {
+		return ConfigWrite{Config: *cur}, nil
+	}
+	next := *cur
+	next.Paused, next.Revision, next.UpdatedAt, next.UpdatedBy = s.Paused, cur.Revision+1, now(), s.Source
+	op := "resume"
+	if s.Paused {
+		op = "pause"
+	}
+	return writeConfig(tx, cur, next, op)
+}
+
+// SetPipelinePaused pauses or resumes a pipeline's schedule as an
+// interactive write with its change-log entry, so Undo turn and rewind
+// revert it as they revert a save.
+func (p *ProjectDB) SetPipelinePaused(ctx context.Context, s PipelinePause) (ConfigWrite, error) {
+	return doThen(ctx, p.DB, limit.Interactive, func(tx *sql.Tx) (ConfigWrite, error) { return setPausedTx(tx, s) }, p.configWritten)
 }
 
 // deleteConfigTx deletes a live config in tx with its change-log entry,
@@ -413,7 +521,7 @@ func deleteConfigTx(tx *sql.Tx, d ConfigDelete) (ConfigWrite, error) {
 		return ConfigWrite{}, err
 	}
 	if cur == nil {
-		what := "view or page"
+		what := "view, page or pipeline"
 		if d.Kind != "" {
 			what = string(d.Kind)
 		}
@@ -426,11 +534,11 @@ func deleteConfigTx(tx *sql.Tx, d ConfigDelete) (ConfigWrite, error) {
 		return ConfigWrite{}, err
 	}
 	next := *cur
-	next.YAML, next.Revision, next.UpdatedAt, next.UpdatedBy = "", cur.Revision+1, now(), d.Source
+	next.YAML, next.Paused, next.Revision, next.UpdatedAt, next.UpdatedBy = "", false, cur.Revision+1, now(), d.Source
 	return writeConfig(tx, cur, next, "delete")
 }
 
-// checkConfigs runs check, if any, on the live views and pages in tx. Its
+// checkConfigs runs check, if any, on the live configs of every kind in tx. Its
 // error is wrapped in ErrInvalid, so the writer goes on.
 func checkConfigs(tx *sql.Tx, check func([]Config) error) error {
 	if check == nil {
@@ -450,16 +558,16 @@ func checkConfigs(tx *sql.Tx, check func([]Config) error) error {
 	return nil
 }
 
-// SaveConfig saves a view or a page as an interactive write with its
+// SaveConfig saves a view, page or pipeline as an interactive write with its
 // change-log entry (SPEC 2.5, 7.3). A stale s.Expected fails with a
-// *ConfigConflictError, an ID the other kind has with ErrConfigIDTaken. A
+// *ConfigConflictError, an ID another kind has with ErrConfigIDTaken. A
 // save of what is there already writes nothing. A deleted config saved
 // again goes on from its revision.
 func (p *ProjectDB) SaveConfig(ctx context.Context, s ConfigSave) (ConfigWrite, error) {
 	return doThen(ctx, p.DB, limit.Interactive, func(tx *sql.Tx) (ConfigWrite, error) { return SaveConfigTx(tx, s) }, p.configWritten)
 }
 
-// DeleteConfig deletes a view or a page, as SaveConfig saves one, with op
+// DeleteConfig deletes a config, as SaveConfig saves one, with op
 // delete. Its row stays with no config, so its revision goes on.
 func (p *ProjectDB) DeleteConfig(ctx context.Context, d ConfigDelete) (ConfigWrite, error) {
 	return doThen(ctx, p.DB, limit.Interactive, func(tx *sql.Tx) (ConfigWrite, error) { return deleteConfigTx(tx, d) }, p.configWritten)
@@ -489,6 +597,23 @@ func (p *ProjectDB) Config(ctx context.Context, kind ConfigKind, cid string) (Co
 			return Config{}, fmt.Errorf("%w: no config %q", ErrNotFound, cid)
 		}
 		return *c, nil
+	})
+}
+
+// HasConfigs reports whether the project has a live view, page or
+// pipeline.
+func (p *ProjectDB) HasConfigs(ctx context.Context) (bool, error) {
+	return readTx(ctx, p.DB, func(tx *sql.Tx) (bool, error) {
+		for _, k := range ConfigKinds {
+			var n int
+			if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM " + k.table() + " WHERE config <> '')").Scan(&n); err != nil {
+				return false, err
+			}
+			if n != 0 {
+				return true, nil
+			}
+		}
+		return false, nil
 	})
 }
 
@@ -527,10 +652,11 @@ func (p *ProjectDB) configsChanged(cs []ConfigChange) {
 	}
 }
 
-// revertConfig puts a view or a page back as it was before the change c,
-// with a new revision, as revertMemory does a memory section: a first
-// save is deleted, a delete brings the config back. A config changed since
-// is a conflict; so is one whose ID the other kind took meanwhile.
+// revertConfig puts a config back as it was before the change c, with a
+// new revision, as revertMemory does a memory section: a first save is
+// deleted, a delete brings the config back, and a pipeline's pause is
+// taken back. A config changed since is a conflict; so is one whose ID
+// another kind took meanwhile.
 func (u *undoRun) revertConfig(c *undoChange) error {
 	kind, cid, ok := ParseConfigTarget(c.target)
 	if !ok {
@@ -556,7 +682,7 @@ func (u *undoRun) revertConfig(c *undoChange) error {
 		return nil
 	}
 	if want != nil && want.Live() {
-		other, err := liveIn(u.tx, kind.other(), cid)
+		other, err := liveOther(u.tx, kind, cid)
 		if err != nil {
 			return err
 		}
@@ -572,7 +698,7 @@ func (u *undoRun) revertConfig(c *undoChange) error {
 		next.Type, next.Title, next.Revision = cur.Type, cur.Title, cur.Revision+1
 	}
 	if want != nil && want.Live() {
-		next.Type, next.Title, next.YAML = want.Type, want.Title, want.YAML
+		next.Type, next.Title, next.YAML, next.Paused = want.Type, want.Title, want.YAML, want.Paused
 	}
 	if err := putConfig(u.tx, next); err != nil {
 		return err

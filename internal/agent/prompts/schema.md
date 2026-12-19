@@ -13,5 +13,5 @@ Rules:
 - Give no column a default that labels the old rows: the step's `value` labels them, and new rows set the column.
 - A table whose items come back on re-runs, such as listings found on the web, gets match columns (`match_on`): the columns that identify an item, such as title, organisation and date, not a link that may be missing or change.
 - Keep existing data unless the goal says to delete it. Move data before you drop what held it.
-- Every view or form that uses something you rename or drop goes in the same call, updated, in `updates`. Read its config with `read_config` and send the whole YAML, with your changes, as the config: `{"kind": "view", "id": "<its id>", "config": "<the whole YAML>"}`. Keep its id; change only what the migration breaks.
+- Every view, form or pipeline that uses something you rename or drop goes in the same call, updated, in `updates`. Read its config with `read_config` and send the whole YAML, with your changes, as the config: `{"kind": "view", "id": "<its id>", "config": "<the whole YAML>"}`, or `"kind": "pipeline"` for a pipeline. Keep its id; change only what the migration breaks.
 - If the goal can't be done, or is unclear in a way that changes the schema, don't call `apply_migration`. Answer in one or two sentences that say why; the main agent asks the user.

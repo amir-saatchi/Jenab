@@ -32,10 +32,10 @@ var dataTools = []string{"query", "describe_table", "insert"}
 // on the project's empty database.
 var schemaTools = []string{"request_schema_change", "apply_migration"}
 
-// configTools save, read and open views and pages (P3-03). A set that
+// configTools save, read and open views, pages and pipelines (P3-03). A set that
 // fakes one of them, or a data tool, gets none of the real ones, which
 // would work on the project's database beside the fakes.
-var configTools = []string{"save_view", "save_page", "validate", "read_config", "open_page", "delete_config"}
+var configTools = []string{"save_view", "save_page", "save_pipeline", "validate", "read_config", "open_page", "delete_config"}
 
 // tools are the run's tools: the real ones that need no network, with the
 // set's fakes in place of real ones of the same name.

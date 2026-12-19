@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/id"
@@ -62,7 +63,8 @@ func (s *ConfigService) List(ctx context.Context, p id.Project, kind store.Confi
 	if err := checkKind(kind, true); err != nil {
 		return nil, err
 	}
-	kinds := store.ConfigKinds
+	// Pipelines share the configs' IDs but aren't views or pages.
+	kinds := []store.ConfigKind{store.KindView, store.KindPage}
 	if kind != "" {
 		kinds = []store.ConfigKind{kind}
 	}
@@ -91,6 +93,9 @@ func (s *ConfigService) Read(ctx context.Context, p id.Project, kind store.Confi
 	}
 	err = open(ctx, s.projects, p, func(proj *project.Project) error {
 		c, err = proj.DB.Config(ctx, kind, cid)
+		if err == nil && kind == "" && c.Kind != store.KindView && c.Kind != store.KindPage {
+			c, err = store.Config{}, fmt.Errorf("%w: %s is a %s, not a view or page", store.ErrNotFound, c.ID, c.Kind)
+		}
 		return err
 	})
 	return c, err

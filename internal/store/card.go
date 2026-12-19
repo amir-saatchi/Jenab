@@ -36,12 +36,15 @@ const (
 )
 
 // ConfigRefs are what a saved config uses, as the card shows it (3.2): a
-// page's views, and a view's tables. Broken are a view's issues when it no
-// longer passes validation (P3-04); the card marks it with the first.
+// page's views, and a view's or a pipeline's tables. Broken are a view's
+// or a pipeline's issues when it no longer passes validation (P3-04); the
+// card marks it with the first. Trigger is a pipeline's, in a few words,
+// such as `schedule "0 8 * * *" (UTC), and manual`.
 type ConfigRefs struct {
-	Views  []string
-	Tables []string
-	Broken []string
+	Views   []string
+	Tables  []string
+	Broken  []string
+	Trigger string
 }
 
 // RefsFunc reads what a saved config uses, given the project's tables.
@@ -105,18 +108,21 @@ func (p *ProjectDB) CardWith(ctx context.Context, at time.Time, refs RefsFunc) (
 	})
 }
 
-// cardConfigs are the card's views and pages, and the views and forms
-// that use each table.
+// cardConfigs are the card's views, pages and pipelines, and the views,
+// forms and pipelines that use each table.
 type cardConfigs struct {
-	views, pages []Config
-	pageViews    map[string][]string // page ID → the views it shows
-	tableViews   map[string][]string // lower-case table → views that use it, forms aside
-	tableForms   map[string][]string // lower-case table → forms that use it
-	broken       map[string][]string // view ID → its issues, when it fails validation
+	views, pages, pipelines []Config
+	pageViews               map[string][]string // page ID → the views it shows
+	tableViews              map[string][]string // lower-case table → views that use it, forms aside
+	tableForms              map[string][]string // lower-case table → forms that use it
+	tablePipelines          map[string][]string // lower-case table → pipelines that use it
+	broken                  map[string][]string // view ID → its issues, when it fails validation
+	brokenPipelines         map[string][]string // pipeline ID → its issues
+	triggers                map[string]string   // pipeline ID → its trigger
 }
 
-// readCardConfigs reads the live views and pages in tx, and with refs
-// what each uses.
+// readCardConfigs reads the live views, pages and pipelines in tx, and
+// with refs what each uses.
 func readCardConfigs(tx *sql.Tx, tables []string, refs RefsFunc) (*cardConfigs, error) {
 	vs, err := ConfigsTx(tx, KindView)
 	if err != nil {
@@ -126,10 +132,26 @@ func readCardConfigs(tx *sql.Tx, tables []string, refs RefsFunc) (*cardConfigs, 
 	if err != nil {
 		return nil, err
 	}
-	c := &cardConfigs{views: vs, pages: ps, pageViews: map[string][]string{},
-		tableViews: map[string][]string{}, tableForms: map[string][]string{}, broken: map[string][]string{}}
+	pls, err := ConfigsTx(tx, KindPipeline)
+	if err != nil {
+		return nil, err
+	}
+	c := &cardConfigs{views: vs, pages: ps, pipelines: pls, pageViews: map[string][]string{},
+		tableViews: map[string][]string{}, tableForms: map[string][]string{}, tablePipelines: map[string][]string{},
+		broken: map[string][]string{}, brokenPipelines: map[string][]string{}, triggers: map[string]string{}}
 	if refs == nil {
 		return c, nil
+	}
+	for _, p := range pls {
+		r := refs(p, tables)
+		c.triggers[p.ID] = r.Trigger
+		if len(r.Broken) > 0 {
+			c.brokenPipelines[p.ID] = r.Broken
+		}
+		for _, t := range r.Tables {
+			k := strings.ToLower(t)
+			c.tablePipelines[k] = append(c.tablePipelines[k], p.ID)
+		}
 	}
 	for _, p := range ps {
 		c.pageViews[p.ID] = refs(p, tables).Views
@@ -151,7 +173,8 @@ func readCardConfigs(tx *sql.Tx, tables []string, refs RefsFunc) (*cardConfigs, 
 	return c, nil
 }
 
-// tableUsers ends table's line: the views and forms that use it.
+// tableUsers ends table's line: the views, forms and pipelines that use
+// it.
 func (c *cardConfigs) tableUsers(table string) string {
 	k := strings.ToLower(table)
 	s := ""
@@ -161,11 +184,15 @@ func (c *cardConfigs) tableUsers(table string) string {
 	if fs := c.tableForms[k]; len(fs) > 0 {
 		s += "; forms " + strings.Join(fs, ", ")
 	}
+	if ps := c.tablePipelines[k]; len(ps) > 0 {
+		s += "; pipelines " + strings.Join(ps, ", ")
+	}
 	return s
 }
 
-// full is the views and pages, each on a line with its title, a view's
-// type and a page's views; "" when the project has none.
+// full is the views, pages and pipelines, each on a line with its title,
+// a view's type, a page's views and a pipeline's trigger and description;
+// "" when the project has none.
 func (c *cardConfigs) full() string {
 	var b strings.Builder
 	if len(c.views) > 0 {
@@ -183,6 +210,28 @@ func (c *cardConfigs) full() string {
 			fmt.Fprintf(&b, "\n- %s: %s", p.ID, quoteName(p.Title))
 			if vs := c.pageViews[p.ID]; len(vs) > 0 {
 				b.WriteString("; views " + strings.Join(vs, ", "))
+			}
+		}
+	}
+	if len(c.pipelines) > 0 {
+		b.WriteString("\nPipelines:")
+		for _, p := range c.pipelines {
+			fmt.Fprintf(&b, "\n- %s", p.ID)
+			var about []string
+			if t := c.triggers[p.ID]; t != "" {
+				about = append(about, t)
+			}
+			if p.Paused {
+				about = append(about, "schedule paused by the user")
+			}
+			if p.Title != "" {
+				about = append(about, quoteName(p.Title))
+			}
+			if len(about) > 0 {
+				b.WriteString(": " + strings.Join(about, "; "))
+			}
+			if is := c.brokenPipelines[p.ID]; len(is) > 0 {
+				b.WriteString(" — broken: " + brokenIssue(is) + "; read_config shows it, save_pipeline fixes it")
 			}
 		}
 	}
@@ -215,10 +264,22 @@ func (c *cardConfigs) short() string {
 	if len(c.pages) > 0 {
 		s += fmt.Sprintf("\nPages (%d): %s.", len(c.pages), ids(c.pages))
 	}
+	if len(c.pipelines) > 0 {
+		s += fmt.Sprintf("\nPipelines (%d; read_config shows one): %s.", len(c.pipelines), ids(c.pipelines))
+		var broken []string
+		for _, p := range c.pipelines {
+			if len(c.brokenPipelines[p.ID]) > 0 {
+				broken = append(broken, p.ID)
+			}
+		}
+		if len(broken) > 0 {
+			s += "\nBroken pipelines (they fail validation; read_config shows one, save_pipeline fixes it): " + strings.Join(broken, ", ") + "."
+		}
+	}
 	return s
 }
 
-// cardIssueRunes is about the most of a broken view's issue the card
+// cardIssueRunes is about the most of a broken config's issue the card
 // shows.
 const cardIssueRunes = 200
 
@@ -235,15 +296,16 @@ func brokenIssue(issues []string) string {
 	return s
 }
 
-// ConfigStamp changes whenever a view or a page is saved, deleted, undone
-// or redone: it is the sum of their revisions, deleted ones' too, and
-// every such write raises one. The agent rebuilds the card when it
+// ConfigStamp changes whenever a view, page or pipeline is saved,
+// deleted, paused, undone or redone: it is the sum of their revisions,
+// deleted ones' too, and every such write raises one. The agent rebuilds the card when it
 // changes (P3-03).
 func (p *ProjectDB) ConfigStamp(ctx context.Context) (int64, error) {
 	return readTx(ctx, p.DB, func(tx *sql.Tx) (int64, error) {
 		var n int64
 		err := tx.QueryRowContext(ctx, `SELECT (SELECT coalesce(sum(revision), 0) FROM _jenab_views) +
-			(SELECT coalesce(sum(revision), 0) FROM _jenab_pages)`).Scan(&n)
+			(SELECT coalesce(sum(revision), 0) FROM _jenab_pages) +
+			(SELECT coalesce(sum(revision), 0) FROM _jenab_pipelines)`).Scan(&n)
 		return n, err
 	})
 }

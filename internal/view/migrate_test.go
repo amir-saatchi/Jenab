@@ -558,7 +558,7 @@ func TestMigrationUpdateMissingView(t *testing.T) {
 	src := id.SourceOf("message", "m1")
 	_, err := p.Migrate(ctx, src, migration(renameReason, update(DependentView, "news_table", renamed(newsTable)),
 		update(DependentView, "edit_news", renamed(editNews)), update(DependentView, "nope", "not: [yaml")), store.MigrateOptions{})
-	if ps := problems(t, err); !slices.Equal(ps, []string{"updates[2].id: there is no view nope to update; a migration only updates saved views"}) {
+	if ps := problems(t, err); !slices.Equal(ps, []string{"updates[2].id: there is no view nope to update; a migration only updates saved views and pipelines"}) {
 		t.Errorf("problems %q", ps)
 	}
 	_, err = p.Migrate(ctx, src, migration(renameReason, update(DependentView, "news_table", "not: [yaml"),

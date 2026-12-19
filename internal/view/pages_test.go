@@ -60,7 +60,7 @@ func TestPageChecks(t *testing.T) {
 		{name: "button form", page: true, src: page("g12", "  - [ { button: Add, open_form: add_keyword } ]\n"), bad: page("g12", "  - [ { button: Add, open_form: btc_today } ]\n"),
 			path: "/rows/1/0/open_form", parts: []string{"btc_today is a stat view, not a form"}},
 		{name: "button pipeline", page: true, src: page("g13", "  - [ { button: Add, open_form: add_keyword } ]\n"), bad: page("g13", "  - [ { button: Run, run_pipeline: daily_btc } ]\n"),
-			path: "/rows/1/0/run_pipeline", parts: []string{"pipelines can't be saved yet"}},
+			path: "/rows/1/0/run_pipeline", parts: []string{"no pipeline daily_btc", "save the pipeline first"}},
 		{name: "action target", page: true, src: strings.Replace(page("g14", ""), "rows:", "actions: [ { label: Add, open_form: add_keyword } ]\nrows:", 1),
 			bad: strings.Replace(page("g14", ""), "rows:", "actions: [ { label: Add, open_form: add_kw } ]\nrows:", 1), path: "/actions/0/open_form", parts: []string{"no form add_kw"}},
 		{name: "action one target", page: true, src: strings.Replace(page("g15", ""), "rows:", "actions: [ { label: Go, open_page: bitcoin } ]\nrows:", 1),

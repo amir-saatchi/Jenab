@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -117,4 +118,20 @@ func (p *ProjectDB) guardedRequest(ctx context.Context, req sqlworker.Request) (
 		return Rows{}, err
 	}
 	return Rows{Columns: r.Columns, Values: r.Values, Total: r.Total, Cut: r.Cut, Capped: r.Capped, Full: r.Full}, nil
+}
+
+// PrepareWrite prepares q, an INSERT, UPDATE or DELETE a pipeline step
+// will run, without running it, on a reader in a read transaction: SQLite
+// checks its names and syntax (P4-02). The caller builds q; only its
+// condition comes from the config, and that passed the SQL check as a
+// SELECT's.
+func (p *ProjectDB) PrepareWrite(ctx context.Context, q string) error {
+	_, err := readTx(ctx, p.DB, func(tx *sql.Tx) (struct{}, error) {
+		stmt, err := tx.PrepareContext(ctx, q)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, stmt.Close()
+	})
+	return err
 }

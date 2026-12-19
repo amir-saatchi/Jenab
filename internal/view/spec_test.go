@@ -56,12 +56,12 @@ func TestSpecConfigs(t *testing.T) {
 }
 
 // With its run_pipeline action, 9.3's price table and 5.9's page fail
-// until pipelines exist, saying why.
-func TestRunPipelineFailsForNow(t *testing.T) {
+// while the pipeline isn't saved, saying why.
+func TestRunPipelineNeedsSavedPipeline(t *testing.T) {
 	res := checkView(t, specViews["btc_price_table"]+`actions:
   - { label: "Refresh now", run_pipeline: daily_btc }
 `)
-	i := wantErr(t, res, "/actions/0/run_pipeline", "pipelines can't be saved yet", "daily_btc")
+	i := wantErr(t, res, "/actions/0/run_pipeline", "no pipeline daily_btc", "save the pipeline first")
 	if i.Step != StepReferences || i.Line != 15 {
 		t.Errorf("issue %+v", i)
 	}
@@ -69,7 +69,7 @@ func TestRunPipelineFailsForNow(t *testing.T) {
 
 	page := strings.Replace(specPage, "rows:\n", "actions:\n  - { label: \"Refresh now\", run_pipeline: daily_btc }\nrows:\n", 1)
 	res = checkPage(t, page)
-	wantErr(t, res, "/actions/0/run_pipeline", "pipelines can't be saved yet")
+	wantErr(t, res, "/actions/0/run_pipeline", "no pipeline daily_btc")
 	wantN(t, res, 1)
 
 	res = checkView(t, `version: 1
@@ -79,7 +79,7 @@ type: form
 fields: [ { field: coin, control: text } ]
 submit: { action: run_pipeline, pipeline: daily_btc }
 `)
-	wantErr(t, res, "/submit/pipeline", "pipelines can't be saved yet")
+	wantErr(t, res, "/submit/pipeline", "no pipeline daily_btc")
 	wantN(t, res, 1)
 }
 
@@ -122,7 +122,7 @@ actions:
 		{"/filters/0/control", []string{"a select needs options"}},
 		{"/filters/1/default", []string{"is not a date"}},
 		{"/row_actions/0", []string{"does one thing", "set and delete"}},
-		{"/actions/0/run_pipeline", []string{"pipelines can't be saved yet"}},
+		{"/actions/0/run_pipeline", []string{"no pipeline daily_btc"}},
 		{"/rows_from/table", []string{"Jenab's own tables"}},
 		{"/query", []string{"named parameters"}},
 		{"/columns/1/field", []string{"'price' is not a result column", "it has date, avg_price"}},
@@ -177,9 +177,9 @@ func TestNoEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// run_pipeline fails without a project too: no project has pipelines.
-	wantErr(t, res, "/actions/0/run_pipeline", "pipelines")
-	wantN(t, res, 1)
+	// The pipeline run_pipeline names is a reference: step 3, which needs
+	// a project.
+	wantOK(t, res)
 	_, res, err = v.Page(context.Background(), []byte(specPage))
 	if err != nil {
 		t.Fatal(err)

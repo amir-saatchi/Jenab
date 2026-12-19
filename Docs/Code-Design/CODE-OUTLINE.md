@@ -853,6 +853,10 @@ type Step interface { Run(ctx context.Context, in StepInput) (StepOutput, error)
 var catalog = map[string]func(config.Step) (Step, error){ "http.get": …, "db.insert_many": …, "llm.select": … } // 6.5
 type Publisher interface { RunStatus(RunStatus) }
 
+// P4-02: pipeline validation lives in internal/view (pipeline.go, pipeline_steps.go, schema/pipeline.json); view.ForProject(db) is the one Validator
+// for tools and the card, with seams CronCheck (P4-10), Conns (P4-07), Model (P4-08) and SearchProvider; Result.Hosts lists literal hosts (P4-06).
+// Storage: store/configs.go keeps pipelines in _jenab_pipelines with the Paused flag; tool.WhenConfigs offers validate, read_config and delete_config.
+
 // view (5)
 func Load(ctx context.Context, p *project.Project, viewID string, f Filters, pg store.Page) (Result, error)
 func Submit(ctx context.Context, p *project.Project, runs Runs, formID string, values map[string]any) (SubmitResult, error)

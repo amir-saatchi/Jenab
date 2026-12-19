@@ -13,15 +13,17 @@ import (
 
 // What saved configs use, for the project card (SPEC 3.2) and
 // delete_config (8.1, P3-03): the views a page shows, the forms and pages
-// buttons and actions open, and the tables a view reads or writes.
+// buttons and actions open, the pipelines they run, and the tables a view
+// or a pipeline reads or writes.
 
 // Uses is what one saved config refers to. Each list has a name once, in
 // the order it first comes.
 type Uses struct {
-	Views  []string // a page's view blocks, in cards too
-	Forms  []string // open_form targets: a page's actions and buttons, a table's row actions
-	Pages  []string // open_page targets: a page's actions and buttons
-	Tables []string // a view's tables: in its queries, rows_from and a form's submit, as the project names them
+	Views     []string // a page's view blocks, in cards too
+	Forms     []string // open_form targets: a page's actions and buttons, a table's row actions
+	Pages     []string // open_page targets: a page's actions and buttons
+	Pipelines []string // run_pipeline targets: actions, buttons and a form's submit
+	Tables    []string // a view's or a pipeline's tables: in queries, rows_from, a form's submit and db.* steps, as the project names them
 }
 
 // UsesOf reads what c uses. tables are the project's tables: a query's
@@ -33,15 +35,38 @@ func UsesOf(reg *Registry, c store.Config, tables []string) Uses {
 		reg = Default
 	}
 	var u Uses
-	if c.Kind == store.KindPage {
+	switch c.Kind {
+	case store.KindPage:
 		p, err := ParsePage(reg, []byte(c.YAML))
 		if p == nil && err != nil {
 			return u
 		}
 		for _, a := range p.Actions {
 			u.action(a.OpenForm, a.OpenPage)
+			u.run(a.RunPipeline)
 		}
 		u.rows(p.Rows)
+		return u
+	case store.KindPipeline:
+		p, _ := ParsePipeline([]byte(c.YAML))
+		if p == nil {
+			return u
+		}
+		t := tableNames(tables)
+		for _, s := range p.Steps {
+			if !strings.HasPrefix(s.Use, "db.") {
+				continue
+			}
+			if name, ok := s.With["table"].(string); ok && !hasExpr(name) {
+				u.table(t, name)
+			}
+			if q, ok := s.With["sql"].(string); ok && !hasExpr(q) {
+				u.query(t, q)
+			}
+			if w, ok := s.With["where"].(string); ok && !hasExpr(w) {
+				u.query(t, "SELECT 1 WHERE "+w)
+			}
+		}
 		return u
 	}
 	v, _ := ParseView(reg, []byte(c.YAML))
@@ -51,6 +76,9 @@ func UsesOf(reg *Registry, c store.Config, tables []string) Uses {
 	t := tableNames(tables)
 	u.query(t, v.Query)
 	u.filters(t, v.Filters)
+	for _, a := range v.Actions {
+		u.run(a.RunPipeline)
+	}
 	switch s := v.Spec.(type) {
 	case *Table:
 		if s.RowsFrom != nil {
@@ -61,6 +89,7 @@ func UsesOf(reg *Registry, c store.Config, tables []string) Uses {
 		}
 	case *Form:
 		u.table(t, s.Submit.Table)
+		u.run(s.Submit.Pipeline)
 		u.query(t, s.Load)
 		for _, f := range s.Fields {
 			if f.Options != nil {
@@ -88,6 +117,7 @@ func (u *Uses) rows(rows [][]Block) {
 				add(&u.Views, store.NormConfigID(s.View))
 			case *ButtonBlock:
 				u.action(s.OpenForm, s.OpenPage)
+				u.run(s.RunPipeline)
 			}
 			u.rows(b.Rows)
 		}
@@ -100,6 +130,12 @@ func (u *Uses) action(form, page string) {
 	}
 	if page != "" {
 		add(&u.Pages, store.NormConfigID(page))
+	}
+}
+
+func (u *Uses) run(pipeline string) {
+	if pipeline != "" {
+		add(&u.Pipelines, store.NormConfigID(pipeline))
 	}
 }
 
@@ -139,8 +175,8 @@ func add(list *[]string, s string) {
 // Users are the saved configs that use one config: what delete_config
 // names when it refuses (P3-03).
 type Users struct {
-	Pages []string // pages that show the view, or open the form or page
-	Views []string // table views whose row actions open the form
+	Pages []string // pages that show the view, open the form or page, or run the pipeline
+	Views []string // table views whose row actions open the form; views and forms that run the pipeline
 }
 
 // Any reports whether something uses the config.
@@ -148,8 +184,9 @@ func (u Users) Any() bool { return len(u.Pages) > 0 || len(u.Views) > 0 }
 
 // UsersOf finds the configs among all that use the config of kind and id:
 // a page that shows a view or opens it as a form, a table view whose row
-// action opens it as a form, and, for a page, a page that opens it. The
-// config itself is left out, as is any deleted one.
+// action opens it as a form, for a page, a page that opens it, and for a
+// pipeline, the views, forms and pages that run it. The config itself is
+// left out, as is any deleted one.
 func UsersOf(reg *Registry, all []store.Config, kind store.ConfigKind, id string) Users {
 	id = store.NormConfigID(id)
 	var out Users
@@ -158,11 +195,14 @@ func UsersOf(reg *Registry, all []store.Config, kind store.ConfigKind, id string
 			continue
 		}
 		u := UsesOf(reg, c, nil)
-		uses := slices.Contains(u.Forms, id)
-		if kind == store.KindView {
-			uses = uses || slices.Contains(u.Views, id)
-		} else {
+		var uses bool
+		switch kind {
+		case store.KindView:
+			uses = slices.Contains(u.Forms, id) || slices.Contains(u.Views, id)
+		case store.KindPage:
 			uses = slices.Contains(u.Pages, id)
+		case store.KindPipeline:
+			uses = slices.Contains(u.Pipelines, id)
 		}
 		if !uses {
 			continue
@@ -177,35 +217,46 @@ func UsersOf(reg *Registry, all []store.Config, kind store.ConfigKind, id string
 }
 
 // CardRefs is the store's RefsFunc for the project card (SPEC 3.2): a
-// page's views, and a view's tables, forms aside from views by type.
+// page's views, a view's tables, forms aside from views by type, and a
+// pipeline's tables and trigger.
 func CardRefs(c store.Config, tables []string) store.ConfigRefs {
 	u := UsesOf(Default, c, tables)
-	return store.ConfigRefs{Views: u.Views, Tables: u.Tables}
+	r := store.ConfigRefs{Views: u.Views, Tables: u.Tables}
+	if c.Kind == store.KindPipeline {
+		if p, _ := ParsePipeline([]byte(c.YAML)); p != nil {
+			r.Trigger = TriggerText(p.Trigger)
+		}
+	}
+	return r
 }
 
-// Card builds db's project card as of at, with what each saved view and
-// page uses, and the views that no longer pass validation marked broken
-// (P3-04). A failure of that check leaves the marks out, as the card is
-// best effort.
+// Card builds db's project card as of at, with what each saved view, page
+// and pipeline uses, and the views and pipelines that no longer pass
+// validation marked broken (P3-04). A failure of that check leaves the
+// marks out, as the card is best effort.
 func Card(ctx context.Context, db *store.ProjectDB, at time.Time) (string, error) {
-	broken, err := BrokenViews(ctx, db)
+	e, err := broken(ctx, db)
 	if err != nil && ctx.Err() != nil {
 		return "", err
 	}
 	return db.CardWith(ctx, at, func(c store.Config, tables []string) store.ConfigRefs {
 		r := CardRefs(c, tables)
-		if c.Kind == store.KindView {
-			r.Broken = broken[c.ID]
+		switch c.Kind {
+		case store.KindView:
+			r.Broken = e.views[c.ID]
+		case store.KindPipeline:
+			r.Broken = e.pipelines[c.ID]
 		}
 		return r
 	})
 }
 
-// MissingRefs checks what c refers to against all, the live views and
-// pages: the views a page shows, the forms it and a table's row actions
-// open, and the pages it opens. It gives an issue for each one that isn't
-// there, worded as validation words it (step 3), for a save whose targets
-// went after it was validated (P3-03). A page may open itself.
+// MissingRefs checks what c refers to against all, the live configs: the
+// views a page shows, the forms it and a table's row actions open, the
+// pages it opens and the pipelines it runs. It gives an issue for each
+// one that isn't there, worded as validation words it (step 3), for a
+// save whose targets went after it was validated (P3-03). A page may open
+// itself.
 func MissingRefs(reg *Registry, c store.Config, all []store.Config) []string {
 	find := func(kind store.ConfigKind, id string) *store.Config {
 		for i := range all {
@@ -226,13 +277,22 @@ func MissingRefs(reg *Registry, c store.Config, all []store.Config) []string {
 	}
 	missing := func(kind store.ConfigKind, id, what string) string {
 		msg := fmt.Sprintf("no %s %s", what, id)
-		if other := find(otherKind(kind), id); other != nil {
+		var other *store.Config
+		for _, k := range store.ConfigKinds {
+			if k != kind && other == nil {
+				other = find(k, id)
+			}
+		}
+		if other != nil {
 			msg += fmt.Sprintf("; %s is a %s", other.ID, other.Kind)
 		} else {
 			msg += suggest(id, ids(kind))
 		}
-		if kind == store.KindView {
+		switch kind {
+		case store.KindView:
 			msg += "; save the view first"
+		case store.KindPipeline:
+			msg += "; save the pipeline first"
 		}
 		return msg
 	}
@@ -254,6 +314,11 @@ func MissingRefs(reg *Registry, c store.Config, all []store.Config) []string {
 	for _, p := range u.Pages {
 		if (c.Kind != store.KindPage || p != store.NormConfigID(c.ID)) && find(store.KindPage, p) == nil {
 			out = append(out, missing(store.KindPage, p, "page"))
+		}
+	}
+	for _, p := range u.Pipelines {
+		if find(store.KindPipeline, p) == nil {
+			out = append(out, missing(store.KindPipeline, p, "pipeline"))
 		}
 	}
 	return out

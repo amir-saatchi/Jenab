@@ -9,14 +9,18 @@ import (
 )
 
 // Step is one of SPEC 10's checks. Views and pages go through 1, 3, 4 and
-// 5; 2 and 6–9 are for pipelines (Phase 4).
+// 5; pipelines through 1 to 8 (9, the dry run, is the agent's).
 type Step int
 
 const (
-	StepParse      Step = 1 // YAML or JSON, the JSON Schema, and the page checks
-	StepReferences Step = 3 // open_form, open_page, view and run_pipeline targets
-	StepSchema     Step = 4 // tables and columns of the project database
-	StepSQL        Step = 5 // the SQL guard, and fields against result columns
+	StepParse       Step = 1 // YAML or JSON, the JSON Schema, and the page checks
+	StepSteps       Step = 2 // a pipeline's steps: in the catalog, with inputs that fit
+	StepReferences  Step = 3 // open_form, open_page, view and run_pipeline targets; steps, inputs, item and connections
+	StepSchema      Step = 4 // tables and columns of the project database
+	StepSQL         Step = 5 // the SQL guard, and fields against result columns
+	StepExpressions Step = 6 // a pipeline's expressions compile
+	StepTrigger     Step = 7 // cron and time zones
+	StepNetwork     Step = 8 // URLs, hosts and connection paths
 )
 
 // Issue is one error or warning about a config, with where it is: Path is
@@ -64,6 +68,9 @@ type Result struct {
 	// MoreErrors and MoreWarnings count the issues left out of Issues:
 	// it holds at most MaxIssues of each kind.
 	MoreErrors, MoreWarnings int
+	// Hosts are the literal hosts a pipeline calls, sorted, for approval
+	// (SPEC 6.7, step 8); none for a view or a page.
+	Hosts []string
 }
 
 // MaxIssues is the most errors, and apart from them the most warnings, a

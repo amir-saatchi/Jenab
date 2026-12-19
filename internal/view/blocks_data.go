@@ -224,7 +224,7 @@ func checkForm(c *Check, f *Form) {
 	s := f.Submit
 	switch s.Action {
 	case "run_pipeline":
-		c.Pipeline("/submit/pipeline", s.Pipeline)
+		c.RunForm("/submit/pipeline", f, s.Pipeline)
 		return
 	case "update":
 		if f.Load == "" {

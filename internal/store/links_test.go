@@ -194,8 +194,11 @@ func TestLinkFormatUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The view goes in as the app of that format wrote it: today's save
+	// checks the later formats' pipelines for its ID too.
 	op := newProjectDB(old, dir)
-	saveView(t, op, msg("t1"), "btc_prices", priceView, 0)
+	mustExec(t, op.DB, `INSERT INTO _jenab_views (`+configCols+`) VALUES ('btc_prices', 'table', '', ?, 1, ?, ?)`,
+		priceView, formatTime(time.Now()), string(msg("t1")))
 	if err := op.Close(ctx); err != nil {
 		t.Fatal(err)
 	}

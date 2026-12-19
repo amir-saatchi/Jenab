@@ -27,10 +27,12 @@ const (
 	DependentForm = "form"
 )
 
-// AddDependents makes views and forms dependents of db's migrations.
+// AddDependents makes views, forms and pipelines dependents of db's
+// migrations.
 func AddDependents(db *store.ProjectDB) {
 	db.AddDependent(&dependent{kind: DependentView})
 	db.AddDependent(&dependent{kind: DependentForm})
+	db.AddDependent(&pipelineDependent{})
 }
 
 // dependent is the views as a store.Dependent. The form kind only saves
@@ -66,15 +68,20 @@ func (d *dependent) Update(t *store.DependentTx, _ id.Source, u store.DependentU
 	if cur, err := t.Config(store.KindView, u.ID); err != nil {
 		return err
 	} else if cur == nil {
-		msg := fmt.Sprintf("there is no view %s to update; a migration only updates saved views", u.ID)
+		msg := fmt.Sprintf("there is no view %s to update; a migration only updates saved views and pipelines", u.ID)
 		if p, err := t.Config(store.KindPage, u.ID); err != nil {
 			return err
 		} else if p != nil {
 			msg = fmt.Sprintf("%s is a page; pages only show views, so they need no update", u.ID)
 		}
+		if p, err := t.Config(store.KindPipeline, u.ID); err != nil {
+			return err
+		} else if p != nil {
+			msg = fmt.Sprintf("%s is a pipeline; send it as kind pipeline", u.ID)
+		}
 		return fail("id", msg)
 	}
-	src, err := configText(u.Config)
+	src, err := configText(u.Config, "view")
 	if err != nil {
 		return fail("config", err.Error())
 	}
@@ -109,10 +116,10 @@ func (d *dependent) Update(t *store.DependentTx, _ id.Source, u store.DependentU
 // configText is an update's config as YAML: a JSON string is the YAML
 // itself, as read_config shows it; an object is written as JSON, which is
 // YAML too.
-func configText(raw json.RawMessage) (string, error) {
+func configText(raw json.RawMessage, what string) (string, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return "", errors.New("the config is missing: send the view's whole YAML, as read_config shows it, with your changes")
+		return "", fmt.Errorf("the config is missing: send the %s's whole YAML, as read_config shows it, with your changes", what)
 	}
 	if raw[0] == '"' {
 		var s string
@@ -120,12 +127,12 @@ func configText(raw json.RawMessage) (string, error) {
 			return "", err
 		}
 		if strings.TrimSpace(s) == "" {
-			return "", errors.New("the config is empty: send the view's whole YAML, as read_config shows it, with your changes")
+			return "", fmt.Errorf("the config is empty: send the %s's whole YAML, as read_config shows it, with your changes", what)
 		}
 		return s, nil
 	}
 	if raw[0] != '{' {
-		return "", errors.New("the config is the view's whole YAML as a string, as read_config shows it")
+		return "", fmt.Errorf("the config is the %s's whole YAML as a string, as read_config shows it", what)
 	}
 	var b bytes.Buffer
 	if err := json.Indent(&b, raw, "", "  "); err != nil {
@@ -291,7 +298,13 @@ var validations atomic.Int64
 // text, with "and N more errors" when they were capped.
 func configIssues(ctx context.Context, v *Validator, c store.Config) ([]string, error) {
 	validations.Add(1)
-	_, res, err := v.View(ctx, []byte(c.YAML))
+	var res Result
+	var err error
+	if c.Kind == store.KindPipeline {
+		_, res, err = v.Pipeline(ctx, []byte(c.YAML))
+	} else {
+		_, res, err = v.View(ctx, []byte(c.YAML))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -374,20 +387,18 @@ func viewQueries(v *View) []string {
 	return qs
 }
 
-// ColumnsUsed lists what the saved view c uses, as table.column, or a
-// table alone when no column of it is named (SELECT *). A query's names
-// are matched against the columns of the tables it reads, without case,
-// so a name that is a column of two of them counts for both; a form's
-// fields and key are columns of its submit table, and a table's
-// rows_from key and row actions' set columns of its rows_from table.
-// cols gives a table's columns. A view that doesn't parse uses nothing.
+// ColumnsUsed lists what the saved view or pipeline c uses, as
+// table.column, or a table alone when no column of it is named (SELECT
+// *). A query's names are matched against the columns of the tables it
+// reads, without case, so a name that is a column of two of them counts
+// for both; a form's fields and key are columns of its submit table, and
+// a table's rows_from key and row actions' set columns of its rows_from
+// table. A pipeline's db.* steps use their table's columns: a row's keys,
+// a conflict key and an update's set, and their SQL as a view's queries.
+// cols gives a table's columns. A config that doesn't parse uses nothing.
 func ColumnsUsed(reg *Registry, c store.Config, tables []string, cols func(table string) ([]string, error)) ([]string, error) {
 	if reg == nil {
 		reg = Default
-	}
-	v, _ := ParseView(reg, []byte(c.YAML))
-	if v == nil {
-		return nil, nil
 	}
 	t := tableNames(tables)
 	var out []string
@@ -428,6 +439,29 @@ func ColumnsUsed(reg *Registry, c store.Config, tables []string, cols func(table
 			}
 		}
 		return nil
+	}
+	if c.Kind == store.KindPipeline {
+		p, _ := ParsePipeline([]byte(c.YAML))
+		if p == nil {
+			return nil, nil
+		}
+		for _, s := range pipelineDBSteps(p) {
+			if s.table != "" {
+				if err := uses(s.table, s.columns); err != nil {
+					return nil, err
+				}
+			}
+			for _, q := range s.queries {
+				if err := query(q); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return out, nil
+	}
+	v, _ := ParseView(reg, []byte(c.YAML))
+	if v == nil {
+		return nil, nil
 	}
 	switch s := v.Spec.(type) {
 	case *Table:
@@ -507,3 +541,5 @@ func (e TxEnv) QueryColumns(_ context.Context, q string) ([]store.QueryColumn, e
 }
 
 func (e TxEnv) Object(_ context.Context, key string) (bool, error) { return e.T.Object(key) }
+
+func (e TxEnv) PrepareWrite(_ context.Context, q string) error { return e.T.PrepareWrite(q) }

@@ -285,11 +285,11 @@ func (sc *schemaChange) applyTool() tool.Tool {
 				},
 				"updates": {
 					"type": "array",
-					"description": "The views and forms that use what the steps rename or drop, each with its whole new config. Each is checked against the schema after the steps.",
+					"description": "The views, forms and pipelines that use what the steps rename or drop, each with its whole new config. Each is checked against the schema after the steps.",
 					"items": {
 						"type": "object",
 						"properties": {
-							"kind": {"type": "string", "description": "view, for views and forms"},
+							"kind": {"type": "string", "description": "view, for views and forms; pipeline, for pipelines"},
 							"id": {"type": "string", "description": "The dependent's id, unchanged."},
 							"config": {"description": "The whole new YAML as a string: the config read_config shows, with your changes."}
 						},
@@ -571,6 +571,22 @@ func stepList(rep store.MigrationReport, sql bool) string {
 	return b.String()
 }
 
+// saveTools names the save tools of the dependents targets, kind:id, in
+// the order of their kinds: save_view for views and forms, save_pipeline
+// for pipelines.
+func saveTools(targets []string) string {
+	var tools []string
+	for _, k := range []string{"view", "page", "pipeline"} {
+		if slices.ContainsFunc(targets, func(t string) bool { return strings.HasPrefix(t, k+":") }) {
+			tools = append(tools, "save_"+k)
+		}
+	}
+	if len(tools) == 0 {
+		tools = []string{"save_view"}
+	}
+	return list(tools, "or")
+}
+
 // applied is the main agent's result for an applied migration, and the
 // chip with its steps (8.2). The tables are as they are now, in short, so
 // the main agent can use them at once; the plan comes last, as it is the
@@ -585,7 +601,7 @@ func (sc *schemaChange) applied(ref string) tool.Result {
 	}
 	if len(rep.Broken) > 0 {
 		b.WriteString("Still failing their check, as before the migration: " + strings.Join(rep.Broken, ", ") +
-			". The project card marks them; fix them with read_config and save_view.\n")
+			". The project card marks them; fix them with read_config and " + saveTools(rep.Broken) + ".\n")
 	}
 	if rep.Snapshot != "" {
 		b.WriteString("A snapshot was taken first: " + rep.Snapshot + "\n")

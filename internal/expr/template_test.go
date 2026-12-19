@@ -3,6 +3,7 @@ package expr
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -283,5 +284,43 @@ func TestEvalEachWatchdog(t *testing.T) {
 	_, err = tpl.EvalEach(ctx, env, []any{1, 2, 3})
 	if err == nil || !strings.Contains(err.Error(), "took too long") || time.Since(start) > 500*time.Millisecond {
 		t.Errorf("got %v after %v", err, time.Since(start))
+	}
+}
+
+// Whole is a string a Template turns into the expression's result.
+func TestWhole(t *testing.T) {
+	for s, want := range map[string]bool{
+		"${{ x }}":                     true,
+		" ${{ {a: {b: 1}} }}\n":        true,
+		"${{ true }} and ${{ false }}": false,
+		"${{ 2 }}${{ 3 }}":             false,
+		"a ${{ x }}":                   false,
+		"$${{ x }}":                    false,
+		"${{ x":                        false,
+		"plain":                        false,
+	} {
+		if got := Whole(s); got != want {
+			t.Errorf("Whole(%q) = %v", s, got)
+		}
+	}
+}
+
+// Literals is the text around the expressions, found as a Template finds
+// them: a }} in a quoted string doesn't end one.
+func TestLiterals(t *testing.T) {
+	for s, want := range map[string][]string{
+		"a${{ x }}b":               {"a", "b"},
+		`/${{ "}} " }}/x`:          {"/", "/x"},
+		"$${{ x }}":                {"${{ x }}"},
+		"${{ {a: {b: 1}} }}${{y}}": {"", "", ""},
+		"plain":                    {"plain"},
+	} {
+		got, ok := Literals(s)
+		if !ok || !slices.Equal(got, want) {
+			t.Errorf("Literals(%q) = %q, %v; want %q", s, got, ok, want)
+		}
+	}
+	if _, ok := Literals("a ${{ x"); ok {
+		t.Error("an unclosed expression is ok")
 	}
 }

@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -185,10 +186,88 @@ func (c *Check) Column(rel string, t *store.Table, name string) (*store.Column, 
 	return nil, false
 }
 
-// Pipeline checks a run_pipeline target at rel (step 3). There are no
-// pipelines before Phase 4, so it always fails, saying so.
-func (c *Check) Pipeline(rel, id string) {
-	c.Errorf(StepReferences, rel, "pipelines can't be saved yet, so there is no pipeline %s to run; remove run_pipeline for now", id)
+// Pipeline checks a run_pipeline target at rel (step 3), and returns the
+// saved pipeline. One saved but not readable as a pipeline any more is
+// broken, so it can't run: an error, with how to see why.
+func (c *Check) Pipeline(rel, id string) (*Pipeline, bool) {
+	s := c.ref(rel, store.KindPipeline, id, "pipeline")
+	if s == nil {
+		return nil, false
+	}
+	if s.pipeline == nil {
+		c.Errorf(StepReferences, rel, "the pipeline %s is broken: its config doesn't load, so it can't run; check it with validate and fix it", s.cfg.ID)
+		return nil, false
+	}
+	return s.pipeline, true
+}
+
+// RunButton checks a button's or an action's run_pipeline target at rel:
+// a button gives no inputs, so each input of the pipeline needs a default.
+func (c *Check) RunButton(rel, id string) {
+	p, ok := c.Pipeline(rel, id)
+	if !ok {
+		return
+	}
+	var need []string
+	for _, name := range slices.Sorted(maps.Keys(p.Inputs)) {
+		if p.Inputs[name].Default == nil {
+			need = append(need, name)
+		}
+	}
+	if len(need) > 0 {
+		c.Errorf(StepReferences, rel, "the pipeline %s needs %s, which a button can't give: give %s a default in the pipeline, or start it from a form with %s",
+			p.ID, strings.Join(need, ", "), plural(len(need), "it", "them"), plural(len(need), "a field for it", "fields for them"))
+	}
+}
+
+// inputControls are the form controls that give an input of each type.
+var inputControls = map[string][]string{
+	"string":  {"text", "textarea", "select", "file"},
+	"number":  {"number", "select"},
+	"boolean": {"checkbox"},
+	"date":    {"date"},
+}
+
+// RunForm checks a run_pipeline form's fields against the pipeline's
+// declared inputs (step 3): each field is an input, with a control of its
+// type, and each input without a default has a field.
+func (c *Check) RunForm(rel string, f *Form, id string) {
+	p, ok := c.Pipeline(rel, id)
+	if !ok {
+		return
+	}
+	names := slices.Sorted(maps.Keys(p.Inputs))
+	covered := map[string]bool{}
+	for i, fd := range f.Fields {
+		if fd.Field == "" {
+			continue
+		}
+		in, ok := p.Inputs[fd.Field]
+		if !ok {
+			msg := fmt.Sprintf("the pipeline %s has no input %s", p.ID, fd.Field)
+			if len(names) == 0 {
+				msg += "; it takes no inputs, so run it from a button or an action, not a form"
+			} else {
+				msg += "; its inputs are " + strings.Join(names, ", ") + suggest(fd.Field, names)
+			}
+			c.Errorf(StepReferences, Ptr("fields", i, "field"), "%s", msg)
+			continue
+		}
+		covered[fd.Field] = true
+		if want := inputControls[in.Type]; fd.Control != "" && want != nil && !slices.Contains(want, fd.Control) {
+			c.Errorf(StepReferences, Ptr("fields", i, "control"), "the input %s of %s is a %s, so its control is %s, not %s", fd.Field, p.ID, in.Type, strings.Join(want, " or "), fd.Control)
+		}
+	}
+	var need []string
+	for _, name := range names {
+		if !covered[name] && p.Inputs[name].Default == nil {
+			need = append(need, name)
+		}
+	}
+	if len(need) > 0 {
+		c.Errorf(StepReferences, "/fields", "the pipeline %s needs %s, which %s no default: add a field for %s", p.ID, strings.Join(need, ", "),
+			plural(len(need), "has", "have"), plural(len(need), "it", "each"))
+	}
 }
 
 // ViewRef returns the saved view id, at rel (step 3).
@@ -238,23 +317,32 @@ func (c *Check) ref(rel string, kind store.ConfigKind, id, what string) *saved {
 		return nil
 	}
 	msg := fmt.Sprintf("no %s %s", what, id)
-	if other := c.r.saved(otherKind(kind), id); other != nil {
+	if other := c.r.savedOther(kind, id); other != nil {
 		msg += fmt.Sprintf("; %s is a %s", other.cfg.ID, other.cfg.Kind)
 	} else {
 		msg += suggest(id, c.r.idsOf(kind))
 	}
-	if kind == store.KindView {
+	switch kind {
+	case store.KindView:
 		msg += "; save the view first"
+	case store.KindPipeline:
+		msg += "; save the pipeline first"
 	}
 	c.Errorf(StepReferences, rel, "%s", msg)
 	return nil
 }
 
-func otherKind(k store.ConfigKind) store.ConfigKind {
-	if k == store.KindPage {
-		return store.KindView
+// savedOther is the saved config id of a kind other than kind; nil for
+// none.
+func (r *run) savedOther(kind store.ConfigKind, id string) *saved {
+	for _, k := range store.ConfigKinds {
+		if k != kind {
+			if s := r.saved(k, id); s != nil {
+				return s
+			}
+		}
 	}
-	return store.KindPage
+	return nil
 }
 
 // Object checks a bucket key at rel: a key that isn't valid is an error,

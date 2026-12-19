@@ -19,11 +19,11 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// The config tools (SPEC 8.1, P3-03): save_view, save_page, validate,
-// read_config, open_page and delete_config. A save validates first (10)
-// and saves only a config without errors; the result has every issue, so
-// the model can fix them all in one try. They are in block 1 with the
-// data tools, as views (Areas).
+// The config tools (SPEC 8.1, P3-03, P4-02): save_view, save_page,
+// save_pipeline, validate, read_config, open_page and delete_config. A
+// save validates first (10) and saves only a config without errors; the
+// result has every issue, so the model can fix them all in one try. They
+// are in block 1 with the data tools, as views and pipelines (Areas).
 
 // RepairAttempts is how many more saves of one config a turn may try
 // after the first failed (SPEC 10): the fifth failure in a row tells the
@@ -35,16 +35,18 @@ const saveViewDescription = `Save a view: a table, chart, stat or form that page
 
 const savePageDescription = `Save a page: rows of views, headings, text, filters and buttons the user opens from the sidebar. Pass the whole page as YAML in config; its id names it, and saving an id that exists replaces that page. Every view a page shows must be saved first. The page is validated first and saved only when it has no errors; the result lists every error with its line. To change a page you read, pass the revision read_config showed.`
 
+const savePipelineDescription = `Save a pipeline: steps from the step catalog that fetch, transform, store and notify, run on a schedule or by hand. Pass the whole pipeline as YAML in config; its id names it, and saving an id that exists replaces that pipeline. The pipeline is validated first and saved only when it has no errors; the result lists every error with its line, and the hosts its steps call. To change a pipeline you read, pass the revision read_config showed.`
+
 // validate has no repair limit of its own: it changes nothing, and the
 // request cap bounds it: llm.turn_max_requests a turn (25 by default) and
 // subMaxRequests (15) a subagent run, in internal/agent.
-const validateDescription = `Check a view or a page without saving it: the same checks as save_view and save_page, with every error and warning and its line.`
+const validateDescription = `Check a view, a page or a pipeline without saving it: the same checks as save_view, save_page and save_pipeline, with every error and warning and its line.`
 
-const readConfigDescription = `Read a saved view or page by its id: its YAML as stored, with its revision. Read one before you change it, then save the whole changed config.`
+const readConfigDescription = `Read a saved view, page or pipeline by its id: its YAML as stored, with its revision. Read one before you change it, then save the whole changed config.`
 
 const openPageDescription = `Open a saved page for the user, with filter values if you give them (filters: the page's filter params and their values). It opens next to this chat when the user has this chat in front; otherwise the chat shows a chip with Open. The result says which.`
 
-const deleteConfigDescription = `Delete a saved view or page by its id. Only when the user asked to remove it: taking a view off a page doesn't need a delete. A view still on a page, or opened by a page's button or a table's row action, is not deleted; the result names what uses it. Undo turn brings it back.`
+const deleteConfigDescription = `Delete a saved view, page or pipeline by its id. Only when the user asked to remove it: taking a view off a page doesn't need a delete. A view still on a page, or opened by a page's button or a table's row action, is not deleted, nor is a pipeline a form, button or action runs; the result names what uses it. Undo turn brings it back.`
 
 type configArgs struct {
 	Config   string `json:"config"`
@@ -87,18 +89,25 @@ var validateSchema = json.RawMessage(`{
 var idSchema = json.RawMessage(`{
 	"type": "object",
 	"properties": {
-		"id": {"type": "string", "description": "the view's or page's id, as the project card lists it"}
+		"id": {"type": "string", "description": "the view's, page's or pipeline's id, as the project card lists it"}
 	},
 	"required": ["id"],
 	"additionalProperties": false
 }`)
 
-// ConfigTools are the config tools. The two saves share the turn's
-// repair counts.
+// ConfigTools are the config tools. The saves share the turn's repair
+// counts. save_pipeline is offered without tables too: a pipeline may
+// only fetch and notify. validate, read_config and delete_config come
+// with tables or with a saved config, so a project with only a pipeline
+// has them.
 func ConfigTools() []Tool {
 	r := &repairs{turns: map[repairKey]*turnRepairs{}}
 	spec := func(name, desc string, schema json.RawMessage, e Effects) Spec {
 		return Spec{Name: name, Description: desc, Schema: schema, Effects: e, Areas: Views, When: WhenTables}
+	}
+	withConfigs := func(s Spec) Spec {
+		s.When |= WhenConfigs
+		return s
 	}
 	return []Tool{
 		Func(spec("save_view", saveViewDescription, configSchema, WritesDB), func(ctx context.Context, env *Env, a configArgs) (Result, error) {
@@ -107,8 +116,11 @@ func ConfigTools() []Tool {
 		Func(spec("save_page", savePageDescription, configSchema, WritesDB), func(ctx context.Context, env *Env, a configArgs) (Result, error) {
 			return r.save(ctx, env, "save_page", store.KindPage, a)
 		}),
-		Func(spec("validate", validateDescription, validateSchema, ReadsDB), runValidate),
-		Func(spec("read_config", readConfigDescription, idSchema, ReadsDB), runReadConfig),
+		Func(Spec{Name: "save_pipeline", Description: savePipelineDescription, Schema: configSchema, Effects: WritesDB, Areas: Pipelines}, func(ctx context.Context, env *Env, a configArgs) (Result, error) {
+			return r.save(ctx, env, "save_pipeline", store.KindPipeline, a)
+		}),
+		Func(withConfigs(spec("validate", validateDescription, validateSchema, ReadsDB)), runValidate),
+		Func(withConfigs(spec("read_config", readConfigDescription, idSchema, ReadsDB)), runReadConfig),
 		Func(spec("open_page", openPageDescription, json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -118,13 +130,12 @@ func ConfigTools() []Tool {
 			"required": ["id"],
 			"additionalProperties": false
 		}`), ReadsDB), runOpenPage),
-		Func(spec("delete_config", deleteConfigDescription, idSchema, WritesDB), runDeleteConfig),
+		Func(withConfigs(spec("delete_config", deleteConfigDescription, idSchema, WritesDB)), runDeleteConfig),
 	}
 }
 
-func validator(env *Env) *view.Validator {
-	return &view.Validator{Env: view.ProjectEnv{DB: env.Project.DB}}
-}
+// validator is the project's, as the card's broken marks use it.
+func validator(env *Env) *view.Validator { return view.ForProject(env.Project.DB) }
 
 // repairs counts each turn's failed saves of each config (SPEC 10).
 type repairs struct {
@@ -175,8 +186,8 @@ func (r *repairs) turn(env *Env) *turnRepairs {
 	return t
 }
 
-// save validates src as a view or a page and saves it when it has no
-// errors.
+// save validates src as a view, a page or a pipeline and saves it when it
+// has no errors.
 func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.ConfigKind, a configArgs) (Result, error) {
 	src := a.Config
 	if a.Revision < 0 {
@@ -193,30 +204,21 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	if f.n > RepairAttempts {
 		return Result{}, Errorf("%s: %d saves of this config failed this turn, which is the limit; don't try again. Show the user the remaining errors and ask how to go on.", key, f.n)
 	}
-	v := validator(env)
-	var (
-		res          view.Result
-		cid, typ, tt string
-		err          error
-	)
-	if kind == store.KindView {
-		var pv *view.View
-		pv, res, err = v.View(ctx, []byte(src))
-		if pv != nil {
-			cid, typ, tt = pv.ID, pv.Type, pv.Title
-		}
-	} else {
-		var pp *view.Page
-		pp, res, err = v.Page(ctx, []byte(src))
-		if pp != nil {
-			cid, tt = pp.ID, pp.Title
-		}
-	}
+	res, cid, typ, tt, err := check(ctx, env, kind, src)
 	if err != nil {
 		return Result{}, err
 	}
 	if !res.OK() {
 		return Result{}, r.failed(env, t, key, len(res.Errors())+res.MoreErrors, res.String())
+	}
+	// The forms, buttons and actions that run a pipeline are checked
+	// against it before the write, while the saved one is still there to
+	// compare with.
+	var users []string
+	if kind == store.KindPipeline {
+		if users, err = validator(env).PipelineUsers(ctx, src); err != nil {
+			return Result{}, err
+		}
 	}
 	if testBeforeWrite != nil {
 		testBeforeWrite()
@@ -257,8 +259,14 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	} else {
 		text = fmt.Sprintf("Saved %s, revision %d.", name, w.Config.Revision)
 	}
+	if len(res.Hosts) > 0 {
+		text += "\nIts steps call: " + strings.Join(res.Hosts, ", ") + "."
+	}
 	if ws := res.Warnings(); len(ws) > 0 {
 		text += "\n" + res.String()
+	}
+	if len(users) > 0 {
+		text += "\n" + strings.Join(users, "\n") + "\nFix them, or the pipeline, so they work again."
 	}
 	out := Result{Text: strings.TrimRight(text, "\n")}
 	if w.Op != "" {
@@ -267,27 +275,41 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	return out, nil
 }
 
-// CheckConfig validates a view or a page as save_view and save_page do,
-// without saving and without counting a failure, for a caller that asks
-// the user first, such as a write from another app (SPEC 8.12). It gives
-// the config's ID, type and title; a config with errors is an *Error with
-// all of them, as the save's.
-func CheckConfig(ctx context.Context, env *Env, kind store.ConfigKind, src string) (cid, typ, title string, err error) {
+// check validates src as a config of kind and gives its ID, type and
+// title: a pipeline's title is its description.
+func check(ctx context.Context, env *Env, kind store.ConfigKind, src string) (res view.Result, cid, typ, title string, err error) {
 	v := validator(env)
-	var res view.Result
-	if kind == store.KindView {
+	switch kind {
+	case store.KindView:
 		var pv *view.View
 		pv, res, err = v.View(ctx, []byte(src))
 		if pv != nil {
 			cid, typ, title = pv.ID, pv.Type, pv.Title
 		}
-	} else {
+	case store.KindPipeline:
+		var pp *view.Pipeline
+		pp, res, err = v.Pipeline(ctx, []byte(src))
+		if pp != nil {
+			cid, title = pp.ID, pp.Description
+		}
+	default:
 		var pp *view.Page
 		pp, res, err = v.Page(ctx, []byte(src))
 		if pp != nil {
 			cid, title = pp.ID, pp.Title
 		}
 	}
+	return res, cid, typ, title, err
+}
+
+// CheckConfig validates a view, a page or a pipeline as the saves do,
+// without saving and without counting a failure, for a caller that asks
+// the user first, such as a write from another app (SPEC 8.12). It gives
+// the config's ID, type and title; a config with errors is an *Error with
+// all of them, as the save's.
+func CheckConfig(ctx context.Context, env *Env, kind store.ConfigKind, src string) (cid, typ, title string, err error) {
+	var res view.Result
+	res, cid, typ, title, err = check(ctx, env, kind, src)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -301,8 +323,8 @@ func CheckConfig(ctx context.Context, env *Env, kind store.ConfigKind, src strin
 // checks and its write, where another chat's write may land.
 var testBeforeWrite func()
 
-// refsGone is a save refused in its write: views, forms or pages it uses
-// were deleted after it was validated.
+// refsGone is a save refused in its write: views, forms, pages or
+// pipelines it uses were deleted after it was validated.
 type refsGone struct{ issues []string }
 
 func (e *refsGone) Error() string { return strings.Join(e.issues, "; ") }
@@ -393,12 +415,15 @@ func yamlID(src string) string {
 	return "(no id)"
 }
 
-// ConfigChip is the chat's chip for a saved or deleted view or page: its
-// undo is Undo turn's, and a page's chip has Open (P3-03).
+// ConfigChip is the chat's chip for a saved or deleted view, page or
+// pipeline: its undo is Undo turn's, and a page's chip has Open (P3-03).
 func ConfigChip(w store.ConfigWrite) chat.Notice {
 	what := "View"
-	if w.Config.Kind == store.KindPage {
+	switch w.Config.Kind {
+	case store.KindPage:
 		what = "Page"
+	case store.KindPipeline:
+		what = "Pipeline"
 	}
 	n := chat.Notice{Kind: chat.NoticeConfigSaved, Text: what + " saved: " + w.Config.ID, Target: w.Config.Target(), Change: string(w.Change)}
 	if w.Op == "delete" {
@@ -418,23 +443,44 @@ func runValidate(ctx context.Context, env *Env, a validateArgs) (Result, error) 
 		what = "view " + p.ID
 	case *view.Page:
 		what = "page " + p.ID
+	case *view.Pipeline:
+		what = "pipeline " + p.ID
 	default:
 		if kind != "" {
 			what = string(kind)
 		}
 	}
-	if len(res.Issues) == 0 {
-		return Result{Text: "The " + what + " is valid. Nothing was saved."}, nil
+	hosts := ""
+	if len(res.Hosts) > 0 {
+		hosts = " Its steps call: " + strings.Join(res.Hosts, ", ") + "."
 	}
-	head := "The " + what + " is valid, with warnings. Nothing was saved.\n"
+	// The forms, buttons and actions that run a pipeline, checked against
+	// it, as save_pipeline checks them.
+	var users []string
+	if _, ok := parsed.(*view.Pipeline); ok && res.OK() {
+		if users, err = validator(env).PipelineUsers(ctx, a.Config); err != nil {
+			return Result{}, err
+		}
+	}
+	tail := ""
+	if len(users) > 0 {
+		tail = "\n" + strings.Join(users, "\n")
+	}
+	if len(res.Issues) == 0 && len(users) == 0 {
+		return Result{Text: "The " + what + " is valid. Nothing was saved." + hosts}, nil
+	}
+	head := "The " + what + " is valid, with warnings. Nothing was saved." + hosts
+	if len(res.Issues) > 0 {
+		head += "\n" + strings.TrimRight(res.String(), "\n")
+	}
 	if !res.OK() {
-		head = "The " + what + " has errors. Nothing was saved.\n"
+		head = "The " + what + " has errors. Nothing was saved.\n" + strings.TrimRight(res.String(), "\n")
 	}
-	return Result{Text: head + strings.TrimRight(res.String(), "\n")}, nil
+	return Result{Text: head + tail}, nil
 }
 
-// liveConfig is the view or page id, or the tool error for one that
-// isn't there, with the IDs there are.
+// liveConfig is the view, page or pipeline id, or the tool error for one
+// that isn't there, with the IDs there are.
 func liveConfig(ctx context.Context, env *Env, cid string) (store.Config, error) {
 	c, err := env.Project.DB.Config(ctx, "", cid)
 	if errors.Is(err, store.ErrNotFound) {
@@ -445,7 +491,7 @@ func liveConfig(ctx context.Context, env *Env, cid string) (store.Config, error)
 
 func notFound(ctx context.Context, env *Env, cid string) error {
 	var ids []string
-	for _, k := range []store.ConfigKind{store.KindView, store.KindPage} {
+	for _, k := range store.ConfigKinds {
 		cs, err := env.Project.DB.Configs(ctx, k)
 		if err != nil {
 			return err
@@ -455,9 +501,9 @@ func notFound(ctx context.Context, env *Env, cid string) error {
 		}
 	}
 	if len(ids) == 0 {
-		return Errorf("No view or page %q: the project has none saved.", cid)
+		return Errorf("No view, page or pipeline %q: the project has none saved.", cid)
 	}
-	return Errorf("No view or page %q. Saved: %s.", cid, strings.Join(ids, ", "))
+	return Errorf("No view, page or pipeline %q. Saved: %s.", cid, strings.Join(ids, ", "))
 }
 
 func runReadConfig(ctx context.Context, env *Env, a idArgs) (Result, error) {
@@ -466,8 +512,14 @@ func runReadConfig(ctx context.Context, env *Env, a idArgs) (Result, error) {
 		return Result{}, err
 	}
 	head := fmt.Sprintf("view %s (%s), revision %d:\n", c.ID, c.Type, c.Revision)
-	if c.Kind == store.KindPage {
+	switch c.Kind {
+	case store.KindPage:
 		head = fmt.Sprintf("page %s, revision %d:\n", c.ID, c.Revision)
+	case store.KindPipeline:
+		head = fmt.Sprintf("pipeline %s, revision %d:\n", c.ID, c.Revision)
+		if c.Paused {
+			head = fmt.Sprintf("pipeline %s, revision %d; the user paused its schedule:\n", c.ID, c.Revision)
+		}
 	}
 	return Result{Text: head + c.YAML}, nil
 }
@@ -477,6 +529,9 @@ func runOpenPage(ctx context.Context, env *Env, a openPageArgs) (Result, error) 
 	if errors.Is(err, store.ErrNotFound) {
 		if v, verr := env.Project.DB.Config(ctx, store.KindView, a.ID); verr == nil {
 			return Result{}, Errorf("%s is a view, not a page: open the page that shows it, or save a page with it.", v.ID)
+		}
+		if p, perr := env.Project.DB.Config(ctx, store.KindPipeline, a.ID); perr == nil {
+			return Result{}, Errorf("%s is a pipeline, not a page.", p.ID)
 		}
 		return Result{}, notFound(ctx, env, a.ID)
 	}

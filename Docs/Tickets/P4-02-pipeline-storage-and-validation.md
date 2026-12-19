@@ -1,6 +1,6 @@
 # P4-02 — Pipelines: format, validation and storage
 **Type:** Feature
-**Status:** Open
+**Status:** Done
 **Gate:** 4 (Phase 4)
 **Needs:** P4-01
 **Requirements:** R-50, R-53, R-54, R-31
@@ -33,3 +33,15 @@ A pipeline can be written, checked and saved like a view, with every error retur
 - Undo turn removes a saved pipeline and brings back a deleted one.
 - A migration that renames a column a pipeline uses rewrites the pipeline or refuses with its name.
 - A form with `run_pipeline` validates against a saved pipeline, and fails when the pipeline is deleted or its inputs don't match.
+
+## Result
+Done on 2026-12-20. Report: [P4-02-report](reports/P4-02-report.md).
+
+- **Storage:** `_jenab_pipelines` (format step 9) with revision and the pause flag. Saves, deletes, pause and resume are in the change log and undone with their turn. Views, pages and pipelines share one ID space.
+- **Validation:** SPEC 10's steps 1–8 in `internal/view`, with a step catalog (one schema per step; `llm.decide` and `script.starlark` registered as not in this version) and expressions through `internal/expr`. `view.ForProject` builds the one validator the tools and the card's broken check share.
+- **Seams:** the cron check (`view.CronCheck`, P4-10), connections (`Validator.Conns`, P4-07), model aliases (`Validator.Model`, P4-08), the search provider (`Validator.SearchProvider`), and hosts listed in `Result.Hosts` for approval (P4-06).
+- **Tools:** `save_pipeline`, and `validate`, `read_config` and `delete_config` for pipelines, offered when the project has tables or any saved config (`WhenConfigs`). A save or validate warns, by name, about forms, buttons and actions the change would break. The repair loop and the early-stop notice cover pipelines.
+- **Dependents:** `run_pipeline` targets validate against the saved pipeline and its inputs. Pipelines are migration dependents; a rename rewrites them or refuses naming them. The project card lists pipelines and marks broken ones.
+- **Decisions** (now in SPEC 6.1–6.10, 3.2, 8.1 and 10): step IDs, single-expression fields, the `db.update` condition prepared as the real UPDATE without running it, the host rule for URLs, `on_conflict` needing something to match on, the pause flag across delete and undo.
+- **Review:** three rounds. The first had 5 Medium and 12 Low points (the pause flag on a recreated pipeline, tool gating without tables, a `where` breaking out of its brackets, text around single expressions, forms not warned), the second 5 Low. All are fixed.
+- **Open:** the `html.extract` selector check comes with P4-06 (cascadia); field reads after `db.query` aren't checked against the query's columns, so a column rename can leave them stale.

@@ -747,3 +747,19 @@ func TestSchemaAgentProviderError(t *testing.T) {
 		}
 	})
 }
+
+// The repair hint names the save tool of each broken dependent's kind.
+func TestSaveTools(t *testing.T) {
+	for _, c := range []struct {
+		targets []string
+		want    string
+	}{
+		{[]string{"view:a"}, "save_view"},
+		{[]string{"pipeline:p"}, "save_pipeline"},
+		{[]string{"pipeline:p", "view:a", "view:b"}, "save_view or save_pipeline"},
+	} {
+		if got := saveTools(c.targets); got != c.want {
+			t.Errorf("%v: %q, want %q", c.targets, got, c.want)
+		}
+	}
+}

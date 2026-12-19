@@ -92,3 +92,28 @@ func TestBucketToolsWhenNeeded(t *testing.T) {
 		}
 	})
 }
+
+// In a project with no tables, save_pipeline is offered, and validate,
+// read_config and delete_config join at the cut after a config is saved,
+// as when the only config is a pipeline; the view tools wait for a table.
+func TestConfigToolsWhenNeeded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, t.TempDir(), "", testSettings(), tool.ConfigTools()...)
+		defer h.stop()
+		c := h.newChat(chat.Chat{Title: "Pipelines"})
+		for i, want := range [][]string{{"save_pipeline"}, {"delete_config", "read_config", "save_pipeline", "validate"}} {
+			h.fp.Push(fake.Text("ok"))
+			h.turn(c.ID, "hi")
+			calls := h.fp.Calls()
+			if got := toolNames(calls[len(calls)-1]); !slices.Equal(got, want) {
+				t.Errorf("turn %d: tools %q, want %q", i+1, got, want)
+			}
+			h.open(func(p *project.Project) {
+				if _, err := p.DB.SaveConfig(t.Context(), store.ConfigSave{Kind: store.KindPipeline, ID: "daily", YAML: "x: 1", Source: id.SourceUser}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			time.Sleep(cacheIdle + time.Second)
+		}
+	})
+}

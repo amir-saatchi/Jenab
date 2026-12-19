@@ -87,6 +87,7 @@ const (
 	WhenHistory                    // the chat has turns before its window, or the project another chat
 	WhenBucket                     // the bucket has an object outside cache/
 	WhenWorkspace                  // the project links a folder (8.5)
+	WhenConfigs                    // the project has a saved view, page or pipeline
 )
 
 // Areas are parts of a project (1): its tables, pipelines and views.

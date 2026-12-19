@@ -455,6 +455,7 @@ func TestSkipEntriesOldUndos(t *testing.T) {
 			mustExec(t, p.DB, `DROP TABLE _jenab_links`)
 			mustExec(t, p.DB, `DROP TABLE _jenab_match_on`)
 			mustExec(t, p.DB, `DROP TABLE _jenab_match`)
+			mustExec(t, p.DB, `DROP TABLE _jenab_pipelines`)
 			mustExec(t, p.DB, `PRAGMA user_version = 4`)
 			p.Close(ctx)
 			p, err = OpenProject(ctx, dir)
