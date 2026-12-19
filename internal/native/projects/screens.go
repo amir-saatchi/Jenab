@@ -53,6 +53,9 @@ type Screens struct {
 	shown, wasShown   bool
 	host, hostProblem string
 	levelBusy         bool
+	// The workspace section: the pattern being added, and the refusals of
+	// a pattern and of a folder.
+	pattern, patternProblem, linkProblem string
 }
 
 type chatTarget struct {

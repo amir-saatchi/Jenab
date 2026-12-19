@@ -84,7 +84,7 @@ type transcript struct {
 func (r *runner) subagent(ctx context.Context, t *turn, parent *tool.Env, s tool.Subagent) (tool.SubagentResult, error) {
 	sr := &subRun{r: r, t: t, parent: parent, s: s, tools: map[string]tool.Tool{}, run: s.Name + ":" + id.New()}
 	defer sr.ended()
-	if err := sr.build(); err != nil {
+	if err := sr.build(ctx); err != nil {
 		r.o.d.Log.Error("agent: starting a subagent", "subagent", s.Name, "chat", t.ch.ID, "err", err)
 		return tool.SubagentResult{}, err
 	}
@@ -129,7 +129,7 @@ func (sr *subRun) remind() bool {
 
 // build makes the system blocks, with the skills after the instructions,
 // and the tool list.
-func (sr *subRun) build() error {
+func (sr *subRun) build(ctx context.Context) error {
 	text := strings.TrimSpace(sr.s.System)
 	set := sr.r.o.skills()
 	for _, name := range sr.s.Skills {
@@ -140,7 +140,7 @@ func (sr *subRun) build() error {
 		text += "\n\n" + sk.Text()
 	}
 	sr.system = []provider.Block{{Text: text, Cache: true, Name: sr.s.Name}}
-	for _, tl := range sr.s.Tools {
+	for _, tl := range sr.r.withLink(ctx, sr.s.Tools) {
 		spec := tl.Spec()
 		if spec.Effects&tool.Memory != 0 || spec.UserTurns {
 			continue // subagents can't change memory (SPEC 8.1) or use other apps' windows (8.10)

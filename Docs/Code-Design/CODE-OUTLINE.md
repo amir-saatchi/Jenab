@@ -566,12 +566,15 @@ type HostCheck func(host string) bool // hosts allowed to be private (a NAS at h
 ### `workspace` (8.5)
 
 ```go
-type Root struct { … }                                        // the linked folder, the blocked list, .gitignore
-func Open(path string, blocked []string) (*Root, error)
-func (r *Root) Resolve(rel string) (string, error)            // stays inside; links out are refused
-func (r *Root) Walk(ctx context.Context, rel, pattern string) iter.Seq2[Entry, error]
-func (r *Root) Read(ctx context.Context, rel string, from, to int) (Lines, error)
-func (r *Root) Search(ctx context.Context, pattern, rel, glob string) ([]Match, error) // 500 matches or 2 s
+// P4-13: internal/workspace, read through os.Root; tool/workspace.go has the three tools; project/workspace.go links and checks the folder
+type Root struct { … }                                        // the linked folder, the blocked list (DefaultBlocked), .gitignore
+func Open(dir string, blocked []string) (*Root, error)
+func FinalPath(dir string) (string, error)                    // every link, junction, short name and case resolved
+func (r *Root) Resolve(p string) (Entry, error)               // stays inside; .., absolute, streams, 8.3 and links out refused
+func (r *Root) List(ctx context.Context, p, pattern string, o ListOptions) (Listing, error) // hidden, blocked and hard-linked entries counted
+func (r *Root) ReadFile(p string, max int64) (File, error)    // one plain file with one name, at the path checked; binary refused
+func (r *Root) Search(ctx context.Context, re *regexp.Regexp, p, glob string, o SearchOptions) (Searched, error) // 500 matches or 2 s; 64 KB of a line
+func (r *Root) Card() (string, error)                         // folder name and top level, names quoted
 // Phase 6: Write, Edit and Hash, used by edit_file, write_file and the file Restorer.
 ```
 

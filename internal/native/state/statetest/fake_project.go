@@ -10,6 +10,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/store"
+	"github.com/amir-saatchi/jenab/internal/workspace"
 )
 
 // ProjectAdmin is the Fake's part for the project screens (TASK-057):
@@ -33,7 +34,12 @@ type ProjectAdmin struct {
 	// to it (TASK-062).
 	Memory   map[id.Project]app.MemoryView
 	MemSaves []app.MemoryEdit
-	stop     chan struct{}
+	// Workspace is each project's linked folder and blocked list (8.5);
+	// WorkspaceErr fails LinkWorkspace and SetWorkspaceBlocked, as the Go
+	// side refuses a folder or a pattern.
+	Workspace    map[id.Project]app.WorkspaceInfo
+	WorkspaceErr error
+	stop         chan struct{}
 }
 
 // Admin returns a copy of the Fake's ProjectAdmin, for tests to read.
@@ -85,6 +91,57 @@ func (p projects) EditPrivateHosts(_ context.Context, pid id.Project, edit func(
 	}
 	p.f.admin.Hosts[pid] = slices.Clone(next)
 	return slices.Clone(next), nil
+}
+
+// Workspace is the project's workspace settings; a project not set up
+// links nothing and has the default list.
+func (p projects) Workspace(_ context.Context, pid id.Project) (app.WorkspaceInfo, error) {
+	p.f.mu.Lock()
+	defer p.f.mu.Unlock()
+	return p.f.workspace(pid), nil
+}
+
+func (f *Fake) workspace(pid id.Project) app.WorkspaceInfo {
+	w, ok := f.admin.Workspace[pid]
+	if !ok {
+		w = app.WorkspaceInfo{Blocked: slices.Clone(workspace.DefaultBlocked), Default: true}
+	}
+	w.Blocked = slices.Clone(w.Blocked)
+	return w
+}
+
+func (f *Fake) setWorkspace(pid id.Project, w app.WorkspaceInfo) {
+	if f.admin.Workspace == nil {
+		f.admin.Workspace = map[id.Project]app.WorkspaceInfo{}
+	}
+	f.admin.Workspace[pid] = w
+}
+
+func (p projects) LinkWorkspace(_ context.Context, pid id.Project, dir string) (app.WorkspaceInfo, error) {
+	p.f.mu.Lock()
+	defer p.f.mu.Unlock()
+	if err := p.f.admin.WorkspaceErr; err != nil {
+		return app.WorkspaceInfo{}, err
+	}
+	w := p.f.workspace(pid)
+	w.Folder = strings.TrimSpace(dir)
+	p.f.setWorkspace(pid, w)
+	return p.f.workspace(pid), nil
+}
+
+func (p projects) SetWorkspaceBlocked(_ context.Context, pid id.Project, patterns []string) (app.WorkspaceInfo, error) {
+	p.f.mu.Lock()
+	defer p.f.mu.Unlock()
+	if err := p.f.admin.WorkspaceErr; err != nil {
+		return app.WorkspaceInfo{}, err
+	}
+	w := p.f.workspace(pid)
+	w.Blocked, w.Default = slices.Clone(patterns), patterns == nil
+	if patterns == nil {
+		w.Blocked = slices.Clone(workspace.DefaultBlocked)
+	}
+	p.f.setWorkspace(pid, w)
+	return p.f.workspace(pid), nil
 }
 
 func (p projects) ExportEstimate(context.Context, id.Project) (project.ExportEstimate, error) {

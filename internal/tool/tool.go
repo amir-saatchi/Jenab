@@ -82,10 +82,11 @@ func (s Spec) IsOn() bool { return s.On == nil || s.On() }
 type When uint
 
 const (
-	WhenTables  When = 1 << iota // the project has a table
-	WhenChats                    // the project has another chat, besides the Mother chat
-	WhenHistory                  // the chat has turns before its window, or the project another chat
-	WhenBucket                   // the bucket has an object outside cache/
+	WhenTables    When = 1 << iota // the project has a table
+	WhenChats                      // the project has another chat, besides the Mother chat
+	WhenHistory                    // the chat has turns before its window, or the project another chat
+	WhenBucket                     // the bucket has an object outside cache/
+	WhenWorkspace                  // the project links a folder (8.5)
 )
 
 // Areas are parts of a project (1): its tables, pipelines and views.

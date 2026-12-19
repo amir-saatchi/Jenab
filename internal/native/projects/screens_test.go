@@ -125,6 +125,16 @@ func (x *fixture) hides(texts ...string) {
 	}
 }
 
+// section opens the Demo project's settings at a section, as its page
+// list does: the page is longer than the test window.
+func (x *fixture) section(name string) {
+	x.t.Helper()
+	x.st.Nav.Go(state.Place{View: state.ViewProjectSettings, Project: x.p, Section: name})
+	x.settle(nil)
+	x.tt.Advance(time.Second)
+	x.settle(nil)
+}
+
 // openDemo opens the Demo project at its Mother chat.
 func (x *fixture) openDemo() {
 	x.t.Helper()
@@ -284,6 +294,7 @@ func TestProjectSettings(t *testing.T) {
 		x.shot("project-settings")
 
 		// The approval level.
+		x.section("Approvals")
 		x.click("Strict")
 		x.settle(func() bool { return x.st.Projects.Opened[x.p].Level == "strict" })
 		if !slices.Equal(x.f.Levels, []string{"strict"}) {
@@ -291,6 +302,7 @@ func TestProjectSettings(t *testing.T) {
 		}
 
 		// A host with a port is caught before the call; a good one adds.
+		x.section("Private-network exceptions")
 		x.click("Add a host")
 		x.tt.Type("127.0.0.1:8099")
 		x.tt.Key(0, kit.KeyEnter)
@@ -326,6 +338,7 @@ func TestARefusedHostShowsUnderTheField(t *testing.T) {
 	x.openDemo()
 	x.choose("Project menu", "Project settings")
 	x.settle(func() bool { _, ok := x.st.Hosts.ByProject[x.p]; return ok })
+	x.section("Private-network exceptions")
 	x.click("Add a host")
 	x.tt.Type("example.com")
 	x.tt.Key(0, kit.KeyEnter)

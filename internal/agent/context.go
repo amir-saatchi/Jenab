@@ -59,6 +59,7 @@ type window struct {
 	tools      []tool.Tool        // the tools in the requests, set at cuts (TASK-033); nil for all
 	tablesAt   int                // the schema version at the cut while tools wait for a first table; -1 when none wait
 	switches   map[string]bool    // the tools with a Settings switch and whether each was on at the cut (8.10)
+	workspace  string             // the folder the project linked at the cut (8.5); a change cuts at the next turn
 	last       time.Time          // the last request
 	fired      map[int]bool       // turns whose number check fired (SPIKE-032)
 	tainted    []taint            // numbers the chat's write calls saved without a source, and where (SPIKE-032)
@@ -97,8 +98,8 @@ func withNotes(ms []chat.Message, ns []winNote) []chat.Message {
 }
 
 // cutIfDue cuts the window at the start of a turn when it has passed
-// history_max_turns or history_max_tokens, or when a tool was turned on
-// or off. A chat with no request yet in this process (after a restart or
+// history_max_turns or history_max_tokens, when a tool was turned on
+// or off, or when the project linked or unlinked a folder (8.5). A chat with no request yet in this process (after a restart or
 // Clear) cuts too: its cache is gone. After the cache expired (idle), it
 // cuts only when something the system blocks or the tool list hold has
 // changed; otherwise the window and its prefix stay, and a new date comes
@@ -110,7 +111,7 @@ func (r *runner) cutIfDue(ctx context.Context, t *turn) error {
 	}
 	w := &r.cs.win
 	c := t.set.Context
-	due := r.cs.takeCut() || w.last.IsZero() || w.system == nil || r.switched(t)
+	due := r.cs.takeCut() || w.last.IsZero() || w.system == nil || r.switched(t) || r.relinked(ctx)
 	if !due {
 		ms, _, err := r.p.Chats.Messages(ctx, t.ch.ID, w.start, t.n-1)
 		if err != nil {
@@ -188,7 +189,7 @@ func (r *runner) steady(ctx context.Context, t *turn) (bool, error) {
 	if !slices.Equal(sys, w.system) {
 		return false, nil
 	}
-	return slices.Equal(toolNamesOf(r.toolList(ctx, t)), toolNamesOf(w.tools)), nil
+	return slices.Equal(toolNamesOf(r.toolList(ctx, t, r.linkedNow(ctx))), toolNamesOf(w.tools)), nil
 }
 
 // request builds one request: the system blocks, the window and the
@@ -238,7 +239,7 @@ func (r *runner) request(ctx context.Context, t *turn, last bool) (provider.Requ
 	req := provider.Request{Model: t.model, System: w.system, Messages: msgs, Thinking: true, Image: r.image}
 	tools := w.tools
 	if plain || tools == nil {
-		tools = r.o.chatTools(t.ch)
+		tools = r.withLink(ctx, r.o.chatTools(t.ch))
 	}
 	for _, tl := range tools {
 		// Jenab reads a switch at the cut, plain at each request (8.10).

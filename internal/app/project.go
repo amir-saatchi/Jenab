@@ -149,6 +149,64 @@ func (s *ProjectService) EditPrivateHosts(ctx context.Context, p id.Project, edi
 	return stored, err
 }
 
+// WorkspaceInfo is a project's workspace settings (SPEC 8.5): the folder it
+// links, "" for none, and the blocked list.
+type WorkspaceInfo struct {
+	Folder  string   `json:"folder"`
+	Blocked []string `json:"blocked"`
+	Default bool     `json:"default"` // the blocked list is the default one
+}
+
+// Workspace is the project's workspace settings.
+func (s *ProjectService) Workspace(ctx context.Context, p id.Project) (w WorkspaceInfo, err error) {
+	defer s.guard("project.workspace", &err)
+	err = open(ctx, s.projects, p, func(proj *project.Project) error {
+		w, err = workspaceInfo(ctx, proj)
+		return err
+	})
+	return w, err
+}
+
+func workspaceInfo(ctx context.Context, proj *project.Project) (WorkspaceInfo, error) {
+	dir, err := proj.WorkspaceFolder(ctx)
+	if err != nil {
+		return WorkspaceInfo{}, err
+	}
+	bl, def, err := proj.WorkspaceBlocked(ctx)
+	return WorkspaceInfo{Folder: dir, Blocked: bl, Default: def}, err
+}
+
+// LinkWorkspace links folder dir to the project, or unlinks it when dir is
+// "". A folder that can't be linked, such as one that holds the app's own
+// data, is KindInvalid. The chats get the workspace tools, or lose them,
+// from their next turn.
+func (s *ProjectService) LinkWorkspace(ctx context.Context, p id.Project, dir string) (w WorkspaceInfo, err error) {
+	defer s.guard("project.link_workspace", &err)
+	err = open(ctx, s.projects, p, func(proj *project.Project) error {
+		if _, err := s.projects.LinkWorkspace(ctx, p, dir); err != nil {
+			return err
+		}
+		w, err = workspaceInfo(ctx, proj)
+		return err
+	})
+	return w, err
+}
+
+// SetWorkspaceBlocked replaces the blocked list; nil goes back to the
+// default one. A line that isn't a pattern is KindInvalid, and nothing
+// changes. The next tool call uses it.
+func (s *ProjectService) SetWorkspaceBlocked(ctx context.Context, p id.Project, patterns []string) (w WorkspaceInfo, err error) {
+	defer s.guard("project.set_workspace_blocked", &err)
+	err = open(ctx, s.projects, p, func(proj *project.Project) error {
+		if _, err := proj.SetWorkspaceBlocked(ctx, patterns); err != nil {
+			return err
+		}
+		w, err = workspaceInfo(ctx, proj)
+		return err
+	})
+	return w, err
+}
+
 // FolderWarning says whether the data folder is a bad place for the
 // projects, for the banner in 2.1; nil when it is fine.
 func (s *ProjectService) FolderWarning(ctx context.Context) (w *project.FolderWarning, err error) {

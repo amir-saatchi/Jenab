@@ -159,6 +159,15 @@ func (r *Registry) TouchProject(ctx context.Context, pid id.Project, t time.Time
 	return notFoundIfNone(res, err, pid)
 }
 
+// SetWorkspace sets the folder a project links (SPEC 8.5); "" unlinks it.
+// Only this column changes, so a rename or a move made meanwhile stays.
+func (r *Registry) SetWorkspace(ctx context.Context, pid id.Project, dir string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res, err := r.c.ExecContext(ctx, "UPDATE projects SET workspace = ? WHERE id = ?", dir, string(pid))
+	return notFoundIfNone(res, err, pid)
+}
+
 // DeleteProject removes a project from the list. Its folder is not touched.
 func (r *Registry) DeleteProject(ctx context.Context, pid id.Project) error {
 	r.mu.Lock()

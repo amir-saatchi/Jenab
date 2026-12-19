@@ -11,3 +11,13 @@ func ItemRow(c *Context, label string, fn func()) Element {
 		AlignItems(ui.Center).FontSize(14).Role(ui.RoleGroup).Label(label)
 	return row.Children(fn)
 }
+
+// ItemChip is ItemRow made small, for many short items in a wrapping row,
+// such as patterns: 28 px high, as wide as what fn builds. Assistive
+// technology finds it as a group named label.
+func ItemChip(c *Context, label string, fn func()) Element {
+	k := TokensOf(c)
+	row := ui.Row(c).Gap(2).Height(28).Padding(0, 2, 0, 10).Radius(Radius*0.8).Border(1, k.Border).
+		AlignItems(ui.Center).FontSize(13).Role(ui.RoleGroup).Label(label)
+	return row.Children(fn)
+}

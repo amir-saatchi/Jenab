@@ -125,6 +125,12 @@ func toUI(err error, log *slog.Logger, redact func(string) string, what string) 
 	if errors.As(err, &le) {
 		return &UIError{Kind: KindInvalid, Message: le.Error(), Details: details}
 	}
+	if we, ok := errors.AsType[*project.WorkspaceError](err); ok {
+		return &UIError{Kind: KindInvalid, Message: we.Msg, Details: details}
+	}
+	if be, ok := errors.AsType[*project.BlockedError](err); ok {
+		return &UIError{Kind: KindInvalid, Message: "Not saved: " + be.Error() + ". Use .gitignore patterns, such as .env* or secrets/.", Details: details}
+	}
 	var he *project.HostError
 	if errors.As(err, &he) {
 		return &UIError{Kind: KindInvalid, Message: fmt.Sprintf("%q isn't a host. Give a name or an address alone, such as nas.local or 127.0.0.1, without http://, a path or a port.", strings.TrimSpace(he.Host)), Details: details}

@@ -106,7 +106,7 @@ func TestSubagentHasNoUserTurnTools(t *testing.T) {
 func subagentToolNames(t *testing.T, tools ...tool.Tool) []string {
 	t.Helper()
 	sr := &subRun{r: &runner{o: &Orchestrator{}}, t: &turn{}, s: tool.Subagent{Name: "helper", Tools: tools}, tools: map[string]tool.Tool{}}
-	if err := sr.build(); err != nil {
+	if err := sr.build(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	var out []string

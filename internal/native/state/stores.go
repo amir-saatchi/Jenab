@@ -46,6 +46,9 @@ type API struct {
 	Hosts      HostsAPI
 	Exports    ExportsAPI
 	ChatExport ChatExportAPI
+	// Workspace is the projects' linked folders (8.5); nil when Projects
+	// has it, as the project service does.
+	Workspace WorkspaceAPI
 	// Pages and Version are what Settings' pages read (TASK-055); nil when
 	// Settings and System have them, as the app's services do.
 	Pages   SettingsPagesAPI
@@ -104,7 +107,9 @@ type Stores struct {
 	Bar      *Bar
 	Hosts    *Hosts
 	Exports  *Exports
-	Pages    *Pages
+	// Workspaces is each project's linked folder and blocked list (8.5).
+	Workspaces *Workspaces
+	Pages      *Pages
 	// OpenPages are the saved pages open next to the chats (P3-09), and
 	// PageList the Pages tab's list (P3-10).
 	OpenPages *OpenPages
@@ -190,6 +195,11 @@ func NewStores(api API, post Post) *Stores {
 		chatExport, _ = api.Chats.(ChatExportAPI)
 	}
 	s.Hosts = NewHosts(hosts, post, s.Error)
+	ws := api.Workspace
+	if ws == nil {
+		ws, _ = api.Projects.(WorkspaceAPI)
+	}
+	s.Workspaces = NewWorkspaces(ws, post, s.Error)
 	s.Exports = NewExports(exports, chatExport, post, s.Error)
 	pages, ver := api.Pages, api.Version
 	if pages == nil {
@@ -597,6 +607,7 @@ var (
 	_ SystemAPI   = (*app.SystemService)(nil)
 
 	_ HostsAPI      = (*app.ProjectService)(nil)
+	_ WorkspaceAPI  = (*app.ProjectService)(nil)
 	_ ExportsAPI    = (*app.ProjectService)(nil)
 	_ ChatExportAPI = (*app.ChatService)(nil)
 

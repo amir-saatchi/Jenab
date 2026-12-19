@@ -317,5 +317,5 @@ func Builtin(d Deps) []Tool {
 		readRef(), searchRef(), newFetchPage(d.Web), SaveLink(),
 		bucketList(), bucketRead(), bucketPut(), bucketDelete(),
 		UpdateMemory(), UpdateSessionNotes(),
-	}, append(DataTools(), ConfigTools()...)...)
+	}, append(append(DataTools(), ConfigTools()...), WorkspaceTools()...)...)
 }

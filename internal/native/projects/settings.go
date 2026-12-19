@@ -41,7 +41,7 @@ func (s *Screens) Settings(c *kit.Context, p id.Project, section string) {
 		s.openPage(p, section)
 	}
 	s.shown = true
-	pages := []string{pageGeneral}
+	pages := []string{pageGeneral, pageWorkspace}
 	if s.ProjectMemory != nil {
 		pages = append(pages, pageMemory)
 	}
@@ -70,7 +70,9 @@ func (s *Screens) openPage(p id.Project, section string) {
 		s.nav.Go(section)
 	}
 	s.host, s.hostProblem, s.levelBusy = "", "", false
+	s.pattern, s.patternProblem, s.linkProblem = "", "", ""
 	st.Hosts.Load(p)
+	st.Workspaces.Load(p)
 	if st.MCP != nil && st.Settings.View == nil {
 		s.report(st.Settings.Load()) // for the project's MCP switch; the shell reads them at start
 	}
@@ -107,6 +109,8 @@ func (s *Screens) body(c *kit.Context, p id.Project, name string) {
 			s.otherApps(c, p)
 		}
 	})
+	kit.SettingsDivider(c)
+	s.workspace(c, p)
 	if s.ProjectMemory != nil {
 		kit.SettingsDivider(c)
 		kit.SettingsSection(c, pageMemory, memoryText, func() { s.ProjectMemory(c, p) })

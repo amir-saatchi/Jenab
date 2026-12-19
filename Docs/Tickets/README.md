@@ -230,7 +230,7 @@ Phase 4 is pipelines and scheduling (PROPOSAL 9, SPEC 6). Expressions (P4-01) co
 | [P4-10](P4-10-scheduler.md) | The scheduler and catch-up | P4-03 | Open |
 | [P4-11](P4-11-notifications-and-background.md) | Notifications and background mode | P4-10 | Open |
 | [P4-12](P4-12-pipeline-page.md) | The pipeline page and the Pipelines tab | P4-09, P4-10 | Open |
-| [P4-13](P4-13-workspace.md) | The read-only workspace | – | Open |
+| [P4-13](P4-13-workspace.md) | The read-only workspace | – | Done |
 | [P4-14](P4-14-phase-4-acceptance.md) | Phase 4 acceptance | P4-01 to P4-13 | Open |
 
 ## Notes

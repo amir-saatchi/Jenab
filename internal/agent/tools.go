@@ -11,17 +11,28 @@ import (
 
 // offerTools sets the tools the window's requests have until the next
 // cut (TASK-033, TASK-047): those that are on (8.10) and whose tool.When
-// the project or the chat has. The list doesn't change between cuts, so
-// the cached prefix and the model's thinking hold (3.1), with one
+// the project or the chat has, the workspace tools among them only while
+// the project links a folder (8.5). The list doesn't change between cuts,
+// so the cached prefix and the model's thinking hold (3.1), with one
 // exception: a tool that needs a table joins at the migration that makes
 // the project's first one (joinTableTools). Offered before, query led a
-// model to make a table for a note (TASK-047). Tools left out stay
-// callable: a call to one runs as usual, unless Deps.ChatTools leaves it
-// out of the chat's tools (SPIKE-044), which narrows the list first. When
-// the project can't be read, every tool of the chat that is on is offered.
+// model to make a table for a note (TASK-047). A switch turned (switched)
+// or a folder linked, changed or unlinked (relinked) cuts at the next
+// turn, which sets the list again. Tools left out stay callable: a call
+// to one runs as usual, unless Deps.ChatTools leaves it out of the chat's
+// tools (SPIKE-044), which narrows the list first. When the project's
+// tables, chats or bucket can't be read, every tool of the chat that is on
+// is offered, the workspace tools only if the link was read. The link is
+// read once here, for the list and for the window (w.workspace), so the
+// two agree: a failed read leaves the workspace tools out and records no
+// folder, and the first cut after a good read brings them in.
 func (r *runner) offerTools(ctx context.Context, t *turn) {
 	w := &r.cs.win
-	w.tools, w.switches, w.tablesAt = r.toolList(ctx, t), r.switches(t), -1
+	dir, err := r.linked(ctx)
+	if err != nil {
+		r.o.d.Log.Warn("agent: reading the linked folder for the tool list", "project", r.cs.key.p, "err", err)
+	}
+	w.tools, w.switches, w.tablesAt, w.workspace = r.toolList(ctx, t, dir), r.switches(t), -1, dir
 	have := toolNamesOf(w.tools)
 	for _, tl := range r.o.chatTools(t.ch) {
 		if s := tl.Spec(); s.When&tool.WhenTables != 0 && s.IsOn() && !slices.Contains(have, s.Name) {
@@ -77,9 +88,14 @@ func (r *runner) switches(t *turn) map[string]bool {
 
 // toolList is the tools a cut would offer now (offerTools): the chat's
 // tools (chatTools), then those that are on, then those whose tool.When
-// the project or the chat has.
-func (r *runner) toolList(ctx context.Context, t *turn) []tool.Tool {
+// the project or the chat has; ws is the folder the project links, "" for
+// none (8.5).
+func (r *runner) toolList(ctx context.Context, t *turn, ws string) []tool.Tool {
 	all := slices.DeleteFunc(r.o.chatTools(t.ch), func(tl tool.Tool) bool { return !tl.Spec().IsOn() }) // the chat's groups first (SPIKE-044), then the switches
+	// Left out without a link, even when the project's other parts can't be read.
+	if ws == "" {
+		all = slices.DeleteFunc(all, func(tl tool.Tool) bool { return tl.Spec().When&tool.WhenWorkspace != 0 })
+	}
 	if all == nil {
 		all = []tool.Tool{} // not nil: nil is every tool
 	}
@@ -104,6 +120,9 @@ func (r *runner) toolList(ctx context.Context, t *turn) []tool.Tool {
 	}
 	if r.cs.win.start > 1 {
 		have |= tool.WhenHistory
+	}
+	if ws != "" {
+		have |= tool.WhenWorkspace
 	}
 	// Two entries tell: cache/ and another one.
 	l, err := r.p.DB.ListObjects(ctx, "", "", 2)
@@ -130,6 +149,44 @@ func toolNamesOf(ts []tool.Tool) []string {
 		out[i] = tl.Spec().Name
 	}
 	return out
+}
+
+// linked is the folder the project links now, "" for none (8.5).
+func (r *runner) linked(ctx context.Context) (string, error) {
+	return r.p.WorkspaceFolder(ctx)
+}
+
+// linkedNow is the folder the project links now for a check against the
+// window's list: a failed read counts as no change, so it causes no cut.
+func (r *runner) linkedNow(ctx context.Context) string {
+	dir, err := r.linked(ctx)
+	if err != nil {
+		return r.cs.win.workspace
+	}
+	return dir
+}
+
+// withLink drops the workspace tools from tools when the project links no
+// folder, or when that can't be read: for the lists made at each request,
+// the plain harness's and a subagent's, which no cut keeps.
+func (r *runner) withLink(ctx context.Context, tools []tool.Tool) []tool.Tool {
+	needs := func(tl tool.Tool) bool { return tl.Spec().When&tool.WhenWorkspace != 0 }
+	if !slices.ContainsFunc(tools, needs) {
+		return tools
+	}
+	if dir, err := r.linked(ctx); err == nil && dir != "" {
+		return tools
+	}
+	return slices.DeleteFunc(slices.Clone(tools), needs)
+}
+
+// relinked reports whether the project linked, unlinked or changed its
+// folder (8.5) since the window's list was set: the workspace tools and
+// the project card's workspace section follow it from the next turn, with
+// a cut, as a switched tool does. A failed read counts as no change.
+func (r *runner) relinked(ctx context.Context) bool {
+	dir, err := r.linked(ctx)
+	return err == nil && dir != r.cs.win.workspace
 }
 
 // switched reports whether a tool was turned on or off (8.10) since the

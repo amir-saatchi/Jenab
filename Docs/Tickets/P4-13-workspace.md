@@ -1,6 +1,6 @@
 # P4-13 — The read-only workspace
 **Type:** Feature
-**Status:** Open
+**Status:** Done
 **Gate:** 4 (Phase 4)
 **Needs:** –
 **Requirements:** R-81, R-23
@@ -26,3 +26,13 @@ A project can link one folder on disk, for example a git repository, and the age
 - Tests on a scratch folder for each boundary: `..`, an absolute path, a junction and a symlink leading out, nested `.gitignore` files, a blocked `.env`, a binary file, a 10,000-line file, and a search that hits each limit.
 - A test fails if a tool can read the repo's own `.env` when the repo is the linked folder.
 - No test links a folder the user owns. Tests use `t.TempDir()`.
+
+## Result
+Done on 2026-12-19. Report: [P4-13-report](reports/P4-13-report.md).
+
+- **Package:** `internal/workspace` reads the folder through `os.Root`, with its own `.gitignore` matcher (nested files, negation, `**`, classes as git reads them, `.git/info/exclude`), path resolution that refuses `..`, absolute paths, streams, 8.3 names and trailing dots, walks that follow no links, binary detection, and the blocked list (`DefaultBlocked`, editable per project).
+- **Tools:** `list_files`, `read_file` and `search_code` with the limits of SPEC 8.5, effects Workspace and Untrusted, offered only while a folder is linked (`WhenWorkspace`; a link change cuts at the next turn). Subagents get them while linked; the schema agent and MCP don't. They sit in SPEC 8.6's *Files* group; groups aren't enforced in code.
+- **Linking:** the path is kept only in `registry.db` and the blocked list in project meta. Jenab's own folders can't be linked, also through a link; the check runs again at each use on final paths, about 30 ms with 51 projects. Project settings has a *Workspace folder* section.
+- **Reads:** every open checks it is a plain file with one name, at the path checked (the handle's final path on Windows and Linux), so hard links and a file swapped mid-call aren't read.
+- **Card:** the folder name and top level, names quoted and escaped, marked as data.
+- **Review:** three rounds. The first had 4 Medium and 10 Low points (hard links past the boundary and the blocked list, linking into Jenab's data through a junction, gaps in the 2 s search limit, file names as trusted text in the card), the second 2 Medium and 5 Low (a slow per-use check, more blocked names, invisible characters, raw names in messages). All are fixed. Not tested: OneDrive placeholders, to check by hand on a scratch folder.
