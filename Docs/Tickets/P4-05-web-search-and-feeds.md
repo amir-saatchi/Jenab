@@ -11,7 +11,7 @@ The agent can search the web through the user's provider and read keyless source
 ## Scope
 - **Tools:** `web_search(query, limit, freshness, source)` and `read_feed(url, match)` (8.1). Both join the *Web* group and the `web-research` skill (8.9).
 - **Sources:**
-  - `web` goes through the user's provider: Tavily with their key, or the URL of a SearXNG instance they run. With none set up, the result is "no search provider set up", and the chat shows where to add one.
+  - `web` goes through the user's provider, only if they set one up: Tavily with their key, or the URL of a SearXNG instance they run.
   - `wikipedia` uses MediaWiki search, with the wiki picked from the query's language. It has no dates, so `freshness` is ignored with a warning.
   - `hn` uses Hacker News through Algolia's `search_by_date`.
   - `news` (GDELT) is later (R-66). It is refused with a message that says so.
@@ -19,11 +19,17 @@ The agent can search the web through the user's provider and read keyless source
   - Parse with `encoding/xml` if that covers SPIKE-020's feeds. A feed library is a new dependency: ask Main-Session first.
 - **Rules for every source:** a User-Agent with the app name, version and project URL, and never scraping of search result pages (6.5).
 - **Network:** every request follows 6.7. A feed's host asks for approval like any literal host, and private addresses ask, as `fetch_page` does (TASK-036, TASK-041).
-- **Settings:** a *Search* section where the user picks Tavily (key into the keychain as `jenab:provider:<id>`) or SearXNG (a URL), tests it, and removes it. The first web search with none set up shows a card that leads there (3.9).
+- **No key needed, nothing blocks (decided 2026-12-19, SPEC 6.5):** most users have no search key, so a provider is optional and never asked for.
+  - Without a provider, `web` is left out of `web_search`'s `source` enum and its description, which names only the keyless sources and says nothing about keys or providers. The tool's schema and text are built from whether a provider is set up, the same way for every model (1).
+  - A call that names `web` anyway gets an ordinary tool error listing the sources that work. It never tells the model to ask the user for a key, and no card asks for one.
+  - **General web search without a key** goes through the user's browser with desktop control (8.10), when its Settings switch is on. Update the `desktop` and `web-research` skills: for a general search with no provider, ask for a browser window (`desktop_start` with `chrome` or the user's browser, saying why), open a search page and read the results, stopping at a CAPTCHA or consent wall. With the switch off, use the keyless sources, feeds and `fetch_page` on sites the model knows, and don't nag the user to turn things on.
+  - Pipelines can't use a browser: `source: web` there still needs a provider (P4-06).
+- **Settings:** an optional *Search* section where a user who has a key picks Tavily (key into the keychain as `jenab:provider:<id>`) or SearXNG (a URL), tests it, and removes it.
 - **Results:** untrusted content, marked as such; long results become a ref with a preview, as `fetch_page` does.
 
 ## Done when
 - Each source has tests against local test servers, with recorded answers for Tavily, SearXNG, MediaWiki, Algolia and three feeds (RSS 2.0, Atom, and one with a BOM and a declared charset). No live third-party page is used in tests.
 - No key ever appears in a URL, a log or a result.
 - A model check on the reference model: "find this week's news about X from these two feeds" calls `read_feed` and answers from the items.
+- Model checks with no provider set up: a general question that needs the web never makes the model ask for a search key or call `source: web`. With the desktop switch off it uses keyless sources or `fetch_page`. With it on, scenario hooks fake the desktop tools: it asks for a browser window and searches there.
 - Docs: the report lists what was measured. Main-Session updates SPEC 6.5 and 8.1 if anything changed.

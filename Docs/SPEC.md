@@ -696,7 +696,7 @@ The orchestrator owns the agent loop. LLM providers are reached behind Jenab's o
 - The app opens to its main window with *Create project* and *Open the example*, which creates the Bitcoin project from section 9 with sample data. Its pipelines run once a provider is set up. The data folder defaults to `~/Jenab` and can be changed in *Settings → General*; the warning from 2.1 shows as a banner if it applies.
 - *Create project* asks for a name and opens the project's Mother chat. It starts with a short greeting and three starter prompts, e.g. "Track a price every day". A starter prompt fills the composer; it is sent only when the user sends it. They are built in and the same for every model (1).
 - A message sent while no provider is set up is kept. A card in the chat asks for a provider: the provider list and a key field, the same form as *Settings → Models*. If Ollama is running on this machine (`localhost:11434`), it is listed first and picked, with no key needed. Once connected, the kept message is sent.
-- Everything else is asked when it is first needed: a search provider at the first web search (6.5), and start at login when the first scheduled pipeline is saved.
+- Everything else is asked when it is first needed: start at login when the first scheduled pipeline is saved. A search provider is never asked for (6.5).
 
 ---
 
@@ -1341,7 +1341,12 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
   - Tavily with the user's key; it has a free monthly tier.
   - Or the URL of a SearXNG instance the user runs.
   - **Later:** Brave. Its terms limit storing results, which matters when a pipeline saves them, so the settings page will say so.
-  - If no provider is set up, `web_search` returns "no search provider set up", and a pipeline that uses `source: web` fails validation with the same hint.
+  - **A provider is optional, never required or asked for** (decided 2026-12-19). Most users have no search key, so nothing waits on one and no card asks for one.
+    - Without a provider, `web` isn't offered: it isn't in `web_search`'s `source` list, and the tool's description names only the keyless sources, with no word about providers or keys. So the model doesn't try it or ask the user for a key.
+    - A call that names `web` anyway gets the sources that work, as an ordinary tool error, never a request to set up a key.
+    - **General web search without a key** goes through the user's own browser, with desktop control (8.10), when its Settings switch is on. The agent asks for a browser window, opens a search page there and reads the results, as the user would, while the user watches. It stops at a CAPTCHA or a consent wall. With the switch off, the agent uses the keyless sources, feeds and `fetch_page` on sites it knows.
+    - Pipelines run unattended and can't use a browser. A `web.search` with `source: web` fails validation when no provider is set up, and the `pipelines` skill steers trackers to feeds and keyless sources (P4-09).
+    - *Settings → Search* stays, for users who have a key.
 - **Keyless sources:**
 
   | `source` | Service | Notes |
@@ -1717,7 +1722,7 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 
 | Tool | Purpose |
 |---|---|
-| `web_search(query, limit, freshness, source)` | Search through the configured provider (`source: web`, the default) or a keyless source: `news`, `wikipedia`, `hn` (6.5) |
+| `web_search(query, limit, freshness, source)` | Search a keyless source (`wikipedia`, `hn`; `news` later) or, only when the user set one up, their search provider (`source: web`, then the default). Without a provider, `web` isn't in the tool's schema or description (6.5) |
 | `read_feed(url, match)` | Read an RSS or Atom feed; returns dated items (6.5) |
 | `fetch_page(url)` | Fetch a page as readable text into `cache/pages/`; returns a preview and ref; follows 6.7 |
 | `save_link(url, title, note, tags)` | Save a link to the Links tab. A URL saved already is updated: a title given replaces its title, tags are added to its tags, and a note is saved only when the link has none. Only http, https (with a host) and mailto URLs, without a user name or password; others are refused with a message. Returns the link's ID, whether it was new, and what it replaced, added and kept. Can carry the turn's answer (TASK-033). In the change log and undone with its turn; no approval, since it can be undone (4.6, P3-14) |
@@ -2290,7 +2295,7 @@ Each bad field gives its own error, naming the file and the field.
 | `sql-queries` | The SQLite dialect, window functions, the SQL guard rules (2.2) | – |
 | `web-research` | Search sources, feeds, untrusted content (3.7, 6.5) | `web_search`, `read_feed` |
 | `delegation` | Mother's delegation guidance v1 (8.6) | – (always loaded in Mother) |
-| `desktop` | Desktop control (8.10): other tools first; ask for a browser window when there is no search provider or search fails, saying why; name the app; look first and pick elements by name; decline consent; stop at a CAPTCHA; end the session. Shown only while the Settings switch is on | the five `desktop_*` tools |
+| `desktop` | Desktop control (8.10): other tools first; for a general web search with no search provider, or when search fails, ask for a browser window and search there, saying why (6.5); name the app; look first and pick elements by name; decline consent; stop at a CAPTCHA; end the session. Shown only while the Settings switch is on | the five `desktop_*` tools |
 
 **SPIKE-025 results** (the SPIKE-021 guide v2 split into skills, on the three development models):
 - Models loaded the right skill before every first write (60/60 runs) and never loaded one they didn't need.
