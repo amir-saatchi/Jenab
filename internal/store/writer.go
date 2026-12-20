@@ -315,8 +315,37 @@ func doThen[T any](ctx context.Context, db *DB, p limit.Priority, fn func(*sql.T
 			}
 		}
 	}
+	if hold, _ := ctx.Value(holdKey{}).(func() func()); hold != nil {
+		// The wait in the queue is held; the hold ends when the writer
+		// takes the request, or when it is given up.
+		var once sync.Once
+		release := hold()
+		end := func() { once.Do(release) }
+		defer end()
+		inner := fn
+		fn = func(tx *sql.Tx) (T, error) {
+			end()
+			return inner(tx)
+		}
+	}
 	j := &txJob[T]{fn: fn, after: after, reply: make(chan result[T], 1)}
 	return await(ctx, db.w, p, j, j.reply)
+}
+
+type holdKey struct{}
+
+// WithQueueHold returns a context whose writes call hold when they join
+// the writer's queue, and the function it returns once the writer takes
+// them (or they are given up): every request made through Do with it, and
+// every chunk of a request of many. The pipeline runner's steps pass
+// Input.Hold, so the wait behind a long migration or another project's
+// import doesn't count toward a step's timeout (SPEC 7.5). hold must not
+// block.
+func WithQueueHold(ctx context.Context, hold func() (release func())) context.Context {
+	if hold == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, holdKey{}, hold)
 }
 
 type commitKey struct{}

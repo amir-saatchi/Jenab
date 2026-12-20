@@ -276,7 +276,7 @@ func builtinSteps() []StepType {
 			Name: "db.insert_many",
 			Schema: withSchema([]string{"table", "rows"}, `"table": `+def("name")+`, "rows": {"anyOf": [{"type": "array", "items": {"type": "object"}}, `+def("expr")+`]}`+
 				`, "on_conflict": `+def("onConflict")+`, "conflict_key": `+def("columns")),
-			Outputs: []string{"inserted", "updated", "skipped", "duplicates"},
+			Outputs: []string{"inserted", "updated", "skipped", "duplicates", "duplicates_truncated"},
 			Literal: []string{"table", "on_conflict", "conflict_key"},
 			Check:   checkDBInsert,
 		},

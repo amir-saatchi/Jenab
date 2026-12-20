@@ -1640,9 +1640,9 @@ func (s *MCPService) Undo(ctx context.Context, p id.Project, change id.Change, r
 		res, err = proj.DB.UndoChange(ctx, change, store.UndoOptions{Redo: redo})
 		switch {
 		case errors.Is(err, store.ErrUndoConflict):
-			msg := "This was changed again since, so it can't be undone: " + conflictText(res.Conflicts)
+			msg := "This was changed again since, so it can't be undone: " + conflictText(res.Conflicts, res.MoreConflicts)
 			if redo {
-				msg = "This was changed again since, so it can't be put back: " + conflictText(res.Conflicts)
+				msg = "This was changed again since, so it can't be put back: " + conflictText(res.Conflicts, res.MoreConflicts)
 			}
 			return &UIError{Kind: KindBusy, Message: msg, Details: err.Error(), Cause: store.ErrUndoConflict}
 		case errors.Is(err, store.ErrNothingToUndo):
@@ -1653,15 +1653,15 @@ func (s *MCPService) Undo(ctx context.Context, p id.Project, change id.Change, r
 	return res, err
 }
 
-// conflictText names an undo's conflicts in a few words.
-func conflictText(cs []store.UndoConflict) string {
+// conflictText names an undo's conflicts in a few words. more counts
+// those the store didn't list (UndoResult.MoreConflicts).
+func conflictText(cs []store.UndoConflict, more int) string {
 	if len(cs) == 0 {
 		return "a later change touched it."
 	}
 	var parts []string
 	for i, c := range cs {
 		if i == 3 {
-			parts = append(parts, fmt.Sprintf("and %d more", len(cs)-i))
 			break
 		}
 		d := c.Detail
@@ -1669,6 +1669,9 @@ func conflictText(cs []store.UndoConflict) string {
 			d = string(c.Reason)
 		}
 		parts = append(parts, c.Item.Table+": "+d)
+	}
+	if n := len(cs) - len(parts) + more; n > 0 {
+		parts = append(parts, fmt.Sprintf("and %d more", n))
 	}
 	return strings.Join(parts, "; ") + "."
 }

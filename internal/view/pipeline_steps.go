@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"mime"
 	"net/url"
 	"regexp"
 	"slices"
@@ -261,7 +262,18 @@ func checkJSONExtract(c *StepCheck) {
 	}
 }
 
-func checkBucketPut(c *StepCheck) { c.key("/key", "key") }
+func checkBucketPut(c *StepCheck) {
+	c.key("/key", "key")
+	if v, given := c.With["content"]; given && v == nil {
+		c.Errorf(StepSchema, "/content", "is null; give text, or a list or an object to store as JSON")
+	}
+	if m, lit, ok := c.Text("mime"); ok && lit && m != "" {
+		if t, _, err := mime.ParseMediaType(m); err != nil || !bucket.SafeText(t) {
+			c.Warnf(StepSchema, "/mime", "%s is not used: mime only makes plain text more specific (text/plain, text/csv, text/tab-separated-values, application/json, text/markdown); "+
+				"the stored type always comes from the content (SPEC 4.7)", m)
+		}
+	}
+}
 
 func checkBucketList(c *StepCheck) {
 	p, lit, ok := c.Text("prefix")

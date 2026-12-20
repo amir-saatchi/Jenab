@@ -66,6 +66,11 @@ const (
 	// is: skipped by the user, or already as the undo puts the rest. It
 	// has no before-image and doesn't flip the item (undoChain).
 	rowSkipped = "s"
+	// rowFlipped is an item a partial undo (opUndoPart, a chunk of Revert
+	// run) flipped without writing it, as it was already as the undo puts
+	// it. It has no before-image; a partial undo flips only the items it
+	// has entries for.
+	rowFlipped = "f"
 )
 
 // skipEntries is project.db format step 5 (TASK-022): before it, an undo
@@ -272,23 +277,47 @@ func (l *chunkLog) add(table, key, kind string, before sql.NullString) {
 // (P2-05) bound how long that takes.
 func (p *ProjectDB) chunks(ctx context.Context, pr limit.Priority, src id.Source, op string, n int,
 	fn func(tx *sql.Tx, from, to int, l *chunkLog) error) (WriteResult, error) {
+	if n <= 0 {
+		if err := checkSource(src); err != nil {
+			return WriteResult{}, err
+		}
+		return WriteResult{}, nil
+	}
+	return p.chunksWhile(ctx, pr, src, op, false, func(tx *sql.Tx, i int, l *chunkLog) (bool, error) {
+		from := i * chunkSize
+		to := min(from+chunkSize, n)
+		return to < n, fn(tx, from, to, l)
+	})
+}
+
+// chunksWhile is chunks for a request whose size isn't known before it
+// runs: fn does chunk i (from 0) and says whether another one follows.
+// What it says is used only once its chunk has committed. With stop, ctx
+// can end the request between two chunks, as it can end it before the
+// first: the chunks done stay, with their change entry, and the result
+// counts them, with ctx's error. Without it, a request that has started
+// writes all its chunks.
+func (p *ProjectDB) chunksWhile(ctx context.Context, pr limit.Priority, src id.Source, op string, stop bool,
+	fn func(tx *sql.Tx, i int, l *chunkLog) (more bool, err error)) (WriteResult, error) {
 	var res WriteResult
 	if err := checkSource(src); err != nil {
 		return res, err
 	}
 	c := newChange(src, "", op)
 	written := false // the entry has committed
-	for from := 0; from < n; from += chunkSize {
-		to := min(from+chunkSize, n)
-		// tables is set and read on the writer: by the chunk, then after
-		// its commit.
+	for i, more := 0, true; more; i++ {
+		// tables and next are set and read on the writer: by the chunk,
+		// then after its commit.
 		var tables []string
+		next := false
 		r, err := doThen(ctx, p.DB, pr, func(tx *sql.Tx) (WriteResult, error) {
-			tables = nil
+			tables, next = nil, false
 			l := &chunkLog{seen: map[string]bool{}}
-			if err := fn(tx, from, to, l); err != nil {
-				return WriteResult{}, err
+			m, ferr := fn(tx, i, l)
+			if ferr != nil {
+				return WriteResult{}, ferr
 			}
+			next = m
 			rows := append(l.cascade, l.rows...)
 			if len(rows) == 0 {
 				return l.res, nil
@@ -316,7 +345,12 @@ func (p *ProjectDB) chunks(ctx context.Context, pr limit.Priority, src id.Source
 			written = true
 		}
 		res.add(r)
-		ctx = context.WithoutCancel(ctx)
+		more = next
+		if !stop {
+			ctx = context.WithoutCancel(ctx)
+		} else if err := ctx.Err(); err != nil && more {
+			return res, err
+		}
 	}
 	return res, nil
 }

@@ -87,9 +87,11 @@ type Input struct {
 	// Env is what the step's expressions read: earlier steps' outputs, the
 	// inputs and, in a for_each, the item.
 	Env *expr.Env
-	// Item is the item of a for_each; HasItem says there is one.
-	Item    any
-	HasItem bool
+	// Item is the item of a for_each; HasItem says there is one, and
+	// ItemIndex is its place in the list, from 0.
+	Item      any
+	HasItem   bool
+	ItemIndex int
 	// Attempt is the try, from 1.
 	Attempt int
 	// Hold stops the step's timeout until release is called, for a wait

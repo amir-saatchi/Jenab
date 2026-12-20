@@ -2,9 +2,11 @@ package bucket
 
 import (
 	"bytes"
+	"maps"
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +37,33 @@ func DetectMIME(head []byte, key string) string {
 		}
 	}
 	return t
+}
+
+// RefineText returns detected, refined into the text type want when
+// detected is plain text and want is one of the text types that are safe
+// to show (text/plain, text/csv, text/tab-separated-values,
+// application/json, text/markdown), as the key's extension refines it.
+// Any other want is ignored: a declared type never overrides what the
+// bytes are (SPEC 4.7).
+func RefineText(detected, want string) string {
+	base, params, err := mime.ParseMediaType(detected)
+	if err != nil || base != "text/plain" {
+		return detected
+	}
+	w, _, err := mime.ParseMediaType(want)
+	if err != nil || !SafeText(w) {
+		return detected
+	}
+	if cs := params["charset"]; cs != "" {
+		return w + "; charset=" + cs
+	}
+	return w
+}
+
+// SafeText reports whether mt (without parameters) is one of the text
+// types RefineText refines plain text into.
+func SafeText(mt string) bool {
+	return mt == "text/plain" || slices.Contains(slices.Collect(maps.Values(textByExt)), mt)
 }
 
 var textByExt = map[string]string{

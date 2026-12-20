@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -869,7 +870,19 @@ func (p *ProjectDB) Update(ctx context.Context, pr limit.Priority, src id.Source
 			return err
 		}
 		l.target = tab.target()
-		set, err := tab.named(u.Set)
+		kj, n, err := tab.keyList(u.Keys[from:to], from)
+		if err != nil {
+			return err
+		}
+		return tab.updateKeys(tx, u.Set, kj, n, from, l)
+	})
+}
+
+// updateKeys sets set on the rows of t with the keys kj (a JSON array of
+// n row keys, the request's rows from from on), and logs them in l.
+func (tab *agentTable) updateKeys(tx *sql.Tx, setRow Row, kj string, n, from int, l *chunkLog) error {
+	{
+		set, err := tab.named(setRow)
 		if err != nil {
 			return fault("store: %w", err)
 		}
@@ -886,10 +899,6 @@ func (p *ProjectDB) Update(ctx context.Context, pr limit.Priority, src id.Source
 			}
 		}
 		if err := tab.checkRefs(tx, []map[string]any{set}); err != nil {
-			return err
-		}
-		kj, n, err := tab.keyList(u.Keys[from:to], from)
-		if err != nil {
 			return err
 		}
 		before, err := tab.befores(tx, kj)
@@ -959,6 +968,134 @@ func (p *ProjectDB) Update(ctx context.Context, pr limit.Priority, src id.Source
 		l.req = 0
 		l.res.Skipped = max(0, n-l.res.Updated)
 		return cas.log(tx, l)
+	}
+}
+
+// UpdateWhereReq sets columns of the rows that a condition matches: a
+// pipeline's db.update (SPEC 6.5).
+type UpdateWhereReq struct {
+	Table string
+	Set   Row // columns to set; the key can't be set
+	// Where is one SQL condition, as db.update's where: written by an
+	// agent, so its caller has checked that it is one condition and passed
+	// the guard's text check (validation, P4-02). It is put in brackets,
+	// with a line break before the closing one, so a trailing -- comment
+	// can't reach past it.
+	Where string
+	// Args are its parameters, each a sql.NamedArg for a :name of Where.
+	Args []any
+	// Stamp are values set on every row updated, as InsertOptions.Stamp:
+	// columns the table doesn't have, or that are part of its key, are left
+	// out, and the stamp wins over Set (SPEC 6.6).
+	Stamp Row
+}
+
+// updateAfter is the prefix of the parameters UpdateWhere adds for the
+// key it continues after; a condition can't use it.
+const updateAfter = "jenab_after_"
+
+// UpdateWhere sets u.Set on the rows of u.Table that u.Where matches: one
+// request with one change-log entry, in chunks of up to 500 rows, each in
+// its own transaction (SPEC 6.6, 7.4). Each chunk reads the next rows the
+// condition matches, in primary-key order after the last row of the chunk
+// before, and updates them in the same transaction, so a row is updated at
+// most once even when the update doesn't change whether it matches, and
+// the condition is checked against the row as it is when it is updated.
+// A row that comes to match after its place was passed is left out. ctx
+// can stop it between two chunks: the rows updated stay, and the result
+// counts them, with ctx's error.
+func (p *ProjectDB) UpdateWhere(ctx context.Context, pr limit.Priority, src id.Source, u UpdateWhereReq) (WriteResult, error) {
+	if len(u.Set) == 0 {
+		return WriteResult{}, fault("store: an update needs columns to set")
+	}
+	if strings.TrimSpace(u.Where) == "" {
+		return WriteResult{}, fault("store: an update needs a condition")
+	}
+	for _, a := range u.Args {
+		na, ok := a.(sql.NamedArg)
+		if !ok || na.Name == "" {
+			return WriteResult{}, fault("store: an update's condition takes named parameters only")
+		}
+		if strings.HasPrefix(na.Name, updateAfter) {
+			return WriteResult{}, fault("store: the parameter name %s is taken", na.Name)
+		}
+	}
+	var after []any // the key values of the last row updated
+	return p.chunksWhile(ctx, pr, src, "update", true, func(tx *sql.Tx, i int, l *chunkLog) (bool, error) {
+		tab, err := loadTable(tx, u.Table)
+		if err != nil {
+			return false, err
+		}
+		l.target = tab.target()
+		setRow := u.Set
+		if st := stampOf(tab, u.Stamp); len(st) > 0 {
+			// The stamp's columns the table has win over Set's; one it
+			// doesn't have, given in Set, is an unknown column.
+			setRow = maps.Clone(withoutStamp([]Row{u.Set}, st)[0])
+			for k, v := range st {
+				if !slices.ContainsFunc(tab.pk, func(c string) bool { return strings.EqualFold(c, k) }) {
+					setRow[k] = v
+				}
+			}
+		}
+		if i == 0 {
+			// Set's columns are checked before any row is looked for, so
+			// an update that matches nothing still reports one the table
+			// doesn't have.
+			if _, err := tab.named(setRow); err != nil {
+				return false, err
+			}
+		}
+		args := slices.Clone(u.Args)
+		cond := "(" + u.Where + "\n)"
+		pk := strings.Join(quoteAll(tab.pk), ", ")
+		if i > 0 {
+			names := make([]string, len(after))
+			for j, v := range after {
+				names[j] = ":" + updateAfter + strconv.Itoa(j)
+				args = append(args, sql.Named(updateAfter+strconv.Itoa(j), v))
+			}
+			cond += fmt.Sprintf(" AND (%s) > (%s)", pk, strings.Join(names, ", "))
+		}
+		q := fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s ORDER BY %s LIMIT %d", tab.keyExpr(), pk, quote(tab.name), cond, pk, chunkSize)
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return false, checkErr(err)
+		}
+		var keys []string
+		var last []any
+		for rows.Next() {
+			var k string
+			vals := make([]any, len(tab.pk))
+			dest := append([]any{&k}, make([]any, len(tab.pk))...)
+			for j := range vals {
+				dest[j+1] = &vals[j]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				rows.Close()
+				return false, err
+			}
+			keys, last = append(keys, k), vals
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return false, checkErr(err)
+		}
+		if len(keys) == 0 {
+			return false, nil
+		}
+		if slices.Contains(last, nil) {
+			return false, fault("store: a row of %s has no value in its key %s, so an update by condition can't go past it", tab.name, strings.Join(tab.pk, ", "))
+		}
+		after = last
+		kj := "[" + strings.Join(keys, ",") + "]"
+		if len(setRow) == 0 {
+			return false, fault("store: an update needs columns to set")
+		}
+		if err := tab.updateKeys(tx, setRow, kj, len(keys), i*chunkSize, l); err != nil {
+			return false, err
+		}
+		return len(keys) == chunkSize, nil
 	})
 }
 

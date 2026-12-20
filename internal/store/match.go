@@ -392,6 +392,14 @@ type InsertResult struct {
 	Repeats  []Repeat // those of There that name the same item as an earlier row of the call that isn't stored
 	Updates  []int    // request rows that updated a row there
 	Possible []PossibleDuplicate
+	// PossibleCut says Possible stopped at its cap (maxPossible): there
+	// are more.
+	PossibleCut bool
+	// Keys are the rows each request row added, updated or found there, by
+	// the request's row: the primary key as a JSON array. A row skipped as
+	// Taken has the row there whose unique values it has; one Taken by an
+	// earlier row of the request has none.
+	Keys map[int]string
 }
 
 // insertAction is a row to add, or a row there to update, with the
@@ -406,14 +414,19 @@ type insertAction struct {
 
 // insertPlan is how InsertMatched will write a request.
 type insertPlan struct {
-	tab      *agentTable
-	against  string
-	cols     []string // match columns
-	acts     []*insertAction
-	there    []int
-	taken    []Taken
-	repeats  []Repeat
-	possible []PossibleDuplicate
+	tab         *agentTable
+	against     string
+	cols        []string // match columns
+	acts        []*insertAction
+	there       []int
+	taken       []Taken
+	repeats     []Repeat
+	possible    []PossibleDuplicate
+	possibleCut bool
+	stamp       map[string]any // InsertOptions.Stamp, by the table's column names
+	// thereKeys are the rows there that ConflictSkip found, by the
+	// request's row, for InsertResult.Keys.
+	thereKeys map[int]string
 }
 
 // InsertMatched adds rows to table t as one request with one change-log
@@ -427,7 +440,29 @@ type insertPlan struct {
 // or with ConflictFail fail it. The change holds only what was written,
 // so an undo reverts exactly that.
 func (p *ProjectDB) InsertMatched(ctx context.Context, pr limit.Priority, src id.Source, t string, rows []Row, c Conflict) (InsertResult, error) {
-	return p.insertMatched(ctx, pr, src, t, rows, c, false)
+	return p.insertMatched(ctx, pr, src, t, rows, c, InsertOptions{}, false)
+}
+
+// InsertOptions adjust InsertMatchedWith.
+type InsertOptions struct {
+	// Key are the columns a table without match columns is compared on:
+	// its primary key or the columns of one unique index, in any order
+	// (a pipeline's conflict_key, SPEC 6.5). Empty compares it on its
+	// unique columns, then its primary key, as InsertMatched does. A table
+	// with match columns refuses a Key.
+	Key []string
+	// Stamp are values set on every row the request adds, and on every row
+	// an update changes, but never compared: a row whose given columns are
+	// all as they were is left as it is, stamp and all. A pipeline fills a
+	// table's _run_id and _fetched_at this way (SPEC 6.6). Stamp columns
+	// the table doesn't have are left out. The stamp always wins: a row's
+	// own values for the columns it sets are dropped.
+	Stamp Row
+}
+
+// InsertMatchedWith is InsertMatched with o.
+func (p *ProjectDB) InsertMatchedWith(ctx context.Context, pr limit.Priority, src id.Source, t string, rows []Row, c Conflict, o InsertOptions) (InsertResult, error) {
+	return p.insertMatched(ctx, pr, src, t, rows, c, o, false)
 }
 
 // ErrWouldWrite is InsertUnchanged's error when the rows would now add or
@@ -440,10 +475,10 @@ var ErrWouldWrite = errors.New("store: the insert would now write rows")
 // now add or change a row (one was deleted or undone in between), it
 // writes nothing and returns ErrWouldWrite, so the caller asks after all.
 func (p *ProjectDB) InsertUnchanged(ctx context.Context, pr limit.Priority, src id.Source, t string, rows []Row, c Conflict) (InsertResult, error) {
-	return p.insertMatched(ctx, pr, src, t, rows, c, true)
+	return p.insertMatched(ctx, pr, src, t, rows, c, InsertOptions{}, true)
 }
 
-func (p *ProjectDB) insertMatched(ctx context.Context, pr limit.Priority, src id.Source, t string, rows []Row, c Conflict, unchanged bool) (InsertResult, error) {
+func (p *ProjectDB) insertMatched(ctx context.Context, pr limit.Priority, src id.Source, t string, rows []Row, c Conflict, o InsertOptions, unchanged bool) (InsertResult, error) {
 	var out InsertResult
 	if c != ConflictFail && c != ConflictSkip && c != ConflictUpsert {
 		return out, fmt.Errorf("store: unknown conflict rule %d", c)
@@ -456,9 +491,21 @@ func (p *ProjectDB) insertMatched(ctx context.Context, pr limit.Priority, src id
 		op = "upsert"
 	}
 	res, err := p.chunks(ctx, pr, src, op, len(rows), func(tx *sql.Tx, from, to int, l *chunkLog) error {
-		pl, err := planInsert(tx, t, rows, c)
+		rows := rows
+		if len(o.Stamp) > 0 {
+			// The stamp's columns the table has drop the rows' own values;
+			// a stamp column it doesn't have, given in a row, is an unknown
+			// column as any other.
+			if tab, err := loadTable(tx, t); err == nil {
+				rows = withoutStamp(rows, stampOf(tab, o.Stamp))
+			}
+		}
+		pl, err := planInsertOn(tx, t, rows, c, o.Key)
 		if err != nil {
 			return err
+		}
+		if pl.stamp, err = pl.tab.named(stampOf(pl.tab, o.Stamp)); err != nil {
+			return fault("store: %w", err)
 		}
 		if unchanged {
 			if cnt, err := pl.count(tx); err != nil {
@@ -472,8 +519,12 @@ func (p *ProjectDB) insertMatched(ctx context.Context, pr limit.Priority, src id
 			return err
 		}
 		out.Against, out.MatchOn, out.Possible, out.Taken, out.Repeats = pl.against, pl.cols, pl.possible, pl.taken, pl.repeats
+		out.PossibleCut = pl.possibleCut
 		out.There = append(out.There, pl.there...)
 		slices.Sort(out.There)
+		for i, k := range pl.thereKeys {
+			out.key([]int{i}, k)
+		}
 		return nil
 	})
 	out.WriteResult = res
@@ -534,6 +585,12 @@ func (pl *insertPlan) count(tx *sql.Tx) (InsertResult, error) {
 // planInsert matches the request's rows with the rows there and with each
 // other, inside tx, and finds possible duplicates. It writes nothing.
 func planInsert(tx *sql.Tx, t string, rows []Row, c Conflict) (*insertPlan, error) {
+	return planInsertOn(tx, t, rows, c, nil)
+}
+
+// planInsertOn is planInsert compared on the columns key, when it names
+// some (InsertOptions.Key).
+func planInsertOn(tx *sql.Tx, t string, rows []Row, c Conflict, key []string) (*insertPlan, error) {
 	tab, err := loadTable(tx, t)
 	if err != nil {
 		return nil, err
@@ -555,6 +612,9 @@ func planInsert(tx *sql.Tx, t string, rows []Row, c Conflict) (*insertPlan, erro
 	}
 	if pl.cols, err = tab.matchCols(tx); err != nil {
 		return nil, err
+	}
+	if len(key) > 0 && len(pl.cols) > 0 {
+		return nil, fault("store: %s has match columns (%s), so rows are compared on them, not on %s", tab.name, strings.Join(pl.cols, ", "), strings.Join(key, ", "))
 	}
 	// Each row's identity, by what it is compared on: "" for a row with
 	// none, which is always added.
@@ -601,6 +661,13 @@ func planInsert(tx *sql.Tx, t string, rows []Row, c Conflict) (*insertPlan, erro
 	idx, err := pl.uniques(tx)
 	if err != nil {
 		return nil, err
+	}
+	if len(key) > 0 {
+		i := slices.IndexFunc(idx, func(ix uniqueIndex) bool { return sameColumns(ix.cols, key) })
+		if i < 0 {
+			return nil, fault("store: %s is not the primary key of %s or the columns of a unique index of it", strings.Join(key, ", "), tab.name)
+		}
+		idx = idx[i : i+1]
 	}
 	pl.against = AgainstKey
 	if slices.ContainsFunc(idx, func(ix uniqueIndex) bool { return !ix.pk }) {
@@ -871,6 +938,12 @@ func (pl *insertPlan) takenValues(tx *sql.Tx, c Conflict) error {
 		// repeats of it stay Repeats.
 		for _, r := range a.rows {
 			pl.taken = append(pl.taken, Taken{Row: r, Columns: on.cols, Other: row})
+			if other != "" {
+				if pl.thereKeys == nil {
+					pl.thereKeys = map[int]string{}
+				}
+				pl.thereKeys[r] = other
+			}
 		}
 		if other != "" {
 			pl.possible = append(pl.possible, PossibleDuplicate{Row: a.rows[0], Column: strings.Join(on.cols, ", "), Key: other, Taken: true})
@@ -967,6 +1040,12 @@ func (pl *insertPlan) merge(named []map[string]any, ids [][]string, find func(in
 				a = &insertAction{existing: existing, rows: nil}
 				byRow[existing] = a
 			}
+			if a.existing != "" {
+				if pl.thereKeys == nil {
+					pl.thereKeys = map[int]string{}
+				}
+				pl.thereKeys[i] = a.existing
+			}
 			for _, x := range ids[i] {
 				byID[x] = a
 			}
@@ -1055,6 +1134,7 @@ func (pl *insertPlan) write(tx *sql.Tx, l *chunkLog, c Conflict, out *InsertResu
 		if a.existing == "" {
 			continue
 		}
+		out.key(a.rows, a.existing)
 		set, args := pl.setOf(a)
 		if len(set) == 0 {
 			out.There = append(out.There, a.rows...)
@@ -1068,6 +1148,13 @@ func (pl *insertPlan) write(tx *sql.Tx, l *chunkLog, c Conflict, out *InsertResu
 		assign := make([]string, len(set))
 		for i, col := range set {
 			assign[i] = fmt.Sprintf("%s = ?%d", quote(col), i+2)
+		}
+		// The stamp is set with the change, but isn't compared (differs).
+		for _, col := range tab.cols {
+			if v, ok := pl.stamp[col]; ok && !slices.Contains(set, col) && !tab.isKey(col) {
+				assign = append(assign, fmt.Sprintf("%s = ?%d", quote(col), len(args)+2))
+				args = append(args, v)
+			}
 		}
 		// OR ABORT, as in insertSQL.
 		// The key list is ?1: a bare ? after ?2 would number itself after
@@ -1101,9 +1188,14 @@ func (pl *insertPlan) write(tx *sql.Tx, l *chunkLog, c Conflict, out *InsertResu
 		if a.existing != "" {
 			continue
 		}
-		cols := make([]string, 0, len(a.vals))
+		vals := a.vals
+		if len(pl.stamp) > 0 {
+			vals = maps.Clone(a.vals)
+			maps.Copy(vals, pl.stamp)
+		}
+		cols := make([]string, 0, len(vals))
 		for _, col := range tab.cols {
-			if _, ok := a.vals[col]; ok {
+			if _, ok := vals[col]; ok {
 				cols = append(cols, col)
 			}
 		}
@@ -1118,17 +1210,78 @@ func (pl *insertPlan) write(tx *sql.Tx, l *chunkLog, c Conflict, out *InsertResu
 		}
 		args := make([]any, len(cols))
 		for i, col := range cols {
-			args[i] = a.vals[col]
+			args[i] = vals[col]
 		}
 		var key string
 		if err := st.QueryRow(args...).Scan(&key); err != nil {
 			return &RowError{Row: a.rows[0], Err: checkErr(err)}
 		}
+		out.key(a.rows, key)
 		l.req = a.rows[0] + 1
 		l.add(tab.name, key, rowInserted, sql.NullString{})
 	}
 	l.req = 0
 	return cas.log(tx, l)
+}
+
+// key records the row key of the request's rows.
+func (r *InsertResult) key(rows []int, key string) {
+	if r.Keys == nil {
+		r.Keys = map[int]string{}
+	}
+	for _, i := range rows {
+		r.Keys[i] = key
+	}
+}
+
+// withoutStamp is rows without their values for stamp's columns, case
+// ignored: the stamp always wins. A row with none is kept as it is.
+func withoutStamp(rows []Row, stamp Row) []Row {
+	isStamp := func(k string, _ any) bool {
+		for s := range stamp {
+			if strings.EqualFold(s, k) {
+				return true
+			}
+		}
+		return false
+	}
+	out := make([]Row, len(rows))
+	for i, r := range rows {
+		out[i] = r
+		for k, v := range r {
+			if isStamp(k, v) {
+				out[i] = maps.Clone(r)
+				maps.DeleteFunc(out[i], isStamp)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// stampOf is the part of stamp whose columns t has, case ignored.
+func stampOf(t *agentTable, stamp Row) Row {
+	out := Row{}
+	for k, v := range stamp {
+		if slices.ContainsFunc(t.cols, func(c string) bool { return strings.EqualFold(c, k) }) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// sameColumns reports whether a and b name the same columns, in any
+// order, case ignored.
+func sameColumns(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range b {
+		if !slices.ContainsFunc(a, func(y string) bool { return strings.EqualFold(x, y) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // findPossible lists, for each row the plan adds, the rows there and the
@@ -1158,11 +1311,19 @@ func (pl *insertPlan) findPossible(tx *sql.Tx) error {
 	// add records a hit; false once the list is full.
 	add := func(h hit) bool {
 		pair := fmt.Sprintf("%d %s %d", h.row, h.key, h.other)
-		if !listed[pair] {
-			listed[pair] = true
-			hits = append(hits, hit{h.row, h.col, h.key, h.other})
+		if listed[pair] {
+			return true
 		}
-		return len(hits) < room
+		if len(hits) >= room {
+			pl.possibleCut = true
+			return false
+		}
+		listed[pair] = true
+		hits = append(hits, hit{h.row, h.col, h.key, h.other})
+		return true
+	}
+	if len(adds) > 0 && room <= 0 {
+		pl.possibleCut = true // the list is full before the search
 	}
 	if len(adds) > 0 && room > 0 {
 		all, err := queryTx(tx, `SELECT row_key, match_key FROM _jenab_match WHERE table_name = ?`, []any{pl.tab.name}, func(r *sql.Rows) (keyedRow, error) {

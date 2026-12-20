@@ -271,7 +271,7 @@ Every write that changes project state adds one entry to `_jenab_changes`, in th
 
 - **Undo turn** reverts all changes whose source is a message of that turn, in reverse order. Inserted rows are deleted, updated and deleted rows are restored, and configs, memory and objects return to their previous revision. Changes from other chats, forms and pipelines are not touched.
 - **A form's or row action's write**, and a form's file upload, is undone from its notice by its change ID. Only changes whose source is `form:` can be undone that way (P3-06).
-- **Revert run** does the same for one pipeline run.
+- **Revert run** does the same for one pipeline run. Large runs are reverted in chunks of 5,000 row entries, each its own short write. Before the first chunk the whole run is checked for conflicts, and nothing is written if one is found; each chunk checks its own rows again. A conflict list names the first 100 and counts the rest. If the app stops during a revert, the run shows as partly reverted, and *Revert run* again finishes it. *Undo turn* on a run's changes keeps its 20,000-row cap and points to *Revert run* (P4-04).
 - **Rewound turns:** a rewind (8.3) never undoes the turns' changes to project data. Its mark in the chat has *Undo changes*, which works like *Undo turn* (plan, conflicts, partly undone, redo) over the changes whose source is a rewound message. Its notice names the turns: `[the changes of turns 4–6, taken out of this chat, were undone: 12 rows in prices]`; after a rewind to the start there is no turn to hold it, so there is none.
 - **Conflicts:** if a later change touched the same row, config, memory section or object (found through `_jenab_change_rows`), undo stops and lists the conflicts. The user chooses to skip those items or cancel.
   - **Undo state is per item.** An undo flips each item it reverts and writes an `s` entry for each item it leaves. A skipped item stays as it is, and a later undo of the turn tries it again, for example once the later change is undone. A redo works the same way. If every item is skipped, nothing is written and the turn stays as it was.
@@ -1369,7 +1369,7 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
 
 | Step | Inputs | Outputs |
 |---|---|---|
-| `json.extract` | `input`, `path` (JSONPath) | `value` |
+| `json.extract` | `input`, `path` (JSONPath without filters; filter with `transform.filter`) | `value` |
 | `transform.map` | `items`, `fields` (map of name → expression using `item`) | `items[]` |
 | `transform.filter` | `items`, `condition` (expression using `item`) | `items[]` |
 
@@ -1379,11 +1379,13 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
 |---|---|---|
 | `db.query` | `sql`, `params` | `rows[]`, `count` |
 | `db.insert` | `table`, `row`, `on_conflict` (`error` / `skip` / `update`), `conflict_key` | `inserted`, `updated`, `skipped`, `id` |
-| `db.insert_many` | `table`, `rows`, `on_conflict`, `conflict_key` | `inserted`, `updated`, `skipped`, `duplicates` |
+| `db.insert_many` | `table`, `rows`, `on_conflict`, `conflict_key` | `inserted`, `updated`, `skipped`, `duplicates`, `duplicates_truncated` |
 | `db.update` | `table`, `set`, `where`, `params` | `updated` |
 
-- `on_conflict` has the same values and rules as the `insert` tool (8.1, TASK-088), so a model learns one set: `error` (the default), `skip` or `update`. They match on the table's match columns (2.2) when it has them, else on `conflict_key`, which defaults to the primary key. Giving `conflict_key` for a table with match columns is a validation error. `skip` or `update` needs match columns, a primary key or a unique index to match on; `conflict_key` with `error` is ignored, with a warning. `update` sets only the columns given in the row; other columns are untouched (P4-04).
-- `duplicates` lists the possible duplicates, as `insert` does; they are added, and the run log shows them.
+- `on_conflict` has the same values and rules as the `insert` tool (8.1, TASK-088), so a model learns one set: `error` (the default), `skip` or `update`. They match on the table's match columns (2.2) when it has them, else on `conflict_key`, which defaults to the table's unique columns, then its primary key, as the `insert` tool does. Giving `conflict_key` for a table with match columns is a validation error. `skip` or `update` needs match columns, a primary key or a unique index to match on; `conflict_key` with `error` is ignored, with a warning. `update` sets only the columns given in the row; other columns are untouched (P4-04).
+- `duplicates` lists the possible duplicates, as `insert` does; they are added, and the run log shows them. It lists at most 20 per 500 rows; `duplicates_truncated` says there were more.
+- `db.insert_many` writes in chunks of 500, each its own transaction and change-log entry with `run:<id>`. If a failure a retry may fix stops the step between chunks, the retry goes on after the rows already written (rows are matched by value, so rows built from per-try values such as the time start again). A row that is already there with `on_conflict: error` fails the step without a retry.
+- `db.update` updates each matching row once, in chunks a stop can end between; the step reports how many were updated.
 - There is no `replace`. SQLite's `REPLACE` deletes and re-inserts the row, which clears columns not given and can trigger foreign-key delete actions.
 - `db.query` is read-only. `db.update` requires a non-empty `where`: one SQL condition whose brackets balance, with no `;`, checked by preparing the real `UPDATE` without running it. Its `set` can't change the primary key. Schema changes are **not** possible from pipelines; they go through the schema agent.
 
@@ -1410,7 +1412,7 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
 
 | Step | Inputs | Outputs |
 |---|---|---|
-| `bucket.put` | `key`, `content` (text or JSON), `mime` | `key`, `size` |
+| `bucket.put` | `key`, `content` (text or JSON, not null), `mime` (can only make plain text more specific: csv, tsv, json, markdown; the stored type comes from the bytes, 4.7). Content and type equal to the current version's write nothing | `key`, `size` |
 | `bucket.list` | `prefix` | `objects[]` — `{ key, size, mime, updated_at }` |
 
 Pipelines cannot delete objects. Deletion is manual or through lifecycle rules.
@@ -1419,7 +1421,7 @@ Pipelines cannot delete objects. Deletion is manual or through lifecycle rules.
 
 | Step | Inputs | Outputs |
 |---|---|---|
-| `app.notify` | `title`, `message`, `level` (`info` / `warning`) | — |
+| `app.notify` | `title`, `message`, `level` (`info` / `warning`); a retry doesn't notify twice | — |
 
 **Escape hatch**
 
@@ -1454,7 +1456,7 @@ Pipelines cannot delete objects. Deletion is manual or through lifecycle rules.
 - A run is recorded when it leaves the queue (started, or skipped for waiting too long). The run log has no change-log entries and no undo.
 - Retention: step previews 90 days, run records 1 year (`scheduler.run_preview_days`, `scheduler.run_keep_days`), both counted from the run's start; a running run is never deleted.
 - HTTP response limit for `http.get` and `html.extract`: 5 MB.
-- If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `update` updates them. The schema agent adds these columns to tables it creates for pipeline data.
+- If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `update` updates them, and `db.update` sets them on each row it updates. They always take the run's values; a step's own values for them are ignored. The schema agent adds these columns to tables it creates for pipeline data.
 
 ### 6.7 Network and secret rules
 

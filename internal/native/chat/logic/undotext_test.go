@@ -162,3 +162,15 @@ func TestPartlyFollowsTheSideTheLastUndoOrRedoLeft(t *testing.T) {
 		t.Error("IsRest(nil, false) = true")
 	}
 }
+
+func TestMoreConflictsText(t *testing.T) {
+	for n, want := range map[int]string{
+		0:    "",
+		1:    "…and 1 more, which shows when these are skipped.",
+		2900: "…and 2900 more, which show when these are skipped.",
+	} {
+		if got := MoreConflictsText(n); got != want {
+			t.Errorf("%d: %q", n, got)
+		}
+	}
+}

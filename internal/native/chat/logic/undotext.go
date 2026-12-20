@@ -107,6 +107,19 @@ func conflictItem(x store.UndoConflict) string {
 	return ItemName(x.Item)
 }
 
+// MoreConflictsText is the line under a conflict list the store cut
+// (agent.TurnUndo.MoreConflicts): skipping the listed ones and trying
+// again shows the next ones. "" when nothing was cut.
+func MoreConflictsText(more int) string {
+	if more <= 0 {
+		return ""
+	}
+	if more == 1 {
+		return "…and 1 more, which shows when these are skipped."
+	}
+	return fmt.Sprintf("…and %d more, which show when these are skipped.", more)
+}
+
 // ConflictText says why an item stands in the undo's way.
 func ConflictText(c agent.TurnConflict) string {
 	x := c.Conflict

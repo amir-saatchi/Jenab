@@ -473,7 +473,7 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 		}
 	}
 	stepLimit := durationOr(st.Timeout, view.DefaultStepTimeout)
-	once := func(env *expr.Env, item any, hasItem bool) (Output, error) {
+	once := func(env *expr.Env, item any, hasItem bool, index int) (Output, error) {
 		v, err := withT.EvalStart(ctx, env)
 		if err != nil {
 			return Output{}, err
@@ -481,7 +481,7 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 		w, _ := v.(map[string]any)
 		in := Input{Project: ru.proj, DB: ru.db, Run: ru.id, Pipeline: ru.pl.ID, Step: st.ID, Use: st.Use,
 			Source: id.SourceOf("run", string(ru.id)), Priority: limit.Background, With: w, PerItem: per, Env: env,
-			Item: item, HasItem: hasItem, Redact: ru.redact, Now: r.clock.Now, Log: r.d.Log}
+			Item: item, HasItem: hasItem, ItemIndex: index, Redact: ru.redact, Now: r.clock.Now, Log: r.d.Log}
 		out, attempts, tokens, err := ru.tries(ctx, i, st, rt, in, stepLimit)
 		res.attempts += attempts
 		res.tokens.Add(tokens)
@@ -506,7 +506,7 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 				return res
 			}
 		}
-		out, err := once(env, nil, false)
+		out, err := once(env, nil, false, 0)
 		if err != nil {
 			return fail(err)
 		}
@@ -556,7 +556,7 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 				continue // a skipped item has no entry in each (6.3)
 			}
 		}
-		out, err := once(ienv, item, true)
+		out, err := once(ienv, item, true, n)
 		if err != nil {
 			return itemErr(err)
 		}

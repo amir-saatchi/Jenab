@@ -345,7 +345,7 @@ func (s *FormService) Undo(ctx context.Context, p id.Project, change id.Change) 
 		switch {
 		case errors.Is(err, store.ErrUndoConflict):
 			msg := "These rows were changed again since, so this can't be undone."
-			if n := len(r.Conflicts); n > 1 {
+			if n := len(r.Conflicts) + r.MoreConflicts; n > 1 {
 				msg = fmt.Sprintf("%d of these rows were changed again since, so this can't be undone.", n)
 			}
 			return &UIError{Kind: KindBusy, Message: msg, Details: err.Error(), Cause: store.ErrUndoConflict}

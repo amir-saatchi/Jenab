@@ -53,6 +53,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/tool"
 	"github.com/amir-saatchi/jenab/internal/update"
 	"github.com/amir-saatchi/jenab/internal/version"
+	"github.com/amir-saatchi/jenab/internal/view"
 	"github.com/amir-saatchi/jenab/internal/web"
 )
 
@@ -216,6 +217,11 @@ func run() (err error) {
 	// The steps' runtimes come with P4-04 to P4-08.
 	// TODO(P4-07): set Deps.Redactor to the project's connection secrets,
 	// read at each use (6.7); until then nothing is redacted.
+	// The data steps (P4-04). TODO(P4-11): pass Notify, the desktop
+	// notification of an app.notify entry.
+	if err := pipeline.RegisterDataSteps(view.Steps, pipeline.DataSteps{}); err != nil {
+		return err
+	}
 	runs := pipeline.New(pipeline.Deps{Context: ctx, Projects: projects, MaxParallel: settings.Scheduler.MaxParallelRuns, Log: log})
 	live.OnChange(func(s config.Settings) { runs.SetMaxParallel(s.Scheduler.MaxParallelRuns) })
 	tools := tool.NewRegistry()

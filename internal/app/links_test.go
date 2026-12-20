@@ -105,3 +105,24 @@ func TestUndoDeleteConflictText(t *testing.T) {
 		t.Fatalf("constraint: %q", m)
 	}
 }
+
+// conflictText counts the conflicts the store didn't list with those it
+// left out of the few it names.
+func TestConflictTextCountsUnlisted(t *testing.T) {
+	c := store.UndoConflict{Item: store.UndoItem{Table: "t", Key: "[1]"}, Reason: store.ConflictChanged}
+	cases := []struct {
+		cs   []store.UndoConflict
+		more int
+		want string
+	}{
+		{[]store.UndoConflict{c}, 0, "t: changed."},
+		{[]store.UndoConflict{c, c, c, c, c}, 0, "t: changed; t: changed; t: changed; and 2 more."},
+		{[]store.UndoConflict{c}, 250, "t: changed; and 250 more."},
+		{[]store.UndoConflict{c, c, c, c}, 96, "t: changed; t: changed; t: changed; and 97 more."},
+	}
+	for _, x := range cases {
+		if got := conflictText(x.cs, x.more); got != x.want {
+			t.Errorf("%d listed, %d more: %q, want %q", len(x.cs), x.more, got, x.want)
+		}
+	}
+}

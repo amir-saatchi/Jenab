@@ -109,6 +109,10 @@ type PutOptions struct {
 	SourceURL string
 	Metadata  json.RawMessage
 	MaxSize   int64 // 0 means MaxUpload
+	// TextMIME is the text type to store plain text as, such as
+	// application/json for a pipeline's JSON content; only the safe text
+	// types refine plain text (bucket.RefineText), else it is ignored.
+	TextMIME string
 }
 
 var objectSources = map[string]bool{"upload": true, "http": true, "pipeline": true, "agent": true, "tool": true}
@@ -168,6 +172,9 @@ func (p *ProjectDB) PutObject(ctx context.Context, pr limit.Priority, src id.Sou
 		return Object{}, err
 	}
 	mt := bucket.DetectMIME(b.Head, key)
+	if o.TextMIME != "" {
+		mt = bucket.RefineText(mt, o.TextMIME)
+	}
 	if strings.HasPrefix(mt, "application/zip") {
 		mt = p.zipMIME(ctx, b.Hash, b.Size, mt)
 	}

@@ -63,6 +63,9 @@ type TurnUndo struct {
 	Migrations int            `json:"migrations"` // kept
 	Skipped    int            `json:"skipped"`
 	Conflicts  []TurnConflict `json:"conflicts,omitempty"`
+	// MoreConflicts counts the conflicts past the ones listed: the store
+	// lists at most store.MaxUndoConflicts.
+	MoreConflicts int `json:"more_conflicts,omitempty"`
 }
 
 func turnPlan(ps ...store.UndoPlan) TurnPlan {
@@ -277,6 +280,7 @@ func (o *Orchestrator) undoTurn(ctx context.Context, proj *project.Project, c id
 			return res, nil, err
 		}
 		res.Conflicts = o.label(ctx, proj, append(pc.Conflicts, sc...))
+		res.MoreConflicts = pc.MoreConflicts
 		return res, nil, nil
 	}
 	pr, err := proj.DB.Undo(ctx, srcs, opts)
@@ -284,6 +288,7 @@ func (o *Orchestrator) undoTurn(ctx context.Context, proj *project.Project, c id
 	switch {
 	case errors.Is(err, store.ErrUndoConflict):
 		res.Conflicts = o.label(ctx, proj, pr.Conflicts)
+		res.MoreConflicts = pr.MoreConflicts
 		return res, nil, nil
 	case err != nil && !nothing:
 		return res, nil, err

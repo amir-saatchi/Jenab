@@ -78,6 +78,15 @@ func TestCrashWorker(t *testing.T) {
 // READY. The output is read to its end before Wait, which closes the pipe.
 func killDuring(t *testing.T, scenario, dir string, maxDelay time.Duration) []string {
 	t.Helper()
+	return killAfter(t, scenario, dir, "", maxDelay)
+}
+
+// killAfter is killDuring with the random time counted from the first
+// line mark the worker prints after READY (none: from READY). A worker
+// that prints mark when a unit of its work commits does at least one in
+// each round, however slow the machine is.
+func killAfter(t *testing.T, scenario, dir, mark string, maxDelay time.Duration) []string {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashWorker$", "-test.v")
 	cmd.Env = append(os.Environ(), crashEnv+"="+scenario+"|"+dir)
 	out, err := cmd.StdoutPipe()
@@ -89,11 +98,12 @@ func killDuring(t *testing.T, scenario, dir string, maxDelay time.Duration) []st
 		t.Fatal(err)
 	}
 	ready := make(chan bool, 1)
+	marked := make(chan struct{})
 	var scanErr error
 	lines := make(chan []string, 1)
 	go func() {
 		var got []string
-		started := false
+		started, seen := false, false
 		sc := bufio.NewScanner(out)
 		for sc.Scan() {
 			switch {
@@ -102,6 +112,10 @@ func killDuring(t *testing.T, scenario, dir string, maxDelay time.Duration) []st
 				ready <- true
 			case started:
 				got = append(got, sc.Text())
+				if mark != "" && !seen && sc.Text() == mark {
+					seen = true
+					close(marked)
+				}
 			}
 		}
 		scanErr = sc.Err()
@@ -123,6 +137,16 @@ func killDuring(t *testing.T, scenario, dir string, maxDelay time.Duration) []st
 		<-lines
 		cmd.Wait()
 		t.Fatal("the worker never got READY")
+	}
+	if mark != "" {
+		select {
+		case <-marked:
+		case <-time.After(2 * time.Minute):
+			cmd.Process.Kill()
+			<-lines
+			cmd.Wait()
+			t.Fatalf("the worker never printed %s", mark)
+		}
 	}
 	time.Sleep(time.Duration(rand.Int64N(int64(maxDelay))))
 	cmd.Process.Kill()
@@ -194,7 +218,9 @@ func TestCrashChunkedWrites(t *testing.T) {
 		if n := one[int](t, p.DB, "SELECT count(*) FROM (SELECT chunk FROM t GROUP BY chunk HAVING count(*) <> ?)", chunkRows); n != 0 {
 			t.Errorf("kill %d: %d chunks are partly written", k+1, n)
 		}
-		if gaps := one[int](t, p.DB, "SELECT max(chunk) - count(DISTINCT chunk) FROM t"); gaps != 0 {
+		// A kill before the first chunk committed leaves t empty, which is
+		// a right result too: no chunks, no gaps.
+		if gaps := one[int](t, p.DB, "SELECT coalesce(max(chunk), 0) - count(DISTINCT chunk) FROM t"); gaps != 0 {
 			t.Errorf("kill %d: %d chunks missing between committed ones", k+1, gaps)
 		}
 		t.Logf("kill %d: %d chunks committed", k+1, one[int](t, p.DB, "SELECT count(DISTINCT chunk) FROM t"))
@@ -763,6 +789,7 @@ func workUndo(ctx context.Context, dir string) {
 		if _, err := p.Undo(ctx, []id.Source{undoTurn}, UndoOptions{Redo: st.Undo.Changes == 0}); err != nil {
 			panic(err)
 		}
+		fmt.Println("UNDONE") // committed: TestCrashUndo counts the kill's time from the first
 	}
 }
 
@@ -774,7 +801,9 @@ func TestCrashUndo(t *testing.T) {
 	ctx := context.Background()
 	undos := 0
 	for k := range kills() {
-		killDuring(t, "undo", dir, 2*time.Second)
+		// The kill comes a random time after the round's first undo or
+		// redo committed, so every round has one done, under any load.
+		killAfter(t, "undo", dir, "UNDONE", 2*time.Second)
 		p, err := OpenProject(ctx, dir)
 		if err != nil {
 			t.Fatalf("kill %d: open: %v", k+1, err)

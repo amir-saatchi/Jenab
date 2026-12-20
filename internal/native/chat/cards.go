@@ -570,6 +570,7 @@ type undo struct {
 	plan   agent.TurnPlan
 	migr   int
 	confl  []agent.TurnConflict
+	more   int // conflicts past those listed
 	skip   []store.UndoItem
 }
 
@@ -684,7 +685,7 @@ func (s *Screen) undoTurn(c *kit.Context, t *state.Thread, turn int, rewind int6
 				u.open = false
 				s.st.Error(err)
 			case len(r.Conflicts) > 0:
-				u.confl, u.skip = r.Conflicts, skip
+				u.confl, u.more, u.skip = r.Conflicts, r.MoreConflicts, skip
 			default:
 				u.open = false
 				if !r.Done && r.Skipped > 0 {
@@ -716,6 +717,9 @@ func (s *Screen) undoTurn(c *kit.Context, t *state.Thread, turn int, rewind int6
 				kit.Column(c).Gap(4).Children(func() {
 					for _, cf := range u.confl {
 						kit.Text(c, "• "+logic.ConflictText(cf)).FontSize(14)
+					}
+					if t := logic.MoreConflictsText(u.more); t != "" {
+						kit.Text(c, t).FontSize(14).TextColor(kit.TokensOf(c).MutedForeground)
 					}
 				})
 			})

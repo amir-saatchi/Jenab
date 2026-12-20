@@ -48,6 +48,9 @@ type ObjectStore interface {
 // headSize is how much DetectMIME reads, as http.DetectContentType does.
 const headSize = 512
 
+// HeadSize is how many first bytes of a blob DetectMIME is given.
+const HeadSize = headSize
+
 // Folder is an ObjectStore in a folder: objects/ab/12/ab12f9… Writes go
 // through tmp/, which must be on the same volume.
 type Folder struct {
