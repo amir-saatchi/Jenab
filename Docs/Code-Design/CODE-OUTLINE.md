@@ -869,6 +869,8 @@ P4-03 built the runner as `pipeline.New(Deps)` with `Start` (prepare, then launc
 
 P4-04 added the data steps in `internal/pipeline/steps_data.go`, registered with `pipeline.RegisterDataSteps(cat, DataSteps{Notify})`; `Input.ItemIndex` is the `for_each` item's index. `store.RevertRun` reverts in chunks (`undo_part` entries name the rows a chunk flips); `store.UpdateWhere` updates in stoppable chunks; `store.ProjectDB.AddNotification` writes `_jenab_notifications`.
 
+P4-08 added `internal/pipeline/llmstep` (`llm.select`, `llm.extract`), registered with `llmstep.Register`. `provider.Request.OnSend` is called once the slot and pause are past; `provider.Registry.OutputLimit` gives a model's known output limit; `view.SetModels` lets validation check aliases.
+
 `view` gets a `Runs` value for forms that start a pipeline; `pipeline.Runner` has that method, so `app` passes the runner in and `view` never imports `pipeline`.
 
 ## 9. `app`: the services (Q31–33)

@@ -212,6 +212,21 @@ func (r *Registry) ContextWindow(provider, id string) int {
 	return c.reports[id].Context
 }
 
+// OutputLimit is the most output tokens the model gives in one answer:
+// from the catalog, or what the provider reported; 0 if unknown.
+func (r *Registry) OutputLimit(provider, id string) int {
+	c := r.conn(provider)
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m, ok := r.d.Catalog.Find(c.kind, id); ok && m.Output > 0 {
+		return m.Output
+	}
+	return c.reports[id].Output
+}
+
 // backendOf builds c's backend if needed.
 func (r *Registry) backendOf(c *conn) (Provider, error) {
 	c.mu.Lock()
@@ -297,6 +312,9 @@ func (r *Registry) Stream(ctx context.Context, p limit.Priority, req Request) it
 			return
 		}
 		defer release()
+		if req.OnSend != nil {
+			req.OnSend()
+		}
 		r.run(ctx, c, b, req, yield)
 	}
 }
@@ -500,6 +518,7 @@ func (r *Registry) attempt(ctx context.Context, c *conn, b Provider, req Request
 		}
 		if ev.Kind == EventDone {
 			if terr := truncated(c.name, req, ev.Usage); terr != nil {
+				terr.Usage = ev.Usage
 				return started, terr
 			}
 			c.succeeded()

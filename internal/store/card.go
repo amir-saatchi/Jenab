@@ -231,7 +231,11 @@ func (c *cardConfigs) full() string {
 				b.WriteString(": " + strings.Join(about, "; "))
 			}
 			if is := c.brokenPipelines[p.ID]; len(is) > 0 {
-				b.WriteString(" — broken: " + brokenIssue(is) + "; read_config shows it, save_pipeline fixes it")
+				if note := settingsNote(is); note != "" {
+					b.WriteString(" — " + note)
+				} else {
+					b.WriteString(" — broken: " + brokenIssue(is) + "; read_config shows it, save_pipeline fixes it")
+				}
 			}
 		}
 	}
@@ -266,17 +270,42 @@ func (c *cardConfigs) short() string {
 	}
 	if len(c.pipelines) > 0 {
 		s += fmt.Sprintf("\nPipelines (%d; read_config shows one): %s.", len(c.pipelines), ids(c.pipelines))
-		var broken []string
+		var broken, waiting []string
 		for _, p := range c.pipelines {
-			if len(c.brokenPipelines[p.ID]) > 0 {
+			switch is := c.brokenPipelines[p.ID]; {
+			case len(is) == 0:
+			case settingsNote(is) != "":
+				waiting = append(waiting, p.ID)
+			default:
 				broken = append(broken, p.ID)
 			}
 		}
 		if len(broken) > 0 {
 			s += "\nBroken pipelines (they fail validation; read_config shows one, save_pipeline fixes it): " + strings.Join(broken, ", ") + "."
 		}
+		if len(waiting) > 0 {
+			s += "\nPipelines waiting for a model the user connects in Settings → Models: " + strings.Join(waiting, ", ") + "."
+		}
 	}
 	return s
+}
+
+// SettingsIssue starts the message of an issue the user fixes in
+// Settings, not in the config: an llm step's model alias with no model
+// connected (P4-08). The card says so, without "save_pipeline fixes it".
+const SettingsIssue = "needs Settings → Models: "
+
+// settingsNote is the card's note for a config whose issues are all
+// SettingsIssue ones, "" otherwise: the first one's text up to its ";".
+func settingsNote(issues []string) string {
+	for _, is := range issues {
+		if !strings.Contains(is, SettingsIssue) {
+			return ""
+		}
+	}
+	s := issues[0][strings.Index(issues[0], SettingsIssue)+len(SettingsIssue):]
+	s, _, _ = strings.Cut(s, ";")
+	return "waits for Settings → Models: " + s
 }
 
 // cardIssueRunes is about the most of a broken config's issue the card

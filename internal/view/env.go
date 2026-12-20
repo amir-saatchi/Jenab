@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/amir-saatchi/jenab/internal/store"
 )
@@ -88,9 +89,45 @@ func (e ProjectEnv) PrepareWrite(ctx context.Context, q string) error {
 
 // ForProject is the validator of the open project db: the one the config
 // tools save with and the project card marks broken configs with, so they
-// agree. P4-06, P4-07 and P4-08 set its search provider, connections and
-// model check here, once (Validator.SearchProvider, Conns, Model); until
-// then it has none of them.
+// agree. P4-06 and P4-07 set its search provider and connections here,
+// once (Validator.SearchProvider, Conns); until then it has none of them.
+// Its model check is the app's Models (SetModels, P4-08).
 func ForProject(db *store.ProjectDB) *Validator {
-	return &Validator{Env: ProjectEnv{DB: db}}
+	v := &Validator{Env: ProjectEnv{DB: db}}
+	if m := models.Load(); m != nil {
+		v.Model = (*m).Check
+	}
+	return v
+}
+
+// Models are the model aliases llm steps may name (config.yaml's
+// llm.models, SPEC 3.9, 6.5).
+type Models interface {
+	// Check is "" when the alias name can be used, else why not, in
+	// words for the model that wrote the pipeline.
+	Check(name string) string
+	// Stamp changes whenever what Check says may change, so the broken
+	// marks are checked again.
+	Stamp() string
+}
+
+// models is the app's Models; nil checks no model.
+var models atomic.Pointer[Models]
+
+// SetModels makes m the model check of ForProject's validators, once at
+// the app's start (P4-08); nil turns it off.
+func SetModels(m Models) {
+	if m == nil {
+		models.Store(nil)
+		return
+	}
+	models.Store(&m)
+}
+
+// modelStamp is the app's Models' stamp, "" without one.
+func modelStamp() string {
+	if m := models.Load(); m != nil {
+		return (*m).Stamp()
+	}
+	return ""
 }

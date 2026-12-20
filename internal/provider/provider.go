@@ -63,6 +63,11 @@ type Request struct {
 	// Image reads an image part's bytes from the bucket. Images in the
 	// messages need it.
 	Image func(ctx context.Context, ref string) ([]byte, error)
+	// OnSend, when set, is called by the Registry once the call has its
+	// slots and its provider's pause is over, just before the request is
+	// sent: the time before it is waiting, not the model's work (SPEC
+	// 6.5, 7.6). It isn't called when the call ends before that.
+	OnSend func()
 }
 
 // ToolsNone is the ToolChoice for an answer without tool calls.

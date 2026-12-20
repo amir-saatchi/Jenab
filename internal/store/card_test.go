@@ -219,3 +219,32 @@ func TestCountText(t *testing.T) {
 		}
 	}
 }
+
+// A pipeline whose only issues are model aliases with no model connected
+// waits for Settings: the card says so, short, and doesn't send the
+// agent to save_pipeline. Any other issue keeps it broken (P4-08).
+func TestCardSettingsIssue(t *testing.T) {
+	waits := SettingsIssue + "no model is connected for the alias fast, the default for pipeline steps; the user connects one in Settings → Models"
+	c := &cardConfigs{
+		pipelines: []Config{{ID: "news"}, {ID: "mixed"}, {ID: "fine"}},
+		brokenPipelines: map[string][]string{
+			"news":  {"/steps/0: " + waits, "/steps/2: " + waits},
+			"mixed": {"/steps/0: " + waits, "/steps/1/with/count: count must be at least 1"},
+		},
+	}
+	full := c.full()
+	if want := "\n- news — waits for Settings → Models: no model is connected for the alias fast, the default for pipeline steps\n"; !strings.Contains(full, want) {
+		t.Errorf("full card:\n%s", full)
+	}
+	if !strings.Contains(full, "\n- mixed — broken: ") || !strings.Contains(full, "save_pipeline fixes it") || strings.Contains(full, "- fine —") {
+		t.Errorf("full card:\n%s", full)
+	}
+	short := c.short()
+	if !strings.Contains(short, "\nBroken pipelines (they fail validation; read_config shows one, save_pipeline fixes it): mixed.") ||
+		!strings.Contains(short, "\nPipelines waiting for a model the user connects in Settings → Models: news.") {
+		t.Errorf("short card:\n%s", short)
+	}
+	if settingsNote([]string{"x"}) != "" {
+		t.Error("a plain issue has a Settings note")
+	}
+}

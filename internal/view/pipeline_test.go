@@ -681,6 +681,44 @@ func TestLLMModelSeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantErr(t, res, "/steps/0/with/model", "no model alias quick")
+
+	// A step that names no model uses fast (P4-08).
+	noModel := pl("", "  - { id: s, use: llm.extract, with: { input: x, instruction: get it, output: { a: string } } }\n")
+	v.Model = func(name string) string { return "no model alias " + name }
+	if _, res, err = v.Pipeline(context.Background(), []byte(noModel)); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, res, "/steps/0", "the step names no model, so it uses the alias fast (the default for pipeline steps): no model alias fast")
+	// A Settings issue keeps its own words, at the step.
+	v.Model = func(name string) string { return store.SettingsIssue + "no model is connected for the alias " + name }
+	if _, res, err = v.Pipeline(context.Background(), []byte(noModel)); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, res, "/steps/0", store.SettingsIssue+"no model is connected for the alias fast")
+	// An instruction reads only inputs: data goes in items or input.
+	instr := func(steps string) string {
+		return "version: 1\nid: p\ntrigger: { manual: true }\ninputs:\n  topic: { type: string, default: btc }\nsteps:\n" +
+			"  - { id: a, use: llm.extract, with: { input: x, instruction: get it, output: { t: string } } }\n" + steps
+	}
+	v.Model = nil
+	for _, c := range []struct{ step, want string }{
+		{"  - { id: s, use: llm.select, with: { items: [a], instruction: 'pick ${{ steps.a.data.t }}', count: 1 } }\n", "the instruction reads steps.a; an instruction may read only inputs. Data for the model goes in items"},
+		{"  - { id: s, use: llm.extract, for_each: '${{ [1, 2] }}', with: { input: x, instruction: 'about ${{ item }}', output: { t: string } } }\n", "the instruction reads item; an instruction may read only inputs. Data for the model goes in input"},
+	} {
+		_, res, err := v.Pipeline(context.Background(), []byte(instr(c.step)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, res, "/steps/1/with/instruction", c.want)
+	}
+	_, res, err = v.Pipeline(context.Background(), []byte(instr("  - { id: s, use: llm.select, with: { items: [a], instruction: 'news about ${{ inputs.topic }}', count: 1 } }\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOK(t, res)
+	// add can't name the index field.
+	wantErr(t, checkPipeline(t, pl("", "  - { id: s, use: llm.select, with: { items: [a], instruction: pick, count: 1, add: { index: string } } }\n")),
+		"/steps/0/with/add/index", "index is the name of each chosen item's place")
 }
 
 // A where that is only comments has no condition (second review, item 3).

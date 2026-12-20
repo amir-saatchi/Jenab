@@ -33,9 +33,10 @@ func (e *InvalidError) Error() string {
 }
 
 // brokenCache holds each project's broken configs as of its schema version
-// and config stamp, which a migration and every config save raise, and
-// its objects stamp, as a view may name a file in the bucket; a change to
-// any of them validates the configs again. It forgets every project when it
+// and config stamp, which a migration and every config save raise, its
+// objects stamp, as a view may name a file in the bucket, and the model
+// aliases' stamp, as a pipeline's llm step names one; a change to any of
+// them validates the configs again. It forgets every project when it
 // holds too many, as closed projects stay in it.
 var brokenCache struct {
 	mu sync.Mutex
@@ -46,6 +47,7 @@ type brokenEntry struct {
 	schema    int
 	stamp     int64
 	objects   string
+	models    string
 	views     map[string][]string
 	pipelines map[string][]string
 }
@@ -84,10 +86,11 @@ func broken(ctx context.Context, db *store.ProjectDB) (brokenEntry, error) {
 	brokenCache.mu.Lock()
 	e, ok := brokenCache.m[db]
 	brokenCache.mu.Unlock()
-	if ok && e.schema == schema && e.stamp == stamp && e.objects == objects {
+	aliases := modelStamp()
+	if ok && e.schema == schema && e.stamp == stamp && e.objects == objects && e.models == aliases {
 		return e, nil
 	}
-	e = brokenEntry{schema: schema, stamp: stamp, objects: objects}
+	e = brokenEntry{schema: schema, stamp: stamp, objects: objects, models: aliases}
 	v := ForProject(db)
 	for _, k := range []store.ConfigKind{store.KindView, store.KindPipeline} {
 		cs, err := db.Configs(ctx, k)

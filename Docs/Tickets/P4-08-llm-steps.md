@@ -1,6 +1,6 @@
 # P4-08 — LLM steps
 **Type:** Feature
-**Status:** Open
+**Status:** Done
 **Gate:** 4 (Phase 4)
 **Needs:** P4-03
 **Requirements:** R-50
@@ -22,3 +22,13 @@
 ## Done when
 - Tests with the fake provider: indexes out of range or repeated, `add` fields missing, invalid output retried once, a provider pause that doesn't use up the step timeout, `quota` failing at once, and token usage summed.
 - A model check on the reference models picks five relevant items out of forty from recorded feed items, and every returned URL is one of the input URLs.
+
+## Result
+Done on 2026-12-20. Report: [P4-08-report](reports/P4-08-report.md).
+
+- **Steps:** `llm.select` (returns the original items ranked, with only the `add` fields; exactly `count` picks; items past `max_input_tokens` left out with a warning) and `llm.extract` (typed fields, null allowed), in `internal/pipeline/llmstep`. Same prompts for every model; items and inputs go in as JSON between tags, as data.
+- **Answers:** checked in Go against the schema. The last JSON object is the answer; disagreeing earlier objects and invalid answers are asked about once; a cut answer is asked once more at a raised cap, clamped to the model's known output limit. The scan of a reply is linear.
+- **Seams:** `provider.Request.OnSend` so `Input.Hold` covers only the wait for a slot or pause; `view.SetModels` so validation checks aliases (`fast` by default), with unconnected aliases shown as waiting for Settings → Models.
+- **Errors:** `rate_limited`, `overloaded` and `transport` go to the step's retry; `quota`, `request` and `too_large` fail at once. Tokens of every call count toward the run.
+- **Review:** two rounds. The first had 4 Medium and 10 Low points (one oversized item blocking the step, the output cap not following `count`, the first JSON object taken, pipelines marked broken for a missing model setting, web text reachable in `instruction`). The second found that taking the first valid object let a quoted web object replace the answer (High), a quadratic scan, and a cut answer skipping the raised cap. All are fixed.
+- **Open:** the live check (5 of 40 on the reference models) is written as a smoke test; `${{ inputs.x }}` in `instruction` isn't wrapped as data yet; per-step usage isn't on the usage screen.

@@ -297,15 +297,16 @@ func builtinSteps() []StepType {
 				`, "max_input_tokens": {"anyOf": [{"type": "integer", "minimum": 100, "maximum": 200000}, `+def("expr")+`]}`),
 			Outputs: []string{"items", "indexes"},
 			Literal: []string{"add", "model"},
-			Check:   checkModel,
+			Check:   checkLLMSelect,
 		},
 		{
 			Name: "llm.extract",
 			Schema: withSchema([]string{"input", "instruction", "output"}, `"input": `+def("any")+`, "instruction": `+def("nonEmpty")+
-				`, "output": `+def("fields")+`, "model": `+def("name")),
+				`, "output": `+def("fields")+`, "model": `+def("name")+
+				`, "max_input_tokens": {"anyOf": [{"type": "integer", "minimum": 100, "maximum": 200000}, `+def("expr")+`]}`),
 			Outputs: []string{"data"},
 			Literal: []string{"output", "model"},
-			Check:   checkModel,
+			Check:   checkLLMExtract,
 		},
 		{
 			Name:    "llm.decide",

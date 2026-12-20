@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/amir-saatchi/jenab/internal/chat"
 )
 
 // ErrorKind decides what happens after an error (SPEC 3.8).
@@ -36,6 +38,10 @@ type Error struct {
 	RetryAfter time.Duration
 	Message    string
 	Err        error // the SDK's error; not shown, may hold request details
+	// Usage is the tokens the provider reported for a call that then
+	// failed, as a silent truncation; nil when it reported none. The
+	// tokens were spent all the same (an llm step counts them, P4-08).
+	Usage *chat.Usage
 }
 
 func (e *Error) Error() string {

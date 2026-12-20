@@ -525,3 +525,101 @@ func TestCalls(t *testing.T) {
 		t.Errorf("no gate: %+v", got)
 	}
 }
+
+// OnSend is called once the call has its slots and the provider's pause
+// is over, before the backend gets the request; a call that ends before
+// that never calls it (P4-08: an llm step's timeout is held until then).
+func TestOnSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetup(t, provider.KindCompatible, 1,
+			fake.Fail(&provider.Error{Kind: provider.RateLimited, Status: 429, RetryAfter: 30 * time.Second}), fake.Text("ok"))
+		if _, err := collect(s.reg, limit.Background, provider.Request{Model: "default"}); kindOf(err) != provider.RateLimited {
+			t.Fatalf("first call: %v", err)
+		}
+		start := time.Now()
+		var sentAt time.Time
+		sends, before := 0, -1
+		req := provider.Request{Model: "default", OnSend: func() {
+			sends++
+			sentAt = time.Now()
+			before = len(s.fp.Calls())
+		}}
+		if _, err := collect(s.reg, limit.Background, req); err != nil {
+			t.Fatal(err)
+		}
+		if sends != 1 || sentAt.Sub(start) < 30*time.Second || before != 1 {
+			t.Errorf("OnSend: %d calls, %s after the start, with %d requests sent before it", sends, sentAt.Sub(start), before)
+		}
+		called := false
+		if _, err := collect(s.reg, limit.Background, provider.Request{Model: "nope", OnSend: func() { called = true }}); err == nil || called {
+			t.Errorf("an unknown model: %v, OnSend called %v", err, called)
+		}
+	})
+}
+
+// OnSend isn't called for a call whose ctx ends while it waits for a
+// slot, and is called once for a request sent again without its schema.
+func TestOnSendCancelAndSchemaDrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetup(t, provider.KindCompatible, 1, fake.Text("ok"))
+		var releases []func()
+		for range 4 { // every global slot
+			release, err := s.gate.Acquire(context.Background(), limit.Interactive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			releases = append(releases, release)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		called := false
+		done := make(chan error)
+		go func() {
+			var err error
+			for _, err = range s.reg.Stream(ctx, limit.Background, provider.Request{Model: "default", OnSend: func() { called = true }}) {
+				if err != nil {
+					break
+				}
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) || called || len(s.fp.Calls()) != 0 {
+			t.Errorf("cancelled while waiting: %v, OnSend called %v, %d calls", err, called, len(s.fp.Calls()))
+		}
+		for _, release := range releases {
+			release()
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetup(t, provider.KindCompatible, 1,
+			fake.Fail(&provider.Error{Kind: provider.BadRequest, Status: 400, Message: "response_format is not supported"}), fake.Text("ok"))
+		sends := 0
+		req := provider.Request{Model: "default", Schema: json.RawMessage(`{"type":"object"}`), OnSend: func() { sends++ }}
+		if _, err := collect(s.reg, limit.Background, req); err != nil {
+			t.Fatal(err)
+		}
+		if calls := s.fp.Calls(); len(calls) != 2 || calls[1].Schema != nil || sends != 1 {
+			t.Errorf("%d calls, OnSend %d times", len(calls), sends)
+		}
+	})
+}
+
+// OutputLimit is what the provider reported when the catalog doesn't know
+// the model; 0 when nothing is known.
+func TestOutputLimit(t *testing.T) {
+	s := newSetup(t, provider.KindCompatible, 1)
+	if n := s.reg.OutputLimit("p", "m1"); n != 0 {
+		t.Errorf("before the list: %d", n)
+	}
+	s.fp.Listed = []provider.ModelInfo{{ID: "m1", Output: 3000}}
+	if _, err := s.reg.Models(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.reg.OutputLimit("p", "m1"); n != 3000 {
+		t.Errorf("reported: %d", n)
+	}
+	if s.reg.OutputLimit("p", "m2") != 0 || s.reg.OutputLimit("q", "m1") != 0 {
+		t.Error("an unknown model or provider has a limit")
+	}
+}

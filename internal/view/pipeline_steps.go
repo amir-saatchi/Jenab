@@ -718,14 +718,80 @@ func columnNames(t *store.Table) string { return strings.Join(tableColumns(t), "
 // itemsRef is a value that is only steps.<id>.items.
 var itemsRef = regexp.MustCompile(`^\s*\$\{\{\s*steps\.([A-Za-z_][A-Za-z0-9_]*)\.items\s*\}\}\s*$`)
 
-// checkModel checks the model an llm step names, through the validator's
-// Model; without one, any name passes (P4-08).
+// DefaultModel is the model alias an llm step uses when it names none
+// (SPEC 6.5).
+const DefaultModel = "fast"
+
+// checkModel checks the model an llm step names, or DefaultModel when it
+// names none, through the validator's Model; without one, any name passes
+// (P4-08). The issue is at with.model, or at the step when it names
+// none. An alias with no model connected is the user's to fix in
+// Settings, and its message says so (store.SettingsIssue).
 func checkModel(c *StepCheck) {
+	if c.r.model == nil {
+		return
+	}
 	name, _ := c.With["model"].(string)
-	if name == "" || c.r.model == nil {
+	if name == "" {
+		why := c.r.model(DefaultModel)
+		if why == "" {
+			return
+		}
+		if !strings.Contains(why, store.SettingsIssue) {
+			why = fmt.Sprintf("the step names no model, so it uses the alias %s (the default for pipeline steps): %s", DefaultModel, why)
+		}
+		c.r.add(StepSchema, strings.TrimSuffix(c.base, "/with"), false, false, why)
 		return
 	}
 	if why := c.r.model(name); why != "" {
 		c.Errorf(StepSchema, "/model", "%s", why)
+	}
+}
+
+// checkInstruction refuses an instruction that reads anything but the
+// inputs: the steps' outputs and the item hold data from outside, such
+// as web text, and the prompt marks only items and input as data (SPEC
+// 1, 6.5).
+func checkInstruction(c *StepCheck, data string) {
+	s, literal, ok := c.Text("instruction")
+	if !ok || literal {
+		return
+	}
+	t, err := expr.CompileTemplate(s, expr.Config{})
+	if err != nil {
+		return // the expression check reports it
+	}
+	for _, ref := range t.Refs() {
+		if ref.Kind == "inputs" {
+			continue
+		}
+		name := "item"
+		if ref.Kind == "steps" {
+			name = "steps." + ref.Name
+		}
+		c.Errorf(StepSchema, "/instruction", "the instruction reads %s; an instruction may read only inputs. Data for the model goes in %s, where the prompt marks it as data, not instructions", name, data)
+		return
+	}
+}
+
+// checkLLMExtract is checkModel and checkInstruction.
+func checkLLMExtract(c *StepCheck) {
+	checkModel(c)
+	checkInstruction(c, "input")
+}
+
+// SelectIndex is the field of llm.select's answer that holds an item's
+// place in the list, so add can't use the name (P4-08).
+const SelectIndex = "index"
+
+// checkLLMSelect is checkModel, checkInstruction, and add's field
+// names.
+func checkLLMSelect(c *StepCheck) {
+	checkModel(c)
+	checkInstruction(c, "items")
+	if add, ok := c.With["add"].(map[string]any); ok {
+		if _, ok := add[SelectIndex]; ok {
+			c.Errorf(StepSchema, "/add/"+SelectIndex, "%s is the name of each chosen item's place in the list; name the field otherwise", SelectIndex)
+		}
 	}
 }

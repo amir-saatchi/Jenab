@@ -43,6 +43,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/native/shell"
 	"github.com/amir-saatchi/jenab/internal/native/state"
 	"github.com/amir-saatchi/jenab/internal/pipeline"
+	"github.com/amir-saatchi/jenab/internal/pipeline/llmstep"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/provider/backends"
@@ -223,6 +224,12 @@ func run() (err error) {
 		return err
 	}
 	runs := pipeline.New(pipeline.Deps{Context: ctx, Projects: projects, MaxParallel: settings.Scheduler.MaxParallelRuns, Log: log})
+	// LLM steps (SPEC 6.5, P4-08): their model aliases are checked at
+	// save and at a run's start, against llm.models as it is then.
+	view.SetModels(llmstep.Aliases{Get: func() map[string]string { return live.Get().LLM.Models }, Resolve: models.Resolve})
+	if err := llmstep.Register(view.Steps, models); err != nil {
+		return err
+	}
 	live.OnChange(func(s config.Settings) { runs.SetMaxParallel(s.Scheduler.MaxParallelRuns) })
 	tools := tool.NewRegistry()
 	tools.Add(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})})...)
