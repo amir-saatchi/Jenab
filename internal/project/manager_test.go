@@ -1,12 +1,15 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -630,5 +633,43 @@ func TestOpenQuietly(t *testing.T) {
 	e.pub.mu.Unlock()
 	if entry.LastOpened.IsZero() || entry.LastOpened.Equal(before) || n != 1 {
 		t.Fatalf("after Open: open time %v (was %v), %d activity events, want 1", entry.LastOpened, before, n)
+	}
+}
+
+// A folder in the projects folder that isn't a project is logged once and
+// not opened again while it doesn't change; once it holds the project its
+// name says, it is added.
+func TestScanSkipsFolderOnce(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, t.TempDir())
+	defer e.stop(t)
+	var logs bytes.Buffer
+	e.m.d.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	pid := id.New()
+	dir := filepath.Join(e.paths.Projects, pid)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := e.m.List(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(logs.String(), "folder skipped"); n != 1 {
+		t.Errorf("%d lines for the folder:\n%s", n, logs.String())
+	}
+	if at, ok := e.m.skipped[dir]; !ok || at.IsZero() {
+		t.Errorf("the folder isn't remembered: %v %v", at, ok)
+	}
+	// It changes (here: its time), so it is read again; still not a
+	// project, and still not logged again.
+	if err := os.Chtimes(dir, time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(logs.String(), "folder skipped"); n != 1 {
+		t.Errorf("%d lines for the folder after a change", n)
 	}
 }

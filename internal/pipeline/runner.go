@@ -47,6 +47,9 @@ func (t Trigger) valid() bool {
 // stays open while a run uses it (2.7).
 type Projects interface {
 	Open(ctx context.Context, p id.Project) (*project.Project, error)
+	// OpenQuietly opens a project for a scheduled run: it doesn't reorder
+	// the recent list or send an Activity (2.7).
+	OpenQuietly(ctx context.Context, p id.Project) (*project.Project, error)
 }
 
 // Publisher gets a run's status whenever it changes: queued, started, at
@@ -133,8 +136,11 @@ type Runner struct {
 	closed bool
 	active map[runKey]*run // queued or running, one per pipeline (6.2)
 	byID   map[id.Run]*run
-	live   int           // runs started and not yet ended
-	idle   chan struct{} // closed when live drops to 0; nil while it is 0
+	// notStarted is the failure streak of each pipeline whose scheduled
+	// runs fail before they start (recordNotStarted).
+	notStarted map[runKey]*notStartedRun
+	live       int           // runs started and not yet ended
+	idle       chan struct{} // closed when live drops to 0; nil while it is 0
 
 	downOnce sync.Once
 	downAt   time.Time // on the runner's clock: shutdownRecord after the app's context ended
@@ -166,7 +172,7 @@ func New(d Deps) *Runner {
 		clock = realClock{}
 	}
 	r := &Runner{d: d, clock: clock, gate: limit.NewGate(d.MaxParallel),
-		active: map[runKey]*run{}, byID: map[id.Run]*run{}}
+		active: map[runKey]*run{}, byID: map[id.Run]*run{}, notStarted: map[runKey]*notStartedRun{}}
 	// The shutdown's budget for runs starts when the app's context ends,
 	// not when a run first records afterwards: a step's grace comes out of
 	// it too.
@@ -214,16 +220,32 @@ func (r *Runner) Start(ctx context.Context, req Request) (id.Run, error) {
 	if r.isClosed() {
 		return "", ErrClosed
 	}
-	proj, err := r.d.Projects.Open(ctx, req.Project)
+	proj, err := r.open(ctx, req)
 	if err != nil {
 		return "", err
 	}
 	ru, err := r.prepare(ctx, proj, req)
 	if err != nil {
+		r.recordNotStarted(ctx, proj, req, err)
 		proj.Release()
 		return "", err
 	}
-	return r.launch(ctx, ru, req)
+	rid, err := r.launch(ctx, ru, req)
+	if err == nil && req.Trigger.scheduled() {
+		r.mu.Lock()
+		delete(r.notStarted, runKey{req.Project, ru.pl.ID}) // it starts again: a streak ends
+		r.mu.Unlock()
+	}
+	return rid, err
+}
+
+// open opens the request's project: quietly for a scheduled run, which
+// the user didn't start (2.7).
+func (r *Runner) open(ctx context.Context, req Request) (*project.Project, error) {
+	if req.Trigger.scheduled() {
+		return r.d.Projects.OpenQuietly(ctx, req.Project)
+	}
+	return r.d.Projects.Open(ctx, req.Project)
 }
 
 // launch starts a prepared run, which holds its project's lease; the
@@ -284,9 +306,12 @@ func (r *Runner) prepare(ctx context.Context, proj *project.Project, req Request
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Paused && req.Trigger.scheduled() {
+		return nil, ErrPaused // paused between the scheduler's check and here (6.10)
+	}
 	pl, err := view.ParsePipeline([]byte(cfg.YAML))
 	if err != nil || pl == nil {
-		return nil, fmt.Errorf("pipeline: %s doesn't load: %v", req.Pipeline, err)
+		return nil, &loadError{pipeline: req.Pipeline, err: err}
 	}
 	loc := r.location(pl)
 	now := r.clock.Now()

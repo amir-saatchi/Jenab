@@ -44,6 +44,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/native/state"
 	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/pipeline/llmstep"
+	"github.com/amir-saatchi/jenab/internal/power"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/provider/backends"
@@ -202,7 +203,10 @@ func run() (err error) {
 		mailbox.Post(func() { stores.Apply(name, data) })
 	})
 
-	projects := project.NewManager(project.Deps{Paths: paths, Registry: registry, Log: log, Events: pub,
+	// The scheduler hears of pipeline saves, deletes and pauses through the
+	// projects' events (P4-10); it is set once the runner exists.
+	projectEvents := &pipeline.SchedulerEvents{Publisher: pub}
+	projects := project.NewManager(project.Deps{Paths: paths, Registry: registry, Log: log, Events: projectEvents,
 		Level: func() project.Level {
 			l, err := project.ParseLevel(live.Get().Approvals.DefaultLevel)
 			if err != nil {
@@ -231,6 +235,16 @@ func run() (err error) {
 		return err
 	}
 	live.OnChange(func(s config.Settings) { runs.SetMaxParallel(s.Scheduler.MaxParallelRuns) })
+	// Scheduled pipelines (SPEC 6.2, P4-10): registered from every
+	// project's _jenab_pipelines without opening them, checked every minute
+	// and on every wake.
+	sched := pipeline.NewScheduler(pipeline.SchedulerDeps{Context: ctx, Runs: runs, Projects: projects, Power: power.Watch, Log: log})
+	projectEvents.Set(sched)
+	go func() {
+		if err := sched.Start(); err != nil && ctx.Err() == nil {
+			log.Error("pipeline: the scheduler didn't start", "err", err)
+		}
+	}()
 	tools := tool.NewRegistry()
 	tools.Add(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})})...)
 	tools.Add(agent.Tools()...)
@@ -397,7 +411,7 @@ func run() (err error) {
 	// while the projects are open, before the shutdown closes them.
 	stores.Close()
 	_ = lifecycle.Shutdown{ // logged inside
-		Refuse: []func(){orch.Refuse, runs.Refuse},
+		Refuse: []func(){sched.Stop, orch.Refuse, runs.Refuse},
 		Cancel: cancel,
 		Wait:   []func(context.Context) error{orch.Wait, runs.Wait},
 		Close: func(ctx context.Context) error {

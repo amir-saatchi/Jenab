@@ -227,7 +227,7 @@ Phase 4 is pipelines and scheduling (PROPOSAL 9, SPEC 6). Expressions (P4-01) co
 | [P4-07](P4-07-connections.md) | API connections | P4-06 | Open |
 | [P4-08](P4-08-llm-steps.md) | LLM steps | P4-03 | Done |
 | [P4-09](P4-09-pipeline-tools.md) | Agent tools for runs: dry runs, runs and finish notices | P4-04, P4-06, P4-08 | Open |
-| [P4-10](P4-10-scheduler.md) | The scheduler and catch-up | P4-03 | Open |
+| [P4-10](P4-10-scheduler.md) | The scheduler and catch-up | P4-03 | Done |
 | [P4-11](P4-11-notifications-and-background.md) | Notifications and background mode | P4-10 | Open |
 | [P4-12](P4-12-pipeline-page.md) | The pipeline page and the Pipelines tab | P4-09, P4-10 | Open |
 | [P4-13](P4-13-workspace.md) | The read-only workspace | – | Done |

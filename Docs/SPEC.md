@@ -295,7 +295,7 @@ Every write that changes project state adds one entry to `_jenab_changes`, in th
 
 - `project.db` and `chats.db` each have their own writer goroutine and reader pool (section 7). So does `index.db`, later (2.9).
 - Connections of a project that has not been used for 10 minutes are closed. The scheduler opens a project when a run starts.
-- At startup, the scheduler reads `_jenab_pipelines` of every project to register triggers, then closes the connections again.
+- At startup, the scheduler reads `_jenab_pipelines` of every project through a read-only connection to register triggers, then closes the connections again; no project is opened. Scheduled and catch-up runs open their project without marking it opened, so the recent list doesn't change. The project list is compared with the registered projects every 5 minutes, so a project added or removed while the app runs is picked up (P4-10).
 
 **Recovery after a crash.** Opening a project creates `jenab.lock` in its folder, and a clean close removes it. If the file is already there when the project is opened, the last session did not end cleanly, and before the project is used Jenab:
 
@@ -1236,21 +1236,30 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
     - Allowed: numbers, ranges, lists, steps on `*` or a range, three-letter month and day names, `7` as Sunday, and `@yearly`/`@annually`/`@monthly`/`@weekly`/`@daily`/`@midnight`/`@hourly`.
     - Rejected: 6 or 7 fields, `L`, `W`, `#`, `?`, `H`, backwards ranges, `@reboot`, `@every`, `TZ=` prefixes.
     - An expression with no run in the next 9 years is rejected.
+    - A step longer than what it steps over is rejected, since it matches only its start: write `0` for `*/60`. Uneven steps such as `*/45` pass, as in cron.
+    - The 5 fields are separated by one plain space each; tabs, other spaces, two spaces in a row and spaces around the expression are rejected (P4-10).
   - **Day matching** is classic cron: if day-of-month and day-of-week are both restricted, either one matches. A day field starting with `*` makes it AND.
   - **DST:**
     - A fixed-time job whose time is skipped runs once, at the first minute after the gap.
     - A fixed-time job whose time repeats runs only the first time.
     - Jobs with `*` in minute or hour follow the real clock.
-  - **Time zones:** the app embeds `time/tzdata`, so zones work on machines without Go.
+  - **Time zones:** the app embeds `time/tzdata`, so zones work on machines without Go. A pipeline without `timezone` uses the computer's time zone as read when the pipeline is registered; a change of the computer's zone applies after a restart or the next save.
+  - Jenab finds the next run with its own search over the checked fields (day by day, then the first matching hour and minute), so the check and the search can't disagree about an expression (P4-10).
 - **Wall-clock check** (SPIKE-004):
   - The scheduler compares the wall clock with the job times every minute. Job times are never long timers, since those don't follow clock changes.
   - On Windows the minute check fires within 1.5 s of waking. The process does not run during Modern Standby.
   - It also checks on resume events from `PowerRegisterSuspendResumeNotification`, which arrive on Modern Standby too.
   - Suspend and resume times are logged, so a late run can show when the laptop was asleep.
+  - Without sleep events (another OS, a missed event), two checks more than 2.5 minutes apart are logged as a gap and handled the same way.
+  - **Clock set back:** treated as DST. A fixed-time job doesn't run its times again; a `*` job follows the clock when it went back an hour or more, and never repeats a time for a smaller correction (P4-10).
 - **Catch-up:** `catch_up: once` (default) means that if one or more scheduled times were missed in the last 24 hours (app closed, laptop asleep), the pipeline runs once as soon as possible, with trigger `catch_up`. With `catch_up: skip`, missed times are recorded as `skipped`.
+  - A time is missed when the check finds it more than 2 minutes late.
+  - Missed times count from the pipeline's last scheduled or catch-up run or its last change (a save, pause or resume), whichever is later, and only those of the last 24 hours.
+  - With `catch_up: skip`, each missed time is a skipped run stamped with that time and saying why, at most 24 per check (the oldest says how many earlier ones it stands for); a time that is on time still runs (P4-10).
 - **One run per pipeline at a time.** A scheduled or catch-up run that starts while the previous one is still running is recorded as `skipped`. A manual or form-triggered run is rejected with a message and not queued. A run waiting in the queue counts as the pipeline's run. Different pipelines in the same project can run in parallel; only their writes are serialized (section 7).
 - When `max_parallel_runs` is reached, runs wait in a FIFO queue. A run that waits longer than its pipeline timeout is recorded as `skipped`.
 - Run status: `success`, `failed`, `partial` (some steps failed with `continue_on_error` or `on_error: continue`), `skipped`, `interrupted` (the app stopped or the project closed during the run, 2.7). *Stop* ends a running run `failed` ("stopped by the user") and a queued one `skipped`. A stop, timeout or shutdown that comes after the last step finished doesn't change the run's status.
+- **A scheduled run that can't start** (its inputs don't resolve, its pipeline doesn't load) is recorded as `failed` with the reason: the first time, then at most once an hour while the same failure repeats, with how many times it failed in between (P4-10).
 - **Failure notifications:** when a scheduled or catch-up run ends `failed` or `partial`, the app shows a desktop notification and adds an entry to `_jenab_notifications`. After three failures in a row, the pipeline is flagged in the sidebar and the project card; its schedule keeps running.
 
 ### 6.3 Step fields
@@ -1543,7 +1552,7 @@ Agreed in the Gate-2 low-fidelity review (screens 06 and 06-A).
 
 - **Where:** the right sidebar has a **Pipelines** tab, next to Pages, Files and Links (5.9). It lists every pipeline with its last run: ✓, ● running with the time so far, or ⚑ flagged after three failures (6.2). Clicking one opens it in the main area like a page, with the chat in the dock.
 - **Header:** the ID, schedule, time zone and next run, with *Run now*, *Pause schedule*, *Dry run* (6.8) and *View YAML* (read-only).
-  - *Pause schedule* stops scheduled and catch-up runs until the user resumes it; manual runs still work. The flag is stored with the pipeline in `_jenab_pipelines`, is recorded in the change log, and shows in the project card. Pausing or resuming raises the pipeline's revision, and *Undo turn* reverts it. A save keeps the flag; a deleted pipeline saved again starts unpaused, while undoing the delete brings it back paused (P4-02).
+  - *Pause schedule* stops scheduled and catch-up runs until the user resumes it; manual runs still work. The flag is stored with the pipeline in `_jenab_pipelines`, is recorded in the change log, and shows in the project card. Pausing or resuming raises the pipeline's revision, and *Undo turn* reverts it. A save keeps the flag; a deleted pipeline saved again starts unpaused, while undoing the delete brings it back paused (P4-02). Resuming doesn't catch up the times of the pause (P4-10).
 - **Two views**, switched with a *Flow / Steps* toggle. Flow is the default.
   - **Flow:** a read-only diagram drawn from the saved YAML, top to bottom: the trigger, one box per step (type, name and one key detail), `for_each` as a frame around its steps with the item count, and an end marker. `llm.*` steps are marked with their model alias.
   - **Touches:** beside the flow, the hosts, connections and tables each step uses, and the pages that show those tables.

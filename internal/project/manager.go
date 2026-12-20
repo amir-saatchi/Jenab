@@ -67,6 +67,12 @@ type Manager struct {
 
 	warnOnce sync.Once
 	warning  *FolderWarning
+
+	// skipped are folders in the projects folder that aren't readable
+	// projects, with their modification time: scan opens one again only
+	// when it changed, and logs it once per run of the app.
+	skipMu  sync.Mutex
+	skipped map[string]time.Time
 }
 
 // NewManager returns a Manager. It does no I/O.
@@ -83,7 +89,7 @@ func NewManager(d Deps) *Manager {
 	if d.Level == nil {
 		d.Level = func() Level { return Standard }
 	}
-	return &Manager{d: d, open: map[id.Project]*Project{}}
+	return &Manager{d: d, open: map[id.Project]*Project{}, skipped: map[string]time.Time{}}
 }
 
 // FolderWarning reports whether the data folder is on a network drive or in
@@ -167,11 +173,29 @@ func (m *Manager) scan(ctx context.Context) error {
 			continue
 		}
 		dir := filepath.Join(m.d.Paths.Projects, e.Name())
+		var mod time.Time
+		if info, err := e.Info(); err == nil {
+			mod = info.ModTime()
+		}
+		m.skipMu.Lock()
+		at, seen := m.skipped[dir]
+		m.skipMu.Unlock()
+		if seen && at.Equal(mod) {
+			continue // skipped before, and unchanged since
+		}
 		meta, err := store.ReadProjectMeta(ctx, dir)
 		if err != nil || meta[metaID] != string(pid) {
-			m.d.Log.Warn("project: folder skipped, not a readable project", "folder", dir, "err", err)
+			m.skipMu.Lock()
+			m.skipped[dir] = mod
+			m.skipMu.Unlock()
+			if !seen {
+				m.d.Log.Warn("project: folder skipped, not a readable project", "folder", dir, "err", err)
+			}
 			continue
 		}
+		m.skipMu.Lock()
+		delete(m.skipped, dir)
+		m.skipMu.Unlock()
 		created, err := time.Parse(time.RFC3339Nano, meta[metaCreated])
 		if err != nil {
 			created = time.Now()

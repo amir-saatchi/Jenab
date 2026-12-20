@@ -25,11 +25,11 @@ native                                the UI layer, on MyGo (SPIKE-048)
 app, scenario, lifecycle              app has the services, without the UI; scenario is the scenario runner; lifecycle the lock and the quit order
 agent
 pipeline, view
-tool, schedule, update
+tool, update
 project, provider, web, expr, script, mcp
 store
 sqlguard, bucket, workspace, proc, skill
-id, chat, config, limit, secret, logfile, sysmem, crash
+id, chat, config, limit, secret, logfile, sysmem, crash, cron, power
 ```
 
 - `agent` imports `pipeline`: Mother's chats and the finish notices need runs. `pipeline` never imports `agent`.
@@ -80,7 +80,7 @@ func run() error {
     var traces *agent.Traces // the turn inspector's record (8.4), only with DevTools on at the start
     if settings.DevTools { traces = agent.NewTraces() }
     orch := agent.New(agent.Deps{Context: ctx, Projects: projects, Models: models, Tools: tools, Settings: live.Get, Events: pub, Traces: traces, Log: log})
-    // Phase 3: runner := pipeline.New(…, Events: pub); sched := schedule.New(schedule.Deps{Wake: schedule.OSWake(), Start: runner.StartScheduled})
+    // P4-03, P4-10: runs := pipeline.New(…); sched := pipeline.NewScheduler(pipeline.SchedulerDeps{Runs: runs, Projects: projects, Power: power.Watch, …}); go sched.Start()
 
     b := app.NewServices(app.Services{Orchestrator: orch, Projects: projects, Registry: registry, Models: models, Secrets: secrets,
         Settings: live, Traces: traces, Logs: paths.Logs, Log: log, Events: pub, Notify: notifier(…), OpenFile: mygo.Shell.OpenPath})
@@ -108,7 +108,7 @@ func run() error {
 - **Files:** attachments go through the upload route (`app.UploadHandler`), called in the same process.
 - **Updates** (TASK-059): `updater.go` wraps `mygo.Updater` as `update.Updater`. `update.New` gets the settings, `CanRestart` and `Relaunch`, which is `mygo.App.Relaunch("--after-update")`. `CanRestart` is `appBusy` false (`orch.Busy() || projects.Busy()`: every turn with its subagents and title, every memory refresh and call, every project lease; TASK-067) and the window not in front. The copy that starts with `--after-update` waits up to a minute for the app lock (`lockApp`, `lifecycle.LockRootWait`), as MyGo starts it before the old copy's `lifecycle.Shutdown`; a plain start waits up to `quitWait` (15 s), as MyGo gives up the single-instance check before that shutdown too. Settings › General shows the status (`state.Updates`). At each start on Windows, `appsentry.go` writes the running version into the Apps entry's DisplayVersion if the entry belongs to this folder, since MyGo's updater doesn't (TASK-062).
 - **Crashes** (TASK-067): `crash.go` builds the redactor for the crash logs (every provider's key and base-URL fields, as `exportRedactor` does) and the sticky toast with *Open the log* (`mygo.Shell.OpenPath`). There is no top-level `recover`: the crash output covers every goroutine.
-- **Not yet:** the scheduler and pipelines (Phase 3). When they come, their runs join `appBusy`.
+- **Pipelines** (P4-03, P4-10): the steps are registered (`RegisterDataSteps`, `llmstep.Register`) before the scheduler starts, in a goroutine; `projectEvents.Set(sched)` passes config changes on, and `Refuse` stops the scheduler first. `appBusy` doesn't count runs on its own yet.
 - **Bench build:** `-tags bench` adds `bench.go` and `bench_shot.go` (and `bench_update.go`, `bench_file.go`): microsecond log stamps, marks in the log, and a loopback port (`JENAB_BENCH_PORT`) that `cmd/jenab-bench` drives, with the run's token (`JENAB_BENCH_TOKEN`) required in `X-Jenab-Bench-Token` on every route (P3-13). `bench_input.go` adds `/click` and `/type` on the app's own window. `GET /state` has `busy` (`appBusy`), and `POST /panic` posts a closure that panics, for the crash log (TASK-067). Secrets stay in memory (`newKeyring`). The release build has no bench code.
 - **MCP server** (SPEC 8.12, TASK-085):
   - `main()` runs `mcpserver.BridgeMain` for `Jenab.exe mcp` right after `sqlworker.IfWorker()`, before the single-instance lock.
@@ -597,7 +597,7 @@ func (m *Manager) Describe(ctx context.Context, p id.Project, server, tool strin
 func (m *Manager) Call(ctx context.Context, p id.Project, server, tool string, args json.RawMessage) (Result, error)
 ```
 
-### `expr`, `script`, `schedule`
+### `expr`, `script`, `cron`, `power`
 
 ```go
 // expr (6.4, P4-01): internal/expr on expr-lang/expr v1.17.8
@@ -611,15 +611,14 @@ func Serve(in io.Reader, out io.Writer) error                 // child side
 func Run(ctx context.Context, code string, inputs map[string]any, q Querier) (any, error) // parent side; a proc child, killed on cancel
 type Querier func(ctx context.Context, sql string, args []any) ([]map[string]any, error) // db.query through the parent
 
-// schedule (6.2)
-func Parse(expr string) (Cron, error)                         // strict 5 fields
-func (c Cron) Next(after time.Time, loc *time.Location) time.Time // DST rule
-func Due(c Cron, last, now time.Time, loc *time.Location) []time.Time // for catch-up
-type Scheduler struct { … }
-func New(d Deps) *Scheduler                                   // Deps.Start is called for each due job
-func (s *Scheduler) Set(p id.Project, jobs []Job)
-func (s *Scheduler) Run(ctx context.Context) error            // minute check plus wake events
-type Wake interface { Resumed() <-chan time.Time }            // Q12; OSWake uses PowerRegisterSuspendResumeNotification
+// cron (6.2, P4-10): Jenab's own strict check and search, no library
+func Check(expr string) error                                 // the strict 5-field check and the 9-year lookahead; view.CronCheck is this
+func Parse(expr string, now time.Time) (*Schedule, error)
+func (s *Schedule) Next(t time.Time, loc *time.Location) time.Time // first run after t, cronie's DST rule
+func (s *Schedule) Fixed() bool                               // minute and hour don't start with *
+
+// power (P4-10): suspend and resume events
+func Watch(h func(Event)) (stop func(), err error)            // Windows: PowerRegisterSuspendResumeNotification via x/sys/windows; elsewhere errors.ErrUnsupported
 ```
 
 ### `update` (2.8)
@@ -870,6 +869,8 @@ P4-03 built the runner as `pipeline.New(Deps)` with `Start` (prepare, then launc
 P4-04 added the data steps in `internal/pipeline/steps_data.go`, registered with `pipeline.RegisterDataSteps(cat, DataSteps{Notify})`; `Input.ItemIndex` is the `for_each` item's index. `store.RevertRun` reverts in chunks (`undo_part` entries name the rows a chunk flips); `store.UpdateWhere` updates in stoppable chunks; `store.ProjectDB.AddNotification` writes `_jenab_notifications`.
 
 P4-08 added `internal/pipeline/llmstep` (`llm.select`, `llm.extract`), registered with `llmstep.Register`. `provider.Request.OnSend` is called once the slot and pause are past; `provider.Registry.OutputLimit` gives a model's known output limit; `view.SetModels` lets validation check aliases.
+
+P4-10 added the scheduler in `internal/pipeline/scheduler.go`: `NewScheduler(SchedulerDeps)`, `Start`, `Stop`, `Changed` (config events through `SchedulerEvents`) and `NextRun`. `Runner.RecordSkipped` writes a skipped row stamped with the missed time (`skipped.go`); `Runner` refuses scheduled starts of a paused pipeline with `ErrPaused`; `pipeline.Projects.OpenQuietly` opens without marking the project opened; `store.ProjectDB.LastScheduled` gives where missed times start.
 
 `view` gets a `Runs` value for forms that start a pipeline; `pipeline.Runner` has that method, so `app` passes the runner in and `view` never imports `pipeline`.
 
