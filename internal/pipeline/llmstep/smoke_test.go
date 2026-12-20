@@ -104,7 +104,10 @@ func TestSmokeSelect(t *testing.T) {
 		kind                   provider.Kind
 	}{
 		{"gemini", "GEMINI_API_KEY", "", "gemini-3.5-flash-lite", provider.KindGemini},
-		{"nvidia", "NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/", "mistralai/mistral-large-4-1t-a52b", provider.KindCompatible},
+		// NVIDIA retired mistral-large-4-1t-a52b on 2026-12-15, and Mistral's
+		// own API refuses it for the development key's tier. qwen4 passed
+		// this check on 2026-12-20 (nemotron-3-ultra was degraded).
+		{"qwen4", "NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/", "qwen/qwen4-35b-a3b", provider.KindCompatible},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			key := envKey(t, c.env)
