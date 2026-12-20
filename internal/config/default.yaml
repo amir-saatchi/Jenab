@@ -26,6 +26,8 @@ llm:
 
 scheduler:
   max_parallel_runs: 4                # pipeline runs across all projects
+  run_preview_days: 90                # how long the run log keeps step previews
+  run_keep_days: 365                  # and runs
 
 approvals:
   default_level: standard             # strict, standard or auto, for new projects

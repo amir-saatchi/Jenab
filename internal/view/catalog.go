@@ -113,6 +113,15 @@ func (cat *Catalog) Outputs(name string) []string {
 	return nil
 }
 
+// PerItem are the with fields of the step name that are evaluated once
+// per item (transform.map's fields); nil for a step not in the catalog.
+func (cat *Catalog) PerItem(name string) []string {
+	if t := cat.get(name); t != nil {
+		return slices.Clone(t.PerItem)
+	}
+	return nil
+}
+
 // SetRuntime puts rt in the slot of the step name, for the runner.
 func (cat *Catalog) SetRuntime(name string, rt any) error {
 	t := cat.get(name)

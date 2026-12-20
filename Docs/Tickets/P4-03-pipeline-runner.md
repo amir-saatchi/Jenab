@@ -1,6 +1,6 @@
 # P4-03 — The pipeline runner and the run log
 **Type:** Feature
-**Status:** Open
+**Status:** Done
 **Gate:** 4 (Phase 4)
 **Needs:** P4-02
 **Requirements:** R-50, R-57, R-15
@@ -24,3 +24,15 @@ A saved pipeline runs, step by step, with every run and step recorded. Steps the
 - Tests with test steps for every rule above: `if`, `for_each` with `each`, retry with backoff on a fake clock, both timeouts, `continue_on_error` giving `partial`, `on_error: continue`, a second run of a running pipeline (skipped or refused), the FIFO queue and its timeout, a crash mid-run that reads `interrupted` after reopening, and `schema_changed` after a migration during a run.
 - No transaction is open while a step waits: a test holds a step on a channel and checks the writer is free.
 - A preview over 2 KB is cut, and a secret value given to the redactor never appears in the run log.
+
+## Result
+Done on 2026-12-20. Report: [P4-03-report](reports/P4-03-report.md).
+
+- **Runner:** new `internal/pipeline` with Start, Stop, Status, WaitRun, Refuse and Wait. Steps register in the catalog's runtime slot (`pipeline.Register`, `Step{Run, Writes}`); real steps come in P4-04 to P4-08.
+- **Step rules:** `if`, `for_each` (`each`, `count`), retry with doubling backoff (capped at 1 h), step and run timeouts on a fake-able clock, `continue_on_error` and `on_error` giving `partial`. One run per pipeline, and a FIFO queue for `max_parallel_runs`.
+- **Stuck steps:** each try runs in its own goroutine; one that ignores its context is given up after a grace. A write guard checked inside the write's transaction, then a fence on the writer, make sure nothing it writes afterwards commits. `Runner.Abandoned()` counts them.
+- **Schema changes:** checked before every try and inside each write's transaction (`store.SchemaGuard`); a try that wrote nothing gets one free rerun.
+- **Run log:** `_jenab_runs` and `_jenab_run_steps` (format step 10), previews redacted per value before encoding and cut to 2 KB, runs marked `interrupted` at every open, and daily cleanup by `scheduler.run_preview_days` and `run_keep_days`.
+- **Seams:** `Redactor` for connection secrets (P4-07), `Input.Hold` for approvals and LLM waits (P4-04, P4-08), a run's own database for the dry run on a copy (P4-09), and `app.FormPipelines` for forms and buttons.
+- **Review:** three rounds. The first had 4 Medium and 11 Low points (stuck steps, secrets escaped by JSON, the schema check once per step, a finished run marked failed), the second 2 Medium and 5 Low (the shutdown budget, a free rerun repeating writes). All are fixed.
+- **Open:** P4-09 must read the config and schema version from the copy for a dry run; abandoned goroutines are unbounded; `Redactor` is nil until P4-07.

@@ -42,6 +42,7 @@ import (
 	settingsui "github.com/amir-saatchi/jenab/internal/native/settings"
 	"github.com/amir-saatchi/jenab/internal/native/shell"
 	"github.com/amir-saatchi/jenab/internal/native/state"
+	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/provider/backends"
@@ -206,7 +207,17 @@ func run() (err error) {
 				return project.Standard
 			}
 			return l
+		},
+		RunKeep: func() (time.Duration, time.Duration) {
+			sc := live.Get().Scheduler
+			return time.Duration(sc.RunPreviewDays) * 24 * time.Hour, time.Duration(sc.RunKeepDays) * 24 * time.Hour
 		}})
+	// Pipeline runs (SPEC 6.2, P4-03): max_parallel_runs applies at once.
+	// The steps' runtimes come with P4-04 to P4-08.
+	// TODO(P4-07): set Deps.Redactor to the project's connection secrets,
+	// read at each use (6.7); until then nothing is redacted.
+	runs := pipeline.New(pipeline.Deps{Context: ctx, Projects: projects, MaxParallel: settings.Scheduler.MaxParallelRuns, Log: log})
+	live.OnChange(func(s config.Settings) { runs.SetMaxParallel(s.Scheduler.MaxParallelRuns) })
 	tools := tool.NewRegistry()
 	tools.Add(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})})...)
 	tools.Add(agent.Tools()...)
@@ -239,7 +250,7 @@ func run() (err error) {
 	appNotify = notifier(func() *mygo.Window { return win }, pub)
 	b := app.NewServices(app.Services{Orchestrator: orch, Projects: projects, Registry: registry, Models: models,
 		Secrets: secrets, Settings: live, Traces: traces, Logs: paths.Logs, Log: log,
-		Events: pub, Notify: appNotify, OpenFile: mygo.Shell.OpenPath,
+		Events: pub, Notify: appNotify, OpenFile: mygo.Shell.OpenPath, Pipelines: app.FormPipelines{Runner: runs},
 		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: defaultData, DevTools: settings.DevTools, Moved: moved,
 			MCPCommand: mcpCommand(), MCPShell: mcpShell(runtime.GOOS)}})
 	go b.CleanOpened()
@@ -373,9 +384,9 @@ func run() (err error) {
 	// while the projects are open, before the shutdown closes them.
 	stores.Close()
 	_ = lifecycle.Shutdown{ // logged inside
-		Refuse: []func(){orch.Refuse},
+		Refuse: []func(){orch.Refuse, runs.Refuse},
 		Cancel: cancel,
-		Wait:   []func(context.Context) error{orch.Wait},
+		Wait:   []func(context.Context) error{orch.Wait, runs.Wait},
 		Close: func(ctx context.Context) error {
 			return errors.Join(projects.CloseAll(ctx), closeRegistry())
 		},

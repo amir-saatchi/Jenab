@@ -31,7 +31,8 @@ func writeLock(dir string) error {
 // used:
 //  1. quick_check on both databases; a failure returns the damage, and the
 //     project opens read-only;
-//  2. runs still `running` become `interrupted` (Phase 4, when runs exist);
+//  2. runs still `running` become `interrupted` once the database is open
+//     (Manager.load, at every open);
 //  3. tmp/ is emptied, but for the records of exports whose .partial
 //     cleanExports couldn't remove yet, and partial snapshots are deleted;
 //  4. objects/ is swept once the database is open (Manager.load).

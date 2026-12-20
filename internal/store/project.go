@@ -42,6 +42,7 @@ var ProjectFormat = Format{Name: "project", Steps: []func(*sql.Tx) error{
 	linkTables,
 	matchTables,
 	pipelineTables,
+	runTables,
 }}
 
 // projectPragmas are for the project.db writer: a 64 MB cache, and a WAL

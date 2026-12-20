@@ -300,7 +300,7 @@ Every write that changes project state adds one entry to `_jenab_changes`, in th
 **Recovery after a crash.** Opening a project creates `jenab.lock` in its folder, and a clean close removes it. If the file is already there when the project is opened, the last session did not end cleanly, and before the project is used Jenab:
 
 1. runs `PRAGMA quick_check` on both databases (about 2 ms per MB, so ~0.3 s for 150 MB in SPIKE-008). If it fails, the project opens read-only and offers the latest snapshot. A failed check on `index.db` only rebuilds it (2.9)
-2. marks runs still `running` as `interrupted`. Their committed chunks stay, and *Revert run* removes them if wanted
+2. marks runs still `running` as `interrupted` (at every open, not only after a crash; their end time is their last step's). Their committed chunks stay, and *Revert run* removes them if wanted
 3. empties `tmp/` and deletes `snapshots/*.partial` and `*.partial-journal`
 4. sweeps `objects/` for files that no index row points to (4.3)
 
@@ -1225,7 +1225,7 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
 | `inputs` | no | Named inputs with type and default, e.g. `{ coin: { type: string, default: BTC } }`; types: `string`, `number`, `boolean`, `date`. A `date` default uses the filters' forms (an ISO date, `today`, `today-7d`, `start_of_month`). A button or an action can run only a pipeline whose inputs all have defaults; a form gives the rest, one field per input (P4-02) |
 | `steps` | yes | Ordered list of steps (6.3) |
 | `on_error` | no | `stop` (default) or `continue` |
-| `timeout` | no | Whole-run limit, default `5m` |
+| `timeout` | no | Whole-run limit, default `5m`, counted from when the run leaves the queue; the queue's wait is bounded by the same duration |
 
 `timezone` is an IANA name, defaulting to the user's local time zone. Date helpers in expressions use it (6.4).
 
@@ -1248,9 +1248,9 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
   - It also checks on resume events from `PowerRegisterSuspendResumeNotification`, which arrive on Modern Standby too.
   - Suspend and resume times are logged, so a late run can show when the laptop was asleep.
 - **Catch-up:** `catch_up: once` (default) means that if one or more scheduled times were missed in the last 24 hours (app closed, laptop asleep), the pipeline runs once as soon as possible, with trigger `catch_up`. With `catch_up: skip`, missed times are recorded as `skipped`.
-- **One run per pipeline at a time.** A scheduled or catch-up run that starts while the previous one is still running is recorded as `skipped`. A manual or form-triggered run is rejected with a message and not queued. Different pipelines in the same project can run in parallel; only their writes are serialized (section 7).
+- **One run per pipeline at a time.** A scheduled or catch-up run that starts while the previous one is still running is recorded as `skipped`. A manual or form-triggered run is rejected with a message and not queued. A run waiting in the queue counts as the pipeline's run. Different pipelines in the same project can run in parallel; only their writes are serialized (section 7).
 - When `max_parallel_runs` is reached, runs wait in a FIFO queue. A run that waits longer than its pipeline timeout is recorded as `skipped`.
-- Run status: `success`, `failed`, `partial` (some steps failed with `continue_on_error` or `on_error: continue`), `skipped`, `interrupted` (the app stopped during the run, 2.7).
+- Run status: `success`, `failed`, `partial` (some steps failed with `continue_on_error` or `on_error: continue`), `skipped`, `interrupted` (the app stopped or the project closed during the run, 2.7). *Stop* ends a running run `failed` ("stopped by the user") and a queued one `skipped`. A stop, timeout or shutdown that comes after the last step finished doesn't change the run's status.
 - **Failure notifications:** when a scheduled or catch-up run ends `failed` or `partial`, the app shows a desktop notification and adds an entry to `_jenab_notifications`. After three failures in a row, the pipeline is flagged in the sidebar and the project card; its schedule keeps running.
 
 ### 6.3 Step fields
@@ -1261,9 +1261,9 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
 | `use` | yes | Step name from the catalog, e.g. `http.get` |
 | `with` | depends | Inputs for the step, checked against its input schema |
 | `if` | no | Expression; the step is skipped when false |
-| `for_each` | no | Expression returning a list; the step runs once per item, available as `item` |
-| `retry` | no | `{ max: 3, backoff: 10s }` |
-| `timeout` | no | Per-step limit, default `60s` |
+| `for_each` | no | Expression returning a list; the step runs once per item, available as `item`. Its output is `each` and `count`. The first item that fails fails the step, and the items after it don't run; the output keeps `each` and `count` for the items before it |
+| `retry` | no | `{ max: 3, backoff: 10s }`: `max` retries after the first try; the wait starts at `backoff` (default 10 s) and doubles, capped at 1 h. Errors a retry can't fix (an expression error, `schema_changed`, a bad input) aren't retried |
+| `timeout` | no | Per-step limit, default `60s`, for each try and each `for_each` item. A step that doesn't stop soon after its timeout or a stop is given up on after a short grace, and nothing it writes afterwards is kept |
 | `continue_on_error` | no | Default `false` |
 
 Steps run in order. (`depends_on` for parallel branches is planned for a later version.)
@@ -1449,9 +1449,10 @@ Pipelines cannot delete objects. Deletion is manual or through lifecycle rules.
 - All writes go through the project writer queue as background-priority requests (section 7).
 - Each `db.*` write step is its own short transaction. No transaction is ever held open across a network call, an LLM call or a wait for user approval.
 - `db.insert_many` writes in chunks of 500 rows, one transaction per chunk. Use `on_conflict: skip` or `update` so a retried step is safe to repeat.
-- A run records the project's schema version when it starts. If the version has changed at a write step, the runner re-validates the remaining steps against the new schema. If they are still valid, the run continues. If not, the step fails with `schema_changed` and the validation errors.
+- A run records the project's schema version when it starts. If the version has changed at a write step, the runner re-validates the remaining steps of its own revision of the pipeline (a migration rewrites the saved one) against the new schema. If they are still valid, the run continues. If not, the step fails with `schema_changed` and the validation errors. The check runs before every try, and the version is checked again inside each write's transaction; a write step whose tries use a retry must be safe to run again (P4-03).
 - Each run is recorded in `_jenab_runs` with the pipeline revision, trigger, schema version and token usage. Each step result is recorded in `_jenab_run_steps` with a preview truncated to 2 KB, with secrets redacted.
-- Retention: step previews 90 days, run records 1 year (configurable).
+- A run is recorded when it leaves the queue (started, or skipped for waiting too long). The run log has no change-log entries and no undo.
+- Retention: step previews 90 days, run records 1 year (`scheduler.run_preview_days`, `scheduler.run_keep_days`), both counted from the run's start; a running run is never deleted.
 - HTTP response limit for `http.get` and `html.extract`: 5 MB.
 - If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `update` updates them. The schema agent adds these columns to tables it creates for pipeline data.
 

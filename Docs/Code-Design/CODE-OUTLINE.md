@@ -865,6 +865,8 @@ type Result struct { Columns []Column; Rows [][]any; Total int } // shaped (Q33)
 type Runs interface { StartFromForm(ctx context.Context, p id.Project, pl string, in map[string]any) (id.Run, error) }
 ```
 
+P4-03 built the runner as `pipeline.New(Deps)` with `Start` (prepare, then launch), `Stop`, `Status`, `WaitRun`, `Refuse`, `Wait` and `Abandoned`; steps register with `pipeline.Register(use, Step{Run, Writes})`. A run reads, writes and logs through its own `*store.DB` (the copy, for a dry run). Writes carry `store.WithWriteGuard`, `store.SchemaGuard` and `store.WithCommitHook`; `store.DB.Fence` waits out writes already taken. The run log is `store.StartRun`, `FinishStep`, `FinishRun`, `InterruptRuns` and `CleanRuns`. `app.FormPipelines` is the `viewwrite.Pipelines` seam.
+
 `view` gets a `Runs` value for forms that start a pipeline; `pipeline.Runner` has that method, so `app` passes the runner in and `view` never imports `pipeline`.
 
 ## 9. `app`: the services (Q31–33)

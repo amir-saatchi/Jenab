@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -27,7 +28,8 @@ type Shutdown struct {
 	// Cancel cancels the app context, so turns end as with Stop and runs
 	// become interrupted (step 2).
 	Cancel func()
-	// Wait waits for the turns and runs to end, up to WaitTimeout.
+	// Wait waits for the turns and runs to end, side by side, each up to
+	// WaitTimeout.
 	Wait []func(context.Context) error
 	// Close drains the writers, checkpoints and closes every project,
 	// removing its lock file (steps 3–4), with the rest of the time.
@@ -71,13 +73,15 @@ func (s Shutdown) Run() error {
 	if s.Cancel != nil {
 		s.Cancel()
 	}
-	var errs []error
+	// The waits run side by side, so each has all of WaitTimeout: turns
+	// that take long don't eat the runs' time.
 	wctx, wcancel := context.WithTimeout(ctx, WaitTimeout)
-	for _, wait := range s.Wait {
-		if err := wait(wctx); err != nil {
-			errs = append(errs, err)
-		}
+	errs := make([]error, len(s.Wait), len(s.Wait)+1)
+	var wg sync.WaitGroup
+	for i, wait := range s.Wait {
+		wg.Go(func() { errs[i] = wait(wctx) })
 	}
+	wg.Wait()
 	wcancel()
 	if s.Close != nil {
 		if err := s.Close(ctx); err != nil {

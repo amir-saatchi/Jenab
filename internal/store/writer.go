@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -291,8 +292,72 @@ func doThen[T any](ctx context.Context, db *DB, p limit.Priority, fn func(*sql.T
 		var zero T
 		return zero, ErrReadOnly
 	}
+	if gs, _ := ctx.Value(guardKey{}).([]WriteGuard); len(gs) > 0 {
+		inner := fn
+		fn = func(tx *sql.Tx) (T, error) {
+			for _, g := range gs {
+				if err := g(tx); err != nil {
+					var zero T
+					return zero, err
+				}
+			}
+			return inner(tx)
+		}
+	}
+	if hs, _ := ctx.Value(commitKey{}).([]func()); len(hs) > 0 {
+		inner := after
+		after = func(v T) {
+			for _, h := range hs {
+				h()
+			}
+			if inner != nil {
+				inner(v)
+			}
+		}
+	}
 	j := &txJob[T]{fn: fn, after: after, reply: make(chan result[T], 1)}
 	return await(ctx, db.w, p, j, j.reply)
+}
+
+type commitKey struct{}
+
+// WithCommitHook returns a context whose writes call h on the writer once
+// their transaction has committed: every request made through Do with it,
+// and every chunk of a request of many. h must not block. The pipeline
+// runner uses it to know whether a try wrote anything.
+func WithCommitHook(ctx context.Context, h func()) context.Context {
+	hs, _ := ctx.Value(commitKey{}).([]func())
+	return context.WithValue(ctx, commitKey{}, append(slices.Clip(hs), h))
+}
+
+// Fence returns once every write the writer took before it has ended,
+// committed or failed; it writes nothing. It goes ahead of background
+// writes still waiting. With a WriteGuard that refuses from a point on,
+// it marks where a caller's writes stop: none of them commits after
+// Fence returns.
+func (db *DB) Fence(ctx context.Context) error {
+	_, err := Do(ctx, db, limit.Interactive, func(*sql.Tx) (struct{}, error) { return struct{}{}, nil })
+	return err
+}
+
+// WriteGuard is checked inside the transaction of a write, before the
+// write's own work; an error fails the write, and nothing of it is
+// written.
+type WriteGuard func(tx *sql.Tx) error
+
+type guardKey struct{}
+
+// WithWriteGuard returns a context whose writes check g first, in their
+// own transaction: every request made through Do with it, and every chunk
+// of a request of many (the chunks after the first keep the context's
+// values). Guards added to a context that has some run after them. The
+// pipeline runner uses it so a step's writes fail once the step was given
+// up, or once a migration changed the schema the step was checked against
+// (SPEC 6.6). The check runs on the writer, in the write's transaction, so
+// nothing can come between the check and the write.
+func WithWriteGuard(ctx context.Context, g WriteGuard) context.Context {
+	gs, _ := ctx.Value(guardKey{}).([]WriteGuard)
+	return context.WithValue(ctx, guardKey{}, append(slices.Clip(gs), g))
 }
 
 func await[T any](ctx context.Context, w *writer, p limit.Priority, j job, reply chan result[T]) (T, error) {

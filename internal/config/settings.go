@@ -112,6 +112,10 @@ var ProviderKinds = []string{"anthropic", "openai", "gemini", "openai_compatible
 
 type SchedulerSettings struct {
 	MaxParallelRuns int `yaml:"max_parallel_runs" json:"max_parallel_runs"`
+	// RunPreviewDays and RunKeepDays are the run log's retention (SPEC
+	// 6.6): step previews, and runs with their steps.
+	RunPreviewDays int `yaml:"run_preview_days" json:"run_preview_days"`
+	RunKeepDays    int `yaml:"run_keep_days" json:"run_keep_days"`
 }
 
 type ApprovalSettings struct {
@@ -463,6 +467,8 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 	}
 
 	atLeast("scheduler.max_parallel_runs", &s.Scheduler.MaxParallelRuns, 1, d.Scheduler.MaxParallelRuns)
+	atLeast("scheduler.run_preview_days", &s.Scheduler.RunPreviewDays, 1, d.Scheduler.RunPreviewDays)
+	atLeast("scheduler.run_keep_days", &s.Scheduler.RunKeepDays, 1, d.Scheduler.RunKeepDays)
 	oneOf("approvals.default_level", &s.Approvals.DefaultLevel, d.Approvals.DefaultLevel, "strict", "standard", "auto")
 	oneOf("ui.theme", &s.UI.Theme, d.UI.Theme, "light", "dark", "system")
 	oneOf("updates.mode", &s.Updates.Mode, d.Updates.Mode, "automatic", "notify", "off")

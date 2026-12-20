@@ -60,3 +60,30 @@ func TestShutdownWatchdog(t *testing.T) {
 		time.Sleep(time.Minute)
 	})
 }
+
+// The waits run side by side, so turns that take long leave the runs
+// all of WaitTimeout.
+func TestShutdownWaitsSideBySide(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		runsBegan := make(chan struct{})
+		turns := func(ctx context.Context) error {
+			select {
+			case <-runsBegan: // only side by side does the runs' wait begin while this one waits
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		runs := func(ctx context.Context) error {
+			close(runsBegan)
+			if dl, ok := ctx.Deadline(); !ok || dl.Sub(start) != WaitTimeout {
+				t.Errorf("the runs' wait has until %v", dl.Sub(start))
+			}
+			return nil
+		}
+		if err := (Shutdown{Wait: []func(context.Context) error{turns, runs}}).Run(); err != nil {
+			t.Errorf("err %v", err)
+		}
+	})
+}

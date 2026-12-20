@@ -3314,6 +3314,29 @@ func bumpSchemaVersion(tx *sql.Tx) (int, error) {
 	return v, err
 }
 
+// ErrSchemaMoved is a write checked with SchemaGuard after a migration
+// changed the schema version it expected.
+var ErrSchemaMoved = errors.New("store: a migration changed the schema since the write was checked")
+
+// SchemaGuard is a WriteGuard that fails the write with ErrSchemaMoved
+// unless the schema version is still v, read in the write's own
+// transaction (SPEC 6.6).
+func SchemaGuard(v int) WriteGuard {
+	return func(tx *sql.Tx) error {
+		var s sql.NullString
+		err := tx.QueryRow(`SELECT value FROM _jenab_meta WHERE key = ?`, metaSchemaVersion).Scan(&s)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var now int
+		fmt.Sscan(s.String, &now)
+		if now != v {
+			return fmt.Errorf("%w (version %d, now %d)", ErrSchemaMoved, v, now)
+		}
+		return nil
+	}
+}
+
 // SchemaVersion is the project's schema version: how many migrations ran.
 func (p *ProjectDB) SchemaVersion(ctx context.Context) (int, error) {
 	m, err := p.Meta(ctx)

@@ -220,7 +220,7 @@ Phase 4 is pipelines and scheduling (PROPOSAL 9, SPEC 6). Expressions (P4-01) co
 |---|---|---|---|
 | [P4-01](P4-01-expressions.md) | Expressions in pipelines | – | Done |
 | [P4-02](P4-02-pipeline-storage-and-validation.md) | Pipelines: format, validation and storage | P4-01 | Done |
-| [P4-03](P4-03-pipeline-runner.md) | The pipeline runner and the run log | P4-02 | Open |
+| [P4-03](P4-03-pipeline-runner.md) | The pipeline runner and the run log | P4-02 | Done |
 | [P4-04](P4-04-data-steps.md) | Database, transform, bucket and app steps, and Revert run | P4-03 | Open |
 | [P4-05](P4-05-web-search-and-feeds.md) | Web search and feeds | – | Open |
 | [P4-06](P4-06-network-steps.md) | Network steps and host rules in pipelines | P4-03, P4-05 | Open |

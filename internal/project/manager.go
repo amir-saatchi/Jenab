@@ -51,6 +51,10 @@ type Deps struct {
 	// ChangeKeep is how long change-log rows are kept (SPEC 2.5); 0 means
 	// store.ChangeKeep.
 	ChangeKeep time.Duration
+	// RunKeep gives how long the run log keeps step previews and runs
+	// (SPEC 6.6, scheduler.run_preview_days and run_keep_days); nil, or a
+	// 0, means store.RunPreviewKeep and store.RunKeep.
+	RunKeep func() (previews, runs time.Duration)
 }
 
 // Manager keeps one Project per open project, with its leases (Q29).
@@ -325,6 +329,17 @@ func (m *Manager) load(ctx context.Context, p *Project) error {
 	// And changes to agent tables, by anyone, so open pages that read them
 	// run again (SPEC 8.12).
 	p.DB.OnTables(func(ts []string) { m.d.Events.Tables(TablesChanged{Project: p.ID, Tables: ts}) })
+	if p.Damage == nil {
+		// Recovery step 2: runs still marked running belong to a session
+		// that ended, since no run can start here before the project has
+		// opened (SPEC 2.7). It runs at every open, not only after a crash:
+		// a run that outlived the shutdown's wait is marked here too.
+		if n, err := p.DB.InterruptRuns(ctx); err != nil {
+			m.d.Log.Warn("project: marking interrupted runs failed", "project", p.ID, "err", err)
+		} else if n > 0 {
+			m.d.Log.Info("project: runs of the last session marked interrupted", "project", p.ID, "runs", n)
+		}
+	}
 	if crashed && p.Damage == nil {
 		// Recovery step 4: bytes a put wrote before it crashed (SPEC 2.7).
 		rep, err := p.DB.SweepObjects(ctx)
@@ -581,6 +596,16 @@ func (m *Manager) cleanChanges(p *Project) {
 				m.d.Log.Warn("project: the change-log cleanup failed", "project", p.ID, "err", err)
 			case rep.Rows > 0:
 				m.d.Log.Info("project: dropped old change-log rows", "project", p.ID, "changes", rep.Changes, "rows", rep.Rows)
+			}
+			// The run log has its own retention (SPEC 6.6).
+			var previews, runs time.Duration
+			if m.d.RunKeep != nil {
+				previews, runs = m.d.RunKeep()
+			}
+			if rr, err := p.DB.CleanRuns(p.ctx, time.Now(), previews, runs); err != nil && p.ctx.Err() == nil {
+				m.d.Log.Warn("project: the run log cleanup failed", "project", p.ID, "err", err)
+			} else if rr.Previews > 0 || rr.Runs > 0 {
+				m.d.Log.Info("project: dropped old run log entries", "project", p.ID, "previews", rr.Previews, "runs", rr.Runs)
 			}
 			// Rewound turns keep to the same window (TASK-018).
 			keep := m.d.ChangeKeep
