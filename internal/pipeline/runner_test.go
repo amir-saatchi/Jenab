@@ -374,12 +374,20 @@ func TestOneRunPerPipeline(t *testing.T) {
 	if got, ok := e.r.Running(e.pid, "p"); !ok || got != first {
 		t.Errorf("running %v %v", got, ok)
 	}
+	// The bottom bar's list: both runs, the older first.
+	if act := e.r.Active(); len(act) != 2 || act[0].Run != first || act[1].Run != other || act[0].State != string(store.RunRunning) ||
+		act[0].StartedAt.IsZero() {
+		t.Errorf("active %+v", act)
+	}
 	e.steps.gate("p").open()
 	e.steps.gate("other").open()
 	for _, rid := range []id.Run{first, other} {
 		if row, _ := e.wait(rid); row.Status != store.RunSuccess {
 			t.Errorf("run %+v", row)
 		}
+	}
+	if act := e.r.Active(); len(act) != 0 {
+		t.Errorf("active after the runs ended: %+v", act)
 	}
 	// Once it ended, the pipeline runs again.
 	if row, _ := e.wait(e.start("p", TriggerManual, nil)); row.Status != store.RunSuccess {

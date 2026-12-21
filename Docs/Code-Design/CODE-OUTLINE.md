@@ -29,7 +29,7 @@ tool, update
 project, provider, web, expr, script, mcp
 store
 sqlguard, bucket, workspace, proc, skill
-id, chat, config, limit, secret, logfile, sysmem, crash, cron, power
+id, chat, config, limit, secret, logfile, sysmem, crash, cron, power, login
 ```
 
 - `agent` imports `pipeline`: Mother's chats and the finish notices need runs. `pipeline` never imports `agent`.
@@ -871,6 +871,8 @@ P4-04 added the data steps in `internal/pipeline/steps_data.go`, registered with
 P4-08 added `internal/pipeline/llmstep` (`llm.select`, `llm.extract`), registered with `llmstep.Register`. `provider.Request.OnSend` is called once the slot and pause are past; `provider.Registry.OutputLimit` gives a model's known output limit; `view.SetModels` lets validation check aliases.
 
 P4-10 added the scheduler in `internal/pipeline/scheduler.go`: `NewScheduler(SchedulerDeps)`, `Start`, `Stop`, `Changed` (config events through `SchedulerEvents`) and `NextRun`. `Runner.RecordSkipped` writes a skipped row stamped with the missed time (`skipped.go`); `Runner` refuses scheduled starts of a paused pipeline with `ErrPaused`; `pipeline.Projects.OpenQuietly` opens without marking the project opened; `store.ProjectDB.LastScheduled` gives where missed times start.
+
+P4-11 added the failure streak (`store.FailureStreak`, read from the run log) and alerts: `pipeline/alerts.go` and `failurekey.go` decide what is told, `app.RunAlerts` (`internal/app/schedules.go`) turns an alert into a notification row, a desktop notification and `agent.Orchestrator.RunEnded` (`internal/agent/runs.go`, Mother's notices). `Scheduler.SetPaused`, `Upcoming`, `Flagged` and `Runner.Active` feed `app.PipelineService.Schedules` for the rail and the bottom bar (`native/state/schedules.go`, `native/shell/schedules.go`). `internal/login` is start at login behind a `Values` seam (the Run key on Windows).
 
 `view` gets a `Runs` value for forms that start a pipeline; `pipeline.Runner` has that method, so `app` passes the runner in and `view` never imports `pipeline`.
 

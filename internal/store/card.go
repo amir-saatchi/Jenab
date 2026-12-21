@@ -77,6 +77,11 @@ func (p *ProjectDB) CardWith(ctx context.Context, at time.Time, refs RefsFunc) (
 		if err != nil {
 			return "", err
 		}
+		if len(cfg.pipelines) > 0 {
+			if cfg.streaks, err = failureStreaks(ctx, tx); err != nil {
+				return "", err
+			}
+		}
 		lines := make([]string, 0, len(names))
 		for _, n := range names {
 			t, err := describe(ctx, tx, n, true)
@@ -119,6 +124,7 @@ type cardConfigs struct {
 	broken                  map[string][]string // view ID → its issues, when it fails validation
 	brokenPipelines         map[string][]string // pipeline ID → its issues
 	triggers                map[string]string   // pipeline ID → its trigger
+	streaks                 map[string]int      // pipeline ID → its scheduled runs' failures in a row (6.2)
 }
 
 // readCardConfigs reads the live views, pages and pipelines in tx, and
@@ -224,6 +230,9 @@ func (c *cardConfigs) full() string {
 			if p.Paused {
 				about = append(about, "schedule paused by the user")
 			}
+			if n := c.streaks[p.ID]; n >= FlagAfter {
+				about = append(about, flagNote(n))
+			}
 			if p.Title != "" {
 				about = append(about, quoteName(p.Title))
 			}
@@ -286,8 +295,22 @@ func (c *cardConfigs) short() string {
 		if len(waiting) > 0 {
 			s += "\nPipelines waiting for a model the user connects in Settings → Models: " + strings.Join(waiting, ", ") + "."
 		}
+		var flagged []string
+		for _, p := range c.pipelines {
+			if c.streaks[p.ID] >= FlagAfter {
+				flagged = append(flagged, p.ID)
+			}
+		}
+		if len(flagged) > 0 {
+			s += "\nFlagged pipelines (their scheduled runs failed " + fmt.Sprint(FlagAfter) + " or more times in a row; run_status shows a run): " + strings.Join(flagged, ", ") + "."
+		}
 	}
 	return s
+}
+
+// flagNote is a flagged pipeline's note on its card line (SPEC 6.2).
+func flagNote(n int) string {
+	return fmt.Sprintf("flagged: its scheduled runs failed %d times in a row; the schedule keeps running, and the next success clears the flag", n)
 }
 
 // SettingsIssue starts the message of an issue the user fixes in

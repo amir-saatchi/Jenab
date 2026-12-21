@@ -28,12 +28,15 @@ scheduler:
   max_parallel_runs: 4                # pipeline runs across all projects
   run_preview_days: 90                # how long the run log keeps step previews
   run_keep_days: 365                  # and runs
+  paused: false                       # Pause all: no scheduled run starts; manual runs still work
+  # resumed_at: 2026-09-27T08:00:00Z  # written by Resume all: missed times before it aren't caught up at the next start
 
 approvals:
   default_level: standard             # strict, standard or auto, for new projects
 
 ui:
   theme: system                       # light, dark or system
+  start_at_login_asked: false         # asked once whether to start Jenab at login, at the first scheduled pipeline
 
 updates:
   mode: notify                        # automatic, notify or off

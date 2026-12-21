@@ -199,6 +199,7 @@ func (s *Shell) bottomBar(c *kit.Context, place *state.Place) {
 				}
 			}
 		}
+		s.pipelineStatus(c, place)
 		kit.Spacer(c)
 		for _, p := range st.Bar.Paused() {
 			kit.StatusText(c.Key(p.Name), state.ProblemText(p), kit.Amber, p.LastProblem)

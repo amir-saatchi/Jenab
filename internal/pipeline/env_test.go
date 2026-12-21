@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,7 +81,9 @@ func num(v any) int {
 
 // testCatalog is the built-in catalog with test steps added and
 // registered (P4-03: the real steps come with P4-04 to P4-08):
-//   - test.echo gives its value, or with fail fails with it;
+//   - test.echo gives its value, or with fail fails with it (and with
+//     vary, with a duration, a time and a request ID that change on
+//     every run);
 //   - test.flaky fails its first `fails` tries, then gives its tries;
 //   - test.fail always fails with its message;
 //   - test.wait waits at its gate (or for its context);
@@ -123,6 +126,14 @@ func testCatalog(s *steps) *view.Catalog {
 	}
 	reg("test.echo", Step{Run: func(ctx context.Context, in *Input) (Output, error) {
 		if in.With["fail"] == true {
+			if in.With["vary"] == true {
+				s.mu.Lock()
+				s.tries["vary"]++
+				n := s.tries["vary"]
+				s.mu.Unlock()
+				return Output{}, Permanent(fmt.Errorf("bad value %v: deadline exceeded after %d.%03ds at 2026-09-27T08:%02d:00Z (request req-%x)",
+					in.With["value"], 30+n%3, n*7%1000, n%60, n*2654435761))
+			}
 			return Output{}, Permanent(fmt.Errorf("bad value %v", in.With["value"]))
 		}
 		return Output{Values: map[string]any{"value": in.With["value"]}}, nil
@@ -287,6 +298,7 @@ type env struct {
 	cancel  context.CancelFunc // the app's context
 	logs    *syncBuffer
 	events  *recorder
+	alerts  *alertRecorder
 	stopped bool
 }
 
@@ -318,6 +330,38 @@ func (r *recorder) RunStatus(s Status) {
 	r.mu.Unlock()
 }
 
+// alertRecorder keeps the alerts the runner gives: those told in a, the
+// quiet ones (counts only) in quiet.
+type alertRecorder struct {
+	mu    sync.Mutex
+	a     []Alert
+	quiet []Alert
+}
+
+func (r *alertRecorder) RunAlert(a Alert) {
+	r.mu.Lock()
+	if a.Quiet {
+		r.quiet = append(r.quiet, a)
+	} else {
+		r.a = append(r.a, a)
+	}
+	r.mu.Unlock()
+}
+
+// all is the alerts told.
+func (r *alertRecorder) all() []Alert {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.a)
+}
+
+// quiets is the quiet alerts.
+func (r *alertRecorder) quiets() []Alert {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.quiet)
+}
+
 func testPaths(root string) config.Paths {
 	return config.Paths{Root: root, Registry: filepath.Join(root, "registry.db"), LastData: filepath.Join(root, "data-folder")}.WithDataFolder(filepath.Join(root, "data"))
 }
@@ -334,7 +378,7 @@ func newEnv(t *testing.T, o opts) *env {
 	t.Helper()
 	ctx := context.Background()
 	e := &env{t: t, ctx: ctx, root: o.root, steps: &steps{gates: map[string]*gate{}, tries: map[string]int{}, late: make(chan error, 10), first: map[string]string{}},
-		clock: newFakeClock(), logs: &syncBuffer{}, events: &recorder{}}
+		clock: newFakeClock(), logs: &syncBuffer{}, events: &recorder{}, alerts: &alertRecorder{}}
 	if e.root == "" {
 		e.root = t.TempDir()
 	}
@@ -372,7 +416,7 @@ func newEnv(t *testing.T, o opts) *env {
 		}
 	}
 	e.r = New(Deps{Context: appCtx, Projects: e.pm, Steps: e.cat, MaxParallel: o.maxParallel, Clock: e.clock, Log: log,
-		Events: e.events, Location: func() *time.Location { return time.UTC }, Validator: validator,
+		Events: e.events, Alerts: e.alerts, Location: func() *time.Location { return time.UTC }, Validator: validator,
 		Redactor: func(*project.Project) func(string) string {
 			return strings.NewReplacer(testSecret, "[secret:conn]", testSecret2, "[secret:pw]").Replace
 		}})

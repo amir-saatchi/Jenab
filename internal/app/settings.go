@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/config"
+	"github.com/amir-saatchi/jenab/internal/login"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/secret"
@@ -52,9 +53,14 @@ func (s *Settings) OnChange(fn func(config.Settings)) {
 
 // save writes next to config.yaml, keeping its comments, and reads it back,
 // so values out of range come back as problems with their defaults used.
+// What the app keeps there itself, not the Settings screen (Pause all and
+// its resume, the Start at login ask), stays as it is now: a screen
+// opened before a change doesn't undo it.
 func (s *Settings) save(next config.Settings) (config.Settings, []config.Problem, error) {
 	return s.update(func(cur *config.Settings) error {
+		paused, resumed, asked := cur.Scheduler.Paused, cur.Scheduler.ResumedAt, cur.UI.StartAtLoginAsked
 		*cur = next
+		cur.Scheduler.Paused, cur.Scheduler.ResumedAt, cur.UI.StartAtLoginAsked = paused, resumed, asked
 		return nil
 	})
 }
@@ -143,6 +149,7 @@ type SettingsService struct {
 	secrets  *secret.Store // nil in tests that keep no keys
 	registry *store.Registry
 	started  Started
+	login    login.Starter              // Start at login; empty where unsupported
 	ollamaUp func(context.Context) bool // whether Ollama runs on this machine
 	now      func() time.Time
 	// mcpErr is why other apps can't reach Jenab while the MCP setting is

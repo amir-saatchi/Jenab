@@ -141,6 +141,12 @@ func (s *Shell) ToggleRight(t RightTab, narrow bool) {
 	}
 }
 
+// ShowRight opens the right sidebar on tab t, in a wide window; a narrow
+// one shows it when the user opens the overlay.
+func (s *Shell) ShowRight(t RightTab) {
+	s.RightTab, s.RightHidden = t, false
+}
+
 // Dock shows d next to the chat shown. Docking into a chat with nothing
 // docked hides the chat list again.
 func (s *Shell) Dock(c ChatRef, d Docked) {

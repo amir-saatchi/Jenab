@@ -8,6 +8,8 @@ import (
 	"github.com/amir-saatchi/jenab/internal/agent"
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
+	"github.com/amir-saatchi/jenab/internal/login"
+	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/secret"
@@ -34,13 +36,18 @@ type Services struct {
 	// Pipelines starts the runs of forms and actions; nil until Phase 4
 	// brings pipelines, so they say "Pipelines can't run yet.".
 	Pipelines viewwrite.Pipelines
+	// Runs and Scheduler are the pipeline runner and the scheduler, for
+	// the rail's schedules and the bottom bar (P4-11); nil lists nothing.
+	Runs      *pipeline.Runner
+	Scheduler *pipeline.Scheduler
+	// Login is Start at login (login.Windows); empty where unsupported.
+	Login login.Starter
 }
 
 // Bound are the services the UI calls (Q31): one thin service per
 // area. Every method takes ctx first, returns typed structs, and ends with
 // guard, so its errors are *UIError values logged once. Later tickets add
-// the methods their screens need; PipelineService comes with the
-// pipelines.
+// the methods their screens need.
 type Bound struct {
 	Project  *ProjectService
 	Chat     *ChatService
@@ -50,8 +57,11 @@ type Bound struct {
 	Views    *ViewService   // runs views and pages
 	Forms    *FormService   // form submits, uploads and row actions
 	Links    *LinkService   // saved links
-	System   *SystemService
-	Dev      *DevService // bound only with the developer tools on
+	// Pipelines is the schedules, the runs in progress and the flags
+	// across projects (P4-11).
+	Pipelines *PipelineService
+	System    *SystemService
+	Dev       *DevService // bound only with the developer tools on
 	// MCP runs the tools other apps call over MCP (SPEC 8.12); the
 	// channel calls it, not the UI.
 	MCP *MCPService
@@ -82,12 +92,14 @@ func NewServices(s Services) Bound {
 		Project: &ProjectService{base: b, projects: s.Projects, emit: emit},
 		Chat:    &ChatService{base: b, orch: s.Orchestrator, projects: s.Projects, secrets: s.Secrets, settings: s.Settings, registry: s.Registry},
 		Settings: &SettingsService{base: b, settings: s.Settings, models: s.Models, secrets: s.Secrets, registry: s.Registry,
-			started: s.Started, ollamaUp: ollamaRunning, now: time.Now},
+			started: s.Started, login: s.Login, ollamaUp: ollamaRunning, now: time.Now},
 		Bucket: &BucketService{base: b, projects: s.Projects, openFile: s.OpenFile},
 		Config: &ConfigService{base: b, projects: s.Projects},
 		Views:  views,
 		Forms:  &FormService{base: b, projects: s.Projects, now: time.Now, pipelines: s.Pipelines},
 		Links:  &LinkService{base: b, projects: s.Projects},
+		Pipelines: &PipelineService{base: b, runs: s.Runs, sched: s.Scheduler, settings: s.Settings,
+			projects: s.Projects},
 		System: &SystemService{base: b, notify: s.Notify},
 		Dev:    &DevService{base: b, projects: s.Projects, models: s.Models, traces: s.Traces, logs: s.Logs, now: time.Now},
 		MCP: &MCPService{base: b, projects: s.Projects, views: views, settings: s.Settings, log: s.Log,

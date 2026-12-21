@@ -37,6 +37,7 @@ var aside = []chat.NoticeKind{
 	chat.NoticeMemoryRefreshed,
 	chat.NoticeCardOutside,
 	chat.NoticeRewound,
+	chat.NoticeRunFinished,
 }
 
 func isAsideNotice(p chat.Part) bool {

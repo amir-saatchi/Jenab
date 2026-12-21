@@ -12,32 +12,34 @@ import (
 )
 
 // An every-minute schedule that keeps failing before it starts writes a
-// row for the first failure, then one an hour saying how many it stands
-// for; a different failure gets a row at once. One warning per kind.
+// row for the first failure, one for the failure that reaches the flag
+// (P4-11), then one an hour saying how many it stands for; a different
+// failure gets a row at once. One warning per kind.
 func TestNotStartedThrottled(t *testing.T) {
 	e := newSchedEnv(t, utc(2026, 9, 27, 7, 59), scheduled("p", "* * * * *", ""))
 	e.exec(`UPDATE _jenab_pipelines SET config = ? WHERE id = 'p'`, "version: 1\nid: p\nsteps: [")
 	e.to(utc(2026, 9, 27, 9, 5)) // 66 failures, 08:00 to 09:05
-	rs := e.runs("p", 2)
-	want := "; the same failure 59 more times since 2026-09-27T08:00:00Z"
-	if !rs[0].QueuedAt.Equal(utc(2026, 9, 27, 8, 0).Add(checkMargin)) || !rs[1].QueuedAt.Equal(utc(2026, 9, 27, 9, 0).Add(checkMargin)) ||
-		strings.Contains(rs[0].Error, "the same failure") || !strings.HasSuffix(rs[1].Error, want) {
+	rs := e.runs("p", 3)
+	want := "; the same failure 59 more times since 2026-09-27T08:02:00Z"
+	if !rs[0].QueuedAt.Equal(utc(2026, 9, 27, 8, 0).Add(checkMargin)) || !rs[1].QueuedAt.Equal(utc(2026, 9, 27, 8, 2).Add(checkMargin)) ||
+		!rs[2].QueuedAt.Equal(utc(2026, 9, 27, 9, 2).Add(checkMargin)) ||
+		strings.Contains(rs[0].Error, "the same failure") || !strings.HasSuffix(rs[2].Error, want) {
 		t.Fatalf("rows %s", runList(rs))
 	}
-	if a, b := NotStartedFailures(rs[0].Error), NotStartedFailures(rs[1].Error); a != 1 || b != 60 {
-		t.Errorf("failures %d and %d, want 1 and 60", a, b)
+	if a, b, c := NotStartedFailures(rs[0].Error), NotStartedFailures(rs[1].Error), NotStartedFailures(rs[2].Error); a != 1 || b != 2 || c != 60 {
+		t.Errorf("failures %d, %d and %d, want 1, 2 and 60", a, b, c)
 	}
 	// Another failure: a row at the next time.
 	e.exec(`UPDATE _jenab_pipelines SET config = ? WHERE id = 'p'`, "- a list, not a pipeline\n")
 	e.tick()
-	rs = e.runs("p", 3)
-	if strings.Contains(rs[2].Error, "the same failure") || rs[2].Error == rs[1].Error {
+	rs = e.runs("p", 4)
+	if strings.Contains(rs[3].Error, "the same failure") || rs[3].Error == rs[2].Error {
 		t.Errorf("rows %s", runList(rs))
 	}
 	if n := strings.Count(e.logs.String(), `level=WARN msg="pipeline: scheduled run: not started"`); n != 2 {
 		t.Errorf("%d warnings, want one per failure", n)
 	}
-	if last, _ := e.proj.DB.LastScheduled(e.ctx); !last["p"].Equal(rs[2].QueuedAt) {
+	if last, _ := e.proj.DB.LastScheduled(e.ctx); !last["p"].Equal(rs[3].QueuedAt) {
 		t.Errorf("last scheduled %v", last)
 	}
 }
@@ -45,10 +47,12 @@ func TestNotStartedThrottled(t *testing.T) {
 // NotStartedFailures reads the count back; other texts count as one.
 func TestNotStartedFailures(t *testing.T) {
 	for text, want := range map[string]int{
-		"failed before the run started: p doesn't load: x":                                                        1,
-		"failed before the run started: p doesn't load: x" + fmt.Sprintf(sameFailures, 7, "2026-09-27T08:00:00Z"): 8,
-		"skipped: the scheduled time … was missed":                                                                1,
-		"failed before the run started: the same failure 3 more times since then; the same failure x":             1,
+		"failed before the run started: p doesn't load: x":                                                           1,
+		"failed before the run started: p doesn't load: x" + store.SameFailures(7, "2026-09-27T08:00:00Z"):           8,
+		"skipped: the scheduled time … was missed":                                                                   1,
+		"failed before the run started: the same failure 3 more times since then; the same failure x":                1,
+		"failed before the run started: p doesn't load: x; the same failure 1 more times since 2026-09-27T08:00:00Z": 2, // a row from before P4-11
+		"failed before the run started: p doesn't load: x; the same failure 1 more time since 2026-09-27T08:00:00Z":  2,
 	} {
 		if got := NotStartedFailures(text); got != want {
 			t.Errorf("%q: %d, want %d", text, got, want)

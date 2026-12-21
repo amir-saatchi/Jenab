@@ -116,6 +116,12 @@ type SchedulerSettings struct {
 	// 6.6): step previews, and runs with their steps.
 	RunPreviewDays int `yaml:"run_preview_days" json:"run_preview_days"`
 	RunKeepDays    int `yaml:"run_keep_days" json:"run_keep_days"`
+	// Paused is Pause all in the rail's schedules (P4-11): no scheduled
+	// or catch-up run starts while it is on; manual runs still work.
+	Paused bool `yaml:"paused" json:"paused"`
+	// ResumedAt is when Resume all was last used: missed times count
+	// from no earlier, so a restart doesn't catch up the pause.
+	ResumedAt time.Time `yaml:"resumed_at,omitempty" json:"resumed_at,omitzero"`
 }
 
 type ApprovalSettings struct {
@@ -124,6 +130,10 @@ type ApprovalSettings struct {
 
 type UISettings struct {
 	Theme string `yaml:"theme" json:"theme"` // light, dark, system (SPEC 5.11)
+	// StartAtLoginAsked: the app asked whether to start at login, when
+	// the first pipeline with a schedule was saved (SPEC 3.9); it asks
+	// once.
+	StartAtLoginAsked bool `yaml:"start_at_login_asked" json:"start_at_login_asked"`
 }
 
 type UpdateSettings struct {

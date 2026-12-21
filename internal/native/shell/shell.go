@@ -84,6 +84,7 @@ func (s *Shell) Start() {
 	s.report(st.Settings.LoadStarted())
 	st.LoadMCP()
 	st.Bar.Start()
+	st.Schedules.Start()
 }
 
 func (s *Shell) report(done <-chan error) {

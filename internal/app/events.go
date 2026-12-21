@@ -35,10 +35,12 @@ const (
 	// run:status comes with the pipelines (Phase 3).
 )
 
-// Open is a chat to show, after its notification was clicked.
+// Open is a chat to show, after its notification was clicked; with
+// Pipeline, the project's Pipelines tab (P4-11).
 type Open struct {
-	Project id.Project `json:"project"`
-	Chat    id.Chat    `json:"chat"`
+	Project  id.Project `json:"project"`
+	Chat     id.Chat    `json:"chat"`
+	Pipeline string     `json:"pipeline,omitempty"`
 }
 
 // Publisher sends events to the UI. It implements the Publisher of agent

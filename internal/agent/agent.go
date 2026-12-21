@@ -164,6 +164,11 @@ type Orchestrator struct {
 	// pages are the page notices waiting for each chat's next request
 	// (pages.go).
 	pages map[key]PageView
+	// runs are the scheduled-run notices waiting for each project's
+	// Mother (runs.go).
+	runs map[id.Project]*runWaiting
+	// runWriteFails, set by tests, makes writes of run notices fail.
+	runWriteFails func() error
 	// shown is the chat the user has in front (Shown).
 	shown shownChat
 }
@@ -759,7 +764,7 @@ func (o *Orchestrator) untrustedTurn(ms []chat.Message) int {
 // hidden.
 func aside(kind chat.NoticeKind) bool {
 	return kind == chat.NoticeApprovalLevel || kind == chat.NoticeTurnUndone || kind == chat.NoticeMemoryRefreshed ||
-		kind == chat.NoticeCardOutside || kind == chat.NoticeRewound
+		kind == chat.NoticeCardOutside || kind == chat.NoticeRewound || kind == chat.NoticeRunFinished
 }
 
 // bumpSeq raises the known sequence number to s.
@@ -841,6 +846,9 @@ func (o *Orchestrator) run(cs *chatState, proj *project.Project, gen int) {
 			// one, and starts a runner at its end.
 			if !cs.queued || cs.refresh.on || ctx.Err() != nil {
 				cs.runner = false
+				if ctx.Err() == nil {
+					o.flushRuns(cs, proj)
+				}
 				if cs.queued && ctx.Err() != nil { // the project or the app closed
 					cs.queued = false
 					o.publishStatus(cs)

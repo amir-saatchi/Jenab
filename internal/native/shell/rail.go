@@ -36,7 +36,7 @@ func (s *Shell) rail(c *kit.Context, place *state.Place, chats bool) {
 			s.railChats(c, place.Project, place.Chat)
 		}
 		kit.Spacer(c)
-		kit.Disable(kit.Tooltip(kit.IconButton(c, kit.IconSchedules, "Schedules", kit.Ghost), "Schedules come with pipelines"), true)
+		s.schedules(c)
 		if started := st.Settings.Started; s.Dev != nil && started != nil && started.DevTools {
 			tools := kit.Tooltip(kit.IconButton(c, kit.IconWrench, "Developer tools", kit.Ghost), "Developer tools")
 			if place != nil && devView(place.View) {

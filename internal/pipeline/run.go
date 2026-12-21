@@ -150,6 +150,13 @@ func (ru *run) main() {
 		ru.cancel(context.Canceled)
 		r.ended(ru)
 		ru.unreport()
+		if ru.logged {
+			func() {
+				rec, done := ru.record()
+				defer done()
+				r.alert(rec, ru.proj, ru.db, ru.status())
+			}()
+		}
 		ru.proj.Release()
 		close(ru.done)
 		ru.publish()

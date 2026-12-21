@@ -35,6 +35,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/lifecycle"
 	"github.com/amir-saatchi/jenab/internal/limit"
 	"github.com/amir-saatchi/jenab/internal/logfile"
+	"github.com/amir-saatchi/jenab/internal/login"
 	"github.com/amir-saatchi/jenab/internal/mcpserver"
 	"github.com/amir-saatchi/jenab/internal/native/chat"
 	devtools "github.com/amir-saatchi/jenab/internal/native/dev"
@@ -100,6 +101,8 @@ func run() (err error) {
 	}
 	lockWaited := time.Since(lockStart)
 	defer lock.Close()
+	// Started at login, the window stays hidden (P4-11).
+	background := login.Background(os.Args[1:])
 	// A crash, a panic nothing recovers on any goroutine or a fatal
 	// error, writes its stacks to a file in the logs folder; the next
 	// start shows it (TASK-067). Without it a crash of the windowed app
@@ -129,7 +132,7 @@ func run() (err error) {
 	closeLog := sync.OnceValue(logClose)
 	defer closeLog()
 	v := version.Get()
-	log.Info("app: start", "ui", "native", "version", v.Version, "commit", v.Commit, "modified", v.Modified, "go", v.Go, "os", v.OS)
+	log.Info("app: start", "ui", "native", "version", v.Version, "commit", v.Commit, "modified", v.Modified, "go", v.Go, "os", v.OS, "background", background)
 	defer func() {
 		if err != nil {
 			log.Error("app: start", "err", err)
@@ -222,12 +225,40 @@ func run() (err error) {
 	// The steps' runtimes come with P4-04 to P4-08.
 	// TODO(P4-07): set Deps.Redactor to the project's connection secrets,
 	// read at each use (6.7); until then nothing is redacted.
-	// The data steps (P4-04). TODO(P4-11): pass Notify, the desktop
-	// notification of an app.notify entry.
-	if err := pipeline.RegisterDataSteps(view.Steps, pipeline.DataSteps{}); err != nil {
+	var win *mygo.Window // set in WhenReady
+	appNotify = notifier(func() *mygo.Window { return win }, pub)
+	// Notifications from pipelines (P4-11) may come before the window is
+	// ready, from a catch-up run: they wait for it, off the runner's
+	// goroutines.
+	ready := make(chan struct{})
+	notifyLater := func(n app.Notification) error {
+		go func() {
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				return
+			}
+			if err := appNotify(n); err != nil {
+				log.Warn("app: a desktop notification didn't show", "project", n.Project, "pipeline", n.Pipeline, "err", err)
+				return
+			}
+			log.Info("app: desktop notification shown", "project", n.Project, "pipeline", n.Pipeline)
+		}()
+		return nil
+	}
+	// The data steps (P4-04); an app.notify entry shows on the desktop too.
+	if err := pipeline.RegisterDataSteps(view.Steps, pipeline.DataSteps{Notify: func(p *project.Project, n store.Notification) {
+		_ = notifyLater(app.Notification{Project: p.ID, Title: p.Name + ": " + n.Title, Body: n.Message})
+	}}); err != nil {
 		return err
 	}
-	runs := pipeline.New(pipeline.Deps{Context: ctx, Projects: projects, MaxParallel: settings.Scheduler.MaxParallelRuns, Log: log})
+	// The alerts of scheduled runs (SPEC 6.2, 8.6, P4-11): a desktop
+	// notification, Mother's notice and the rail's flags. Its Mother and
+	// Flags are set below, before the scheduler starts.
+	loginStarter := newLoginStarter()
+	alerts := &app.RunAlerts{Notify: notifyLater, Settings: live, Login: loginStarter, Events: pub, Log: log}
+	runs := pipeline.New(pipeline.Deps{Context: ctx, Projects: projects, MaxParallel: settings.Scheduler.MaxParallelRuns,
+		Alerts: alerts, Log: log})
 	// LLM steps (SPEC 6.5, P4-08): their model aliases are checked at
 	// save and at a run's start, against llm.models as it is then.
 	view.SetModels(llmstep.Aliases{Get: func() map[string]string { return live.Get().LLM.Models }, Resolve: models.Resolve})
@@ -238,13 +269,11 @@ func run() (err error) {
 	// Scheduled pipelines (SPEC 6.2, P4-10): registered from every
 	// project's _jenab_pipelines without opening them, checked every minute
 	// and on every wake.
-	sched := pipeline.NewScheduler(pipeline.SchedulerDeps{Context: ctx, Runs: runs, Projects: projects, Power: power.Watch, Log: log})
+	// Pause all is kept in config.yaml (scheduler.paused, P4-11).
+	sched := pipeline.NewScheduler(pipeline.SchedulerDeps{Context: ctx, Runs: runs, Projects: projects, Power: power.Watch,
+		Paused: settings.Scheduler.Paused, Resumed: settings.Scheduler.ResumedAt, Scheduled: alerts.Scheduled, Log: log})
 	projectEvents.Set(sched)
-	go func() {
-		if err := sched.Start(); err != nil && ctx.Err() == nil {
-			log.Error("pipeline: the scheduler didn't start", "err", err)
-		}
-	}()
+	alerts.Flags = sched
 	tools := tool.NewRegistry()
 	tools.Add(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})})...)
 	tools.Add(agent.Tools()...)
@@ -272,12 +301,17 @@ func run() (err error) {
 		Card: func(ctx context.Context, p *project.Project) (string, error) {
 			return tool.ProjectCard(ctx, p, time.Now())
 		}})
+	alerts.Mother = orch
+	go func() {
+		if err := sched.Start(); err != nil && ctx.Err() == nil {
+			log.Error("pipeline: the scheduler didn't start", "err", err)
+		}
+	}()
 
-	var win *mygo.Window // set in WhenReady
-	appNotify = notifier(func() *mygo.Window { return win }, pub)
 	b := app.NewServices(app.Services{Orchestrator: orch, Projects: projects, Registry: registry, Models: models,
 		Secrets: secrets, Settings: live, Traces: traces, Logs: paths.Logs, Log: log,
 		Events: pub, Notify: appNotify, OpenFile: mygo.Shell.OpenPath, Pipelines: app.FormPipelines{Runner: runs},
+		Runs: runs, Scheduler: sched, Login: loginStarter,
 		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: defaultData, DevTools: settings.DevTools, Moved: moved,
 			MCPCommand: mcpCommand(), MCPShell: mcpShell(runtime.GOOS)}})
 	go b.CleanOpened()
@@ -290,7 +324,7 @@ func run() (err error) {
 
 	stores = state.NewStores(state.API{Projects: b.Project, Chats: b.Chat, Settings: b.Settings, System: b.System,
 		Bucket: app.NativeBucket{BucketService: b.Bucket}, Status: barStatus{b.System, b.Settings}, Links: b.Links,
-		Views: b.Views, Configs: b.Config, Forms: b.Forms, MCP: b.MCP}, mailbox.Post)
+		Views: b.Views, Configs: b.Config, Forms: b.Forms, MCP: b.MCP, Pipelines: b.Pipelines}, mailbox.Post)
 	defer stores.Close()
 	if t, ok := crashNotice(crashes, mygo.Shell.OpenPath); ok {
 		mailbox.Post(func() { stores.Toasts = append(stores.Toasts, t) })
@@ -351,7 +385,13 @@ func run() (err error) {
 	sh.Dev = devtools.New(stores, state.NewDev(b.Dev, mailbox.Post))
 
 	var quitting atomic.Bool
-	mygo.App.OnSecondInstance(func([]string, string) { show(win) })
+	// A second launch shows the window, except one started at login
+	// while this copy runs already.
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if !login.Background(args) {
+			show(win)
+		}
+	})
 	// Closing the window hides it; the app keeps running for the chats
 	// still working, and a second launch or a notification shows it again.
 	mygo.App.OnWindowAllClosed(func() {})
@@ -373,7 +413,11 @@ func run() (err error) {
 			}
 		}
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title: appinfo.Name, Width: 1280, Height: 800,
+			// Started at login (login.Flag), the app runs its schedules with
+			// the window hidden; the tray, a notification or a second
+			// launch shows it.
+			Hidden: background,
+			Title:  appinfo.Name, Width: 1280, Height: 800,
 			MinWidth: 640, MinHeight: 480, // SPEC 5.12
 			StateKey: "main",
 			// The app's top row is the title bar, under Windows' own
@@ -393,6 +437,7 @@ func run() (err error) {
 		})
 		stores.WindowActive = func() bool { return win.IsVisible() && !win.IsMinimized() && win.IsFocused() }
 		stores.Bar.Visible = func() bool { return win.IsVisible() && !win.IsMinimized() }
+		stores.Schedules.Visible = stores.Bar.Visible
 		mailbox.Attach(win.Update)
 		sh.Start()
 		if benchHook != nil {
@@ -403,6 +448,7 @@ func run() (err error) {
 		if err := newTray(func() { show(win) }); err != nil {
 			log.Warn("tray: not shown", "err", err)
 		}
+		close(ready)
 	})
 
 	err = mygo.App.Run()
@@ -447,13 +493,23 @@ func show(win *mygo.Window) {
 }
 
 // notifier shows desktop notifications. A click shows the window and sends
-// app:open, so the stores open the chat.
+// app:open, so the stores open the chat, or the pipeline's project on its
+// Pipelines tab, or the project of an app.notify entry. A pipeline's
+// notification replaces its earlier one; an app.notify entry's stays.
 func notifier(win func() *mygo.Window, pub *app.Publisher) func(app.Notification) error {
+	var notes atomic.Int64
 	return func(n app.Notification) error {
-		note := mygo.NewNotification(mygo.NotificationOptions{ID: "chat-" + string(n.Chat), Title: n.Title, Body: n.Body})
+		nid := "chat-" + string(n.Chat)
+		switch {
+		case n.Pipeline != "":
+			nid = "pipeline-" + string(n.Project) + "-" + n.Pipeline
+		case n.Chat == "":
+			nid = fmt.Sprintf("notify-%s-%d", n.Project, notes.Add(1))
+		}
+		note := mygo.NewNotification(mygo.NotificationOptions{ID: nid, Title: n.Title, Body: n.Body})
 		note.OnClick(func() {
 			show(win())
-			pub.Open(app.Open{Project: n.Project, Chat: n.Chat})
+			pub.Open(app.Open{Project: n.Project, Chat: n.Chat, Pipeline: n.Pipeline})
 		})
 		return note.Show()
 	}
@@ -529,6 +585,11 @@ var (
 	// restart must not cut off.
 	appBusy func() bool
 )
+
+// newLoginStarter is Start at login: the current user's Run key on
+// Windows (login.Windows), or in memory in a bench build, which never
+// writes the registry.
+var newLoginStarter = login.Windows
 
 // newKeyring is where the app keeps its secrets: the OS keychain, or in a
 // build with the bench tag a keyring in memory, so that the bench never

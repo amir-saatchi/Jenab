@@ -23,13 +23,16 @@ func (s *SystemService) Memory(ctx context.Context) (r sysmem.Reading, err error
 	return sysmem.Read()
 }
 
-// Notification is a desktop notification for a chat that waits for the
-// user. A click shows the window and sends app:open with the chat.
+// Notification is a desktop notification: for a chat that waits for the
+// user, or a pipeline's scheduled run (Pipeline, P4-11), or an app.notify
+// step (neither). A click shows the window and sends app:open with the
+// chat, or the pipeline.
 type Notification struct {
-	Project id.Project `json:"project"`
-	Chat    id.Chat    `json:"chat"`
-	Title   string     `json:"title"`
-	Body    string     `json:"body"`
+	Project  id.Project `json:"project"`
+	Chat     id.Chat    `json:"chat"`
+	Pipeline string     `json:"pipeline,omitempty"`
+	Title    string     `json:"title"`
+	Body     string     `json:"body"`
 }
 
 // Notify shows n. The UI calls it when a chat starts to wait while

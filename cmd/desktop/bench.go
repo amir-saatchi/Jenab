@@ -22,6 +22,7 @@ import (
 
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
+	"github.com/amir-saatchi/jenab/internal/login"
 	"github.com/amir-saatchi/jenab/internal/native/state"
 	"github.com/amir-saatchi/jenab/internal/secret"
 	"github.com/amir-saatchi/jenab/internal/version"
@@ -40,6 +41,42 @@ func init() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	benchHook = startBench
 	newKeyring = benchKeyring
+	newLoginStarter = benchLogin
+}
+
+// benchLogin keeps Start at login in memory, never in the registry.
+func benchLogin() login.Starter {
+	v := &benchValues{m: map[string]string{}}
+	return login.Starter{
+		Open: func() (login.Values, func(), error) { return v, func() {}, nil },
+		Exe:  os.Executable,
+	}
+}
+
+type benchValues struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+func (v *benchValues) Get(n string) (string, bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	s, ok := v.m[n]
+	return s, ok, nil
+}
+
+func (v *benchValues) Set(n, s string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.m[n] = s
+	return nil
+}
+
+func (v *benchValues) Delete(n string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.m, n)
+	return nil
 }
 
 // benchKeyring keeps secrets in memory, never in the OS keychain: a

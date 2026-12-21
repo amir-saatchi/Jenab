@@ -696,7 +696,7 @@ The orchestrator owns the agent loop. LLM providers are reached behind Jenab's o
 - The app opens to its main window with *Create project* and *Open the example*, which creates the Bitcoin project from section 9 with sample data. Its pipelines run once a provider is set up. The data folder defaults to `~/Jenab` and can be changed in *Settings → General*; the warning from 2.1 shows as a banner if it applies.
 - *Create project* asks for a name and opens the project's Mother chat. It starts with a short greeting and three starter prompts, e.g. "Track a price every day". A starter prompt fills the composer; it is sent only when the user sends it. They are built in and the same for every model (1).
 - A message sent while no provider is set up is kept. A card in the chat asks for a provider: the provider list and a key field, the same form as *Settings → Models*. If Ollama is running on this machine (`localhost:11434`), it is listed first and picked, with no key needed. Once connected, the kept message is sent.
-- Everything else is asked when it is first needed: start at login when the first scheduled pipeline is saved. A search provider is never asked for (6.5).
+- Everything else is asked when it is first needed: start at login when the first scheduled pipeline is saved. It is a toast in the app, shown once, when the window is visible (`ui.start_at_login_asked`); *Settings → General* has the switch. On Windows it is the current user's Run key, `"<exe>" --background`, which starts the app with its window hidden; turning it off removes the value only if it starts this copy. macOS and Linux follow with TASK-060 (P4-11). A search provider is never asked for (6.5).
 
 ---
 
@@ -1185,7 +1185,7 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
 - **Rail:** always shown, 56 px wide. It holds what belongs to the whole app:
   - At the top, one tile per project with its initial, then *New project*. A bar on the start edge marks the open project. Switching is one click.
   - *Search*, and *Waiting*: the approvals and questions from every project (8.8), with a count. Clicking one opens its chat.
-  - At the bottom, the schedules (which keep running in the tray) and Settings.
+  - At the bottom, the schedules (which keep running in the tray) and Settings. The schedules item counts flagged pipelines; its menu lists the runs in progress, the next runs across projects, flagged pipelines, and *Pause all* / *Resume all* (6.2, P4-11).
 - **Left sidebar:** the project's name, a menu with *Project settings*, then *New chat* and the chat list with Mother pinned at the top (8.6). Each chat row has a ⋯ menu, shown on hover or focus in place of its status badge, with *Export chat…* (2.3).
 - **Reply** (TASK-019): selecting text inside one message shows *Reply*; a user message has *Reply* on hover or focus, and the last answer in its footer, for the whole message. It puts a quote chip above the composer's input, which X or Escape removes; one quote per message. The chip is kept per chat and comes back if the send fails. Clicking a sent quote scrolls to its source, loading older turns if needed, and marks it.
 - **Chat header:** a ⋯ chat menu after *Notes* (3.4), with *Export chat…*: a dialog picks Markdown or JSON, then the save dialog picks the file (2.3).
@@ -1259,8 +1259,11 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
 - **One run per pipeline at a time.** A scheduled or catch-up run that starts while the previous one is still running is recorded as `skipped`. A manual or form-triggered run is rejected with a message and not queued. A run waiting in the queue counts as the pipeline's run. Different pipelines in the same project can run in parallel; only their writes are serialized (section 7).
 - When `max_parallel_runs` is reached, runs wait in a FIFO queue. A run that waits longer than its pipeline timeout is recorded as `skipped`.
 - Run status: `success`, `failed`, `partial` (some steps failed with `continue_on_error` or `on_error: continue`), `skipped`, `interrupted` (the app stopped or the project closed during the run, 2.7). *Stop* ends a running run `failed` ("stopped by the user") and a queued one `skipped`. A stop, timeout or shutdown that comes after the last step finished doesn't change the run's status.
-- **A scheduled run that can't start** (its inputs don't resolve, its pipeline doesn't load) is recorded as `failed` with the reason: the first time, then at most once an hour while the same failure repeats, with how many times it failed in between (P4-10).
+- **A scheduled run that can't start** (its inputs don't resolve, its pipeline doesn't load) is recorded as `failed` with the reason: the first time, at the failure that flags the pipeline, then at most once an hour while the same failure repeats, with how many times it failed in between (P4-10, P4-11).
 - **Failure notifications:** when a scheduled or catch-up run ends `failed` or `partial`, the app shows a desktop notification and adds an entry to `_jenab_notifications`. After three failures in a row, the pipeline is flagged in the sidebar and the project card; its schedule keeps running.
+  - **The streak** is read from the run log, newest first: a `failed` or `partial` scheduled or catch-up run counts 1 (a failed-before-start row counts the failures it stands for); a success from any trigger ends it; manual and form failures, skipped and interrupted runs are passed over. Nothing is stored, so the flag survives restarts. A success after a flag clears it and is told, from any trigger (P4-11).
+  - **Repeats are throttled:** the first failure of a streak, the one that flags, and a different failure are told at once; the same failure at most once an hour, saying how many times it happened since. "The same failure" compares the state, the failing steps and the error with times, durations, IDs and addresses masked; plain numbers such as status codes stay. It is a best-effort comparison (P4-11 report). The runs in between only update the counts.
+  - **Pause all** (5.12) stops every scheduled and catch-up run in the app until resumed; manual runs still work. It is kept in `config.yaml` (`scheduler.paused`, `scheduler.resumed_at`), and a resume counts from now, so the pause isn't caught up, also after a restart (P4-11).
 
 ### 6.3 Step fields
 
@@ -2037,7 +2040,7 @@ Every project has one **Mother chat**: the project's home, which directs the oth
   - Example row: `c_07  ETH tracker  in a turn · 2 tasks running · last activity 14:02`.
   - Phase 1 row: `- c_07 "ETH tracker". Role: Track ETH. Status: idle. Last activity: 2026-10-05 14:02. Notes: Daily at 9.` The list is built at cuts, so the cache holds between them; archived chats are left out.
   - It is refreshed at cuts, like the project card; changes in between arrive as notices.
-- **Notices:** scheduled-run notices and failure notifications are also shown in Mother.
+- **Notices:** scheduled-run notices and failure notifications are also shown in Mother. A failure, or a success that clears a flag, is written into her chat at once as an aside (after her turn if she is in one), throttled like the desktop notifications (6.2). Other successes aren't written one by one: the newest per pipeline goes with her next request, saying how many earlier runs worked too. At most 50 notices wait; when more do, the oldest plain failures are dropped and she is told how many (P4-11).
 - **Mother's groups:** Read, Files and Memory, plus `create_chat` and `send_to_chat`.
   - She can't change data, build or run, or use the web. She hands that work to a chat that can.
   - She has `read_config` and `run_status`, so she can answer questions about pipelines and runs herself.

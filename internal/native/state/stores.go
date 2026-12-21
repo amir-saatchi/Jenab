@@ -71,6 +71,11 @@ type API struct {
 	// MCP is the writes from other apps that wait for the user and their
 	// changes (SPEC 8.12); nil shows none.
 	MCP MCPAPI
+	// Pipelines is the rail's schedules and the bottom bar's runs
+	// (P4-11); nil shows none. Login is Start at login; nil when Settings
+	// has it, as the settings service does.
+	Pipelines PipelinesAPI
+	Login     LoginAPI
 }
 
 // Toast is a message for the window's toasts: a project notice, or an
@@ -105,8 +110,12 @@ type Stores struct {
 	Files    *Files
 	Links    *Links
 	Bar      *Bar
-	Hosts    *Hosts
-	Exports  *Exports
+	// Schedules is the rail's schedules and the bottom bar's runs, and
+	// Login is Start at login (P4-11).
+	Schedules *Schedules
+	Login     *StartAtLogin
+	Hosts     *Hosts
+	Exports   *Exports
 	// Workspaces is each project's linked folder and blocked list (8.5).
 	Workspaces *Workspaces
 	Pages      *Pages
@@ -143,6 +152,9 @@ type Stores struct {
 	stop    chan struct{}
 	closing sync.Once
 	opening int // counts the OpenProject calls, so only the latest one moves
+	// loginAsk is the Start at login ask: waiting while the window is
+	// hidden, shown once it showed.
+	loginAsk struct{ waiting, shown bool }
 }
 
 // NewStores makes the stores. post is how work gets back to the UI
@@ -184,6 +196,13 @@ func NewStores(api API, post Post) *Stores {
 	s.Links = NewLinks(api.Links, post, s.Error)
 	s.links = api.Links
 	s.Bar = NewBar(api.Status, post)
+	s.Schedules = NewSchedules(api.Pipelines, post, s.Error)
+	s.Schedules.onShown = s.windowShown
+	login := api.Login
+	if login == nil {
+		login, _ = api.Settings.(LoginAPI)
+	}
+	s.Login = NewStartAtLogin(login, post, s.Error)
 	hosts, exports, chatExport := api.Hosts, api.Exports, api.ChatExport
 	if hosts == nil {
 		hosts, _ = api.Projects.(HostsAPI)
@@ -251,6 +270,7 @@ func (s *Stores) Close() {
 		close(s.stop)
 		s.serial.drain()
 		s.Bar.Stop()
+		s.Schedules.Stop()
 	})
 }
 
@@ -316,10 +336,17 @@ func (s *Stores) Apply(name string, data any) {
 		}
 	case app.EventOpen:
 		// A write from another app that creates a project has none: its
-		// card shows over every screen, and the window is shown.
+		// card shows over every screen, and the window is shown. A
+		// pipeline's notification opens its project's Pipelines tab.
 		if o, ok := data.(app.Open); ok && o.Project != "" {
-			s.OpenProject(o.Project, o.Chat)
+			if o.Pipeline != "" {
+				s.OpenPipelines(o.Project)
+			} else {
+				s.OpenProject(o.Project, o.Chat)
+			}
 		}
+	case app.EventLoginAsk:
+		s.askLogin()
 	case app.EventExport:
 		if pr, ok := data.(project.ExportProgress); ok {
 			s.Exports.Event(pr)
@@ -550,6 +577,45 @@ func (s *Stores) OpenProject(p id.Project, c id.Chat) {
 			}
 		})
 	})
+}
+
+// OpenPipelines opens project p with its Pipelines tab in the right
+// sidebar: a pipeline's notification, the rail's schedules and the bottom
+// bar's runs go there (P4-11).
+func (s *Stores) OpenPipelines(p id.Project) {
+	s.Shell.ShowRight(TabPipelines)
+	if cur := s.Nav.Current(); cur != nil && cur.Project == p && cur.View == ViewChat {
+		return
+	}
+	s.OpenProject(p, "")
+}
+
+// askLogin asks once, as a toast, whether the app starts at login: a
+// schedule runs only while the app does. While the window is hidden (a
+// start with --background, or closed to the tray) the ask waits until it
+// shows (windowShown): it counts as shown only once the user can see it.
+// Settings → General keeps the toggle.
+func (s *Stores) askLogin() {
+	if s.Login.api == nil || s.loginAsk.shown {
+		return
+	}
+	if v := s.Schedules.Visible; v != nil && !v() {
+		s.loginAsk.waiting = true
+		return
+	}
+	s.loginAsk.waiting, s.loginAsk.shown = false, true
+	s.Toasts = append(s.Toasts, Toast{Text: "Run schedules after a restart?", Sticky: true,
+		Detail: "Scheduled pipelines run only while Jenab runs. It can start hidden when you sign in; Settings → General changes this.",
+		Action: "Start at login", OnAction: func() { s.Login.Set(true) }})
+	s.Login.shown()
+}
+
+// windowShown is called on the UI thread while the window shows, every
+// BarEvery: an ask that waited shows now.
+func (s *Stores) windowShown() {
+	if s.loginAsk.waiting {
+		s.askLogin()
+	}
 }
 
 // OpenChat shows a chat, with what it has docked.

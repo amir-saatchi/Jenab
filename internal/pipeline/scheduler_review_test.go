@@ -49,12 +49,24 @@ func (e *schedEnv) restart(at time.Time) {
 // * job's minute again; a step of an hour does, as on the day DST ends.
 func TestClockSmallStepBack(t *testing.T) {
 	e := newSchedEnv(t, utc(2026, 9, 27, 9, 59), scheduled("each", "* * * * *", ""), scheduled("fixed", "1 10 * * *", ""))
+	// Each minute's runs end before the clock moves on: a start that a
+	// loaded machine holds back would otherwise begin after the next
+	// minute's run, or still be running at the next check and skip it.
+	ran := func(pipeline string, n int) {
+		t.Helper()
+		e.runs(pipeline, n)
+		e.settled()
+	}
 	e.tick() // 10:00
+	ran("each", 1)
 	e.tick() // 10:01
-	for _, d := range []time.Duration{5 * time.Second, 30 * time.Second} {
+	ran("each", 2)
+	ran("fixed", 1)
+	for i, d := range []time.Duration{5 * time.Second, 30 * time.Second} {
 		e.stepBack(d) // a check at 10:00:55, then 10:01:30
 		e.tick()      // the minute that ran: nothing
 		e.tick()      // the next minute: runs
+		ran("each", 3+i)
 	}
 	rs := e.runs("each", 4)
 	for i, r := range rs {

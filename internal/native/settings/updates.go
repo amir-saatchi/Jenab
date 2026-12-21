@@ -76,3 +76,20 @@ func (s *Screen) editUpdates(change func(*config.Settings)) {
 		s.st.Updates.API.SettingsChanged()
 	})
 }
+
+// startAtLogin is the Start at login switch of General (P4-11): the app
+// starts with its window hidden when the user signs in, so schedules run.
+// Nothing where the computer can't do it yet.
+func (s *Screen) startAtLogin(c *kit.Context) {
+	l := s.st.Login
+	l.Ensure()
+	if l.State == nil || !l.State.Supported {
+		return
+	}
+	kit.SettingRow(c, "Start at login", "Start Jenab with its window hidden when you sign in, so scheduled pipelines run. The tray icon shows it.", func() {
+		on := l.State.On
+		if kit.Switch(c, &on, "Start at login").Changed() {
+			l.Set(on)
+		}
+	})
+}

@@ -66,6 +66,21 @@ type Scheduled interface {
 	RecordSkipped(ctx context.Context, req Request, at time.Time, why string) (id.Run, error)
 }
 
+// forgetter is a Scheduled that keeps something per pipeline (the
+// Runner's runs that couldn't start), told when a schedule or a project
+// goes.
+type forgetter interface {
+	ForgetPipeline(p id.Project, pipeline string)
+}
+
+// forget tells s.d.Runs that a pipeline's schedule (or, with "", a
+// project's) is gone. s.mu isn't held.
+func (s *Scheduler) forget(p id.Project, pipeline string) {
+	if f, ok := s.d.Runs.(forgetter); ok {
+		f.ForgetPipeline(p, pipeline)
+	}
+}
+
 // ScheduleProjects is what the scheduler needs of project.Manager: the
 // projects (List also points the registry at a project folder that was
 // moved back into the projects folder), and a project that is open to
@@ -89,7 +104,17 @@ type SchedulerDeps struct {
 	// Power watches the computer's sleep and wake (power.Watch); nil
 	// watches nothing, and the minute check alone finds missed times.
 	Power func(func(power.Event)) (stop func(), err error)
-	Log   *slog.Logger
+	// Paused is the app-wide pause at the start (scheduler.paused, Pause
+	// all in the rail; P4-11); SetPaused changes it. Resumed is when the
+	// user last resumed all, as the app kept it: missed times count from
+	// no earlier, so a restart doesn't catch up the pause.
+	Paused  bool
+	Resumed time.Time
+	// Scheduled hears of a save that gives a pipeline a schedule it
+	// didn't have, or unpauses it, so the app can offer Start at login
+	// (P4-11). It runs in a goroutine of its own; nil hears nothing.
+	Scheduled func(p id.Project, pipeline string)
+	Log       *slog.Logger
 }
 
 // Scheduler runs pipelines at their scheduled times, in their time zones
@@ -125,6 +150,8 @@ type Scheduler struct {
 	gaps      []span    // sleeps and checkless gaps, newest last, of the last day
 	timer     Stopper
 	started   bool
+	paused    bool      // Pause all (P4-11)
+	resumed   time.Time // the last Resume all
 	stopPower func()
 
 	checks atomic.Int64 // checks done, for tests
@@ -142,6 +169,9 @@ type job struct {
 	next    time.Time // the next scheduled time not yet handled
 	fired   time.Time // the newest scheduled time handled: run, caught up or skipped
 	failing string    // why its last start failed, "" if it didn't: the log warned once for it
+	// failures is how many times in a row its scheduled runs failed
+	// (store.FailureStreak), read at the start and kept by SetFailures.
+	failures int
 }
 
 // span is a time the scheduler didn't check: asleep, or a gap.
@@ -166,7 +196,7 @@ func NewScheduler(d SchedulerDeps) *Scheduler {
 		clock = realClock{}
 	}
 	ctx, stop := context.WithCancel(d.Context)
-	return &Scheduler{d: d, clock: clock, ctx: ctx, stop: stop, done: make(chan struct{}), kick: make(chan struct{}, 1),
+	return &Scheduler{d: d, clock: clock, paused: d.Paused, resumed: d.Resumed, ctx: ctx, stop: stop, done: make(chan struct{}), kick: make(chan struct{}, 1),
 		refreshWait: refreshWait, jobs: map[runKey]*job{}, known: map[id.Project]bool{}, unread: map[id.Project]bool{},
 		pending: map[id.Project]map[string]bool{}, reading: map[id.Project]bool{}, during: map[id.Project]bool{}}
 }
@@ -217,6 +247,9 @@ func (s *Scheduler) Start() error {
 	s.jobs, s.known, s.since, s.last, s.resyncAt = jobs, known, now, now, now
 	s.mu.Unlock()
 	s.d.Log.Info("pipeline: scheduler started", "projects", len(entries), "schedules", len(jobs))
+	if s.d.Paused {
+		s.d.Log.Info("pipeline: scheduler: every schedule is paused (scheduler.paused); no scheduled or catch-up run starts until Resume all")
+	}
 	if s.d.Power != nil {
 		stop, err := s.d.Power(s.powerEvent)
 		switch {
@@ -279,13 +312,21 @@ func (s *Scheduler) readDB(ctx context.Context, pid id.Project, db *store.Projec
 	if err != nil {
 		s.d.Log.Warn("pipeline: scheduler: run log not read; missed times count from the pipelines' last change", "project", pid, "err", err)
 	}
+	streaks, err := db.FailureStreaks(ctx)
+	if err != nil {
+		s.d.Log.Warn("pipeline: scheduler: failure streaks not read; no pipeline shows flagged until its next run", "project", pid, "err", err)
+	}
+	s.mu.Lock()
+	resumed := s.resumed
+	s.mu.Unlock()
 	var out []*job
 	for _, c := range cfgs {
 		j := s.newJob(pid, c, now)
 		if j == nil {
 			continue
 		}
-		base := later(later(last[c.ID], c.UpdatedAt), now.Add(-CatchUpWindow))
+		j.failures = streaks[c.ID]
+		base := later(later(later(last[c.ID], c.UpdatedAt), resumed), now.Add(-CatchUpWindow))
 		// A clock set back since: by less than an hour (a correction),
 		// count from there, so a time that ran doesn't run again after a
 		// restart; by an hour or more, from now, as the check does.
@@ -354,6 +395,7 @@ func (s *Scheduler) dropProject(pid id.Project, why string) {
 	delete(s.pending, pid)
 	s.unread[pid] = true // it reads again only if it comes back: no warning each time it doesn't
 	s.mu.Unlock()
+	s.forget(pid, "")
 	if had {
 		s.d.Log.Info("pipeline: scheduler: project gone; its schedules are removed", "project", pid, "schedules", n, "why", why)
 	}
@@ -640,6 +682,12 @@ func (s *Scheduler) requeue(pid id.Project, ids map[string]bool) {
 // resume, starts from now: nothing before it is caught up.
 func (s *Scheduler) update(k runKey, j *job) {
 	now := s.now()
+	removed := false
+	defer func() {
+		if removed {
+			s.forget(k.project, k.pipeline)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j != nil && !s.known[k.project] {
@@ -651,13 +699,14 @@ func (s *Scheduler) update(k runKey, j *job) {
 	if j == nil {
 		if old != nil {
 			delete(s.jobs, k)
+			removed = true
 			s.d.Log.Info("pipeline: schedule removed", "project", k.project, "pipeline", k.pipeline)
 		}
 		return
 	}
 	from := now
 	if old != nil {
-		j.fired = old.fired
+		j.fired, j.failures = old.fired, old.failures
 		from = later(now, old.fired) // a clock set back: not a time that ran again
 	}
 	if old != nil && old.expr == j.expr && old.loc.String() == j.loc.String() && !(old.paused && !j.paused) {
@@ -669,6 +718,9 @@ func (s *Scheduler) update(k runKey, j *job) {
 	if old == nil || old.expr != j.expr || old.paused != j.paused || old.loc.String() != j.loc.String() {
 		s.d.Log.Info("pipeline: schedule registered", "project", k.project, "pipeline", k.pipeline, "schedule", j.expr,
 			"timezone", j.loc.String(), "paused", j.paused, "next", timeText(j.next))
+	}
+	if fn := s.d.Scheduled; fn != nil && !j.paused && (old == nil || old.paused) {
+		s.wg.Go(func() { fn(k.project, k.pipeline) })
 	}
 }
 
@@ -812,6 +864,12 @@ func (s *Scheduler) check(now time.Time) {
 			j.next = j.sched.Next(from, j.loc)
 		}
 		if j.paused || j.next.IsZero() || j.next.After(now) {
+			continue
+		}
+		if s.paused {
+			// Pause all: the time is handled without a run, and nothing
+			// of the pause is caught up (P4-11).
+			j.fired, j.next = j.next, j.sched.Next(now, j.loc)
 			continue
 		}
 		var d due

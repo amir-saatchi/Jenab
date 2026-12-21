@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,7 +85,11 @@ type Deps struct {
 	Location func() *time.Location
 	Clock    Clock     // nil is the real clock
 	Events   Publisher // nil sends nothing
-	Log      *slog.Logger
+	// Alerts hears of the ends of scheduled and catch-up runs (SPEC 6.2,
+	// P4-11); nil hears nothing, but failures are still stored in
+	// _jenab_notifications.
+	Alerts Alerts
+	Log    *slog.Logger
 }
 
 // Request starts a run.
@@ -137,10 +142,18 @@ type Runner struct {
 	active map[runKey]*run // queued or running, one per pipeline (6.2)
 	byID   map[id.Run]*run
 	// notStarted is the failure streak of each pipeline whose scheduled
-	// runs fail before they start (recordNotStarted).
-	notStarted map[runKey]*notStartedRun
-	live       int           // runs started and not yet ended
-	idle       chan struct{} // closed when live drops to 0; nil while it is 0
+	// runs fail before they start (recordNotStarted). notStartedKeys
+	// holds each pipeline's lock for recording one, and the generation
+	// a start that ends the streak moves on.
+	notStarted     map[runKey]*notStartedRun
+	notStartedKeys map[runKey]*notStartedKey
+	// recordFails, set by tests, makes the writes of rows of runs that
+	// didn't start fail.
+	recordFails func() error
+	// alerted is the failure last told for each pipeline (alert).
+	alerted map[runKey]*alerted
+	live    int           // runs started and not yet ended
+	idle    chan struct{} // closed when live drops to 0; nil while it is 0
 
 	downOnce sync.Once
 	downAt   time.Time // on the runner's clock: shutdownRecord after the app's context ended
@@ -172,7 +185,7 @@ func New(d Deps) *Runner {
 		clock = realClock{}
 	}
 	r := &Runner{d: d, clock: clock, gate: limit.NewGate(d.MaxParallel),
-		active: map[runKey]*run{}, byID: map[id.Run]*run{}, notStarted: map[runKey]*notStartedRun{}}
+		active: map[runKey]*run{}, byID: map[id.Run]*run{}, notStarted: map[runKey]*notStartedRun{}, notStartedKeys: map[runKey]*notStartedKey{}, alerted: map[runKey]*alerted{}}
 	// The shutdown's budget for runs starts when the app's context ends,
 	// not when a run first records afterwards: a step's grace comes out of
 	// it too.
@@ -232,8 +245,14 @@ func (r *Runner) Start(ctx context.Context, req Request) (id.Run, error) {
 	}
 	rid, err := r.launch(ctx, ru, req)
 	if err == nil && req.Trigger.scheduled() {
+		// It starts again: a streak ends, and a record of a failure
+		// under way doesn't put it back.
+		k := runKey{req.Project, ru.pl.ID}
 		r.mu.Lock()
-		delete(r.notStarted, runKey{req.Project, ru.pl.ID}) // it starts again: a streak ends
+		delete(r.notStarted, k)
+		if nk := r.notStartedKeys[k]; nk != nil {
+			nk.gen++
+		}
 		r.mu.Unlock()
 	}
 	return rid, err
@@ -370,6 +389,27 @@ func (r *Runner) Running(p id.Project, pipeline string) (id.Run, bool) {
 		return "", false
 	}
 	return ru.id, true
+}
+
+// Active returns the runs that are queued or running, in every project,
+// the oldest first: the bottom bar's running pipelines (P4-11).
+func (r *Runner) Active() []Status {
+	r.mu.Lock()
+	runs := slices.Collect(maps.Values(r.byID))
+	r.mu.Unlock()
+	out := make([]Status, 0, len(runs))
+	for _, ru := range runs {
+		if st := ru.status(); !st.Done() {
+			out = append(out, st)
+		}
+	}
+	slices.SortFunc(out, func(a, b Status) int {
+		if c := a.QueuedAt.Compare(b.QueuedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(string(a.Run), string(b.Run))
+	})
+	return out
 }
 
 // Status reports a run: from the runner while it is queued or runs, else

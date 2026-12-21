@@ -35,7 +35,11 @@ type Sent struct {
 // and written under mu by the methods; tests set them up before the
 // stores read them.
 type Fake struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// Schedules is what the rail's schedules and the bottom bar read
+	// (SetSchedules).
+	Schedules app.Schedules
+
 	Projects []app.ProjectItem
 	Mothers  map[id.Project]id.Chat
 	Chats    map[id.Project][]app.ChatItem
@@ -108,7 +112,7 @@ func New() *Fake {
 // API is the stores' services, all of them f.
 func (f *Fake) API() state.API {
 	return state.API{Projects: projects{f}, Chats: f, Settings: f, System: f, Actions: f, Bucket: bucket{f}, Status: status{f}, Links: links{f},
-		Views: pageViews{f}, Configs: pageConfigs{f}, Layouts: f}
+		Views: pageViews{f}, Configs: pageConfigs{f}, Layouts: f, Pipelines: pipelines{f}}
 }
 
 // AddProject adds a project with its Mother chat and returns both.
