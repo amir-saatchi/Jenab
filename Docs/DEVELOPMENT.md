@@ -61,6 +61,7 @@ go test ./...
 - `./...` skips `spikes/` (the `ignore` block in `go.mod`). Each spike is its own module; run it from its folder.
 - `-race` needs cgo, so it runs in CI on macOS and Linux. On Windows, use WSL or leave it to CI.
 - The test layers (unit, fuzz, integration, spike regressions, scenarios) are in QUESTIONS.md Q34–35.
+- Tests never use real DNS or the network: give web clients a fake resolver (`web.Options.Resolver`). A real lookup inside a `synctest` bubble crashes a later test on Windows, since Go's resolver keeps a process-wide channel made by its first lookup ([SYNCTEST-DNS-report](Tickets/reports/SYNCTEST-DNS-report.md)).
 
 ### The native UI's tests
 

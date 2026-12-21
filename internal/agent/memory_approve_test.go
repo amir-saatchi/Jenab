@@ -15,7 +15,6 @@ import (
 	"github.com/amir-saatchi/jenab/internal/provider/fake"
 	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/tool"
-	"github.com/amir-saatchi/jenab/internal/web"
 )
 
 // section is a memory section's content and revision, "" and 0 if it
@@ -71,7 +70,7 @@ func lastChip(t *testing.T, h *harness, c id.Chat) chat.Notice {
 // TASK-030).
 func TestMemoryEditAfterUntrusted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		read := slices.DeleteFunc(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})}), func(tl tool.Tool) bool {
+		read := slices.DeleteFunc(tool.Builtin(tool.Deps{Web: testWeb(nil)}), func(tl tool.Tool) bool {
 			return tl.Spec().Name != "bucket_read"
 		})
 		h := newHarness(t, t.TempDir(), "", testSettings(), append(read, tool.UpdateMemory(), outside())...)

@@ -12,7 +12,6 @@ import (
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/provider/fake"
 	"github.com/amir-saatchi/jenab/internal/tool"
-	"github.com/amir-saatchi/jenab/internal/web"
 )
 
 // put is a write that can carry the answer. It records the arguments it
@@ -186,7 +185,7 @@ func TestWithAnswer(t *testing.T) {
 // out, as it would be if it waited for a table, block 1 still has the
 // answer line and save_link's schema the answer argument.
 func TestAnswerSaveLinkWithoutInsert(t *testing.T) {
-	tools := slices.DeleteFunc(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})}), func(tl tool.Tool) bool { return tl.Spec().Name == "insert" })
+	tools := slices.DeleteFunc(tool.Builtin(tool.Deps{Web: testWeb(nil)}), func(tl tool.Tool) bool { return tl.Spec().Name == "insert" })
 	h := newHarness(t, t.TempDir(), "", testSettings(), tools...)
 	defer h.stop()
 	c := h.newChat(chat.Chat{Title: "Sources"})

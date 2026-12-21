@@ -19,7 +19,6 @@ import (
 	"github.com/amir-saatchi/jenab/internal/provider/fake"
 	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/tool"
-	"github.com/amir-saatchi/jenab/internal/web"
 )
 
 // needy is a test tool that needs an approval of its kind for its target
@@ -526,8 +525,10 @@ func TestPrivateHostsReachTheTool(t *testing.T) {
 func TestFetchPageAsksForTheHost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// fetch_page alone: the fake reports few input tokens, so a request
-		// with every tool would look truncated (SPEC 3.8).
-		pages := slices.DeleteFunc(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})}), func(tl tool.Tool) bool { return tl.Spec().Name != "fetch_page" })
+		// with every tool would look truncated (SPEC 3.8). Its preflight
+		// looks the host up; example.com resolves to a public address
+		// through a fake, as real DNS inside the bubble crashes (testWeb).
+		pages := slices.DeleteFunc(tool.Builtin(tool.Deps{Web: testWeb(lookup{"example.com": "203.0.113.7"})}), func(tl tool.Tool) bool { return tl.Spec().Name != "fetch_page" })
 		h := newHarness(t, t.TempDir(), "", testSettings(), pages...)
 		defer h.stop()
 		c := h.newChat(chat.Chat{Title: "Pages"})

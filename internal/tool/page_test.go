@@ -185,7 +185,8 @@ func TestFetchPageRedirectHost(t *testing.T) {
 
 func TestFetchPagePreflight(t *testing.T) {
 	env := testEnv(t)
-	pf := newFetchPage(web.NewClient(web.Options{})).(Preflighter)
+	// news.example.com is public, through a fake: tests don't use real DNS.
+	pf := newFetchPage(web.NewClient(web.Options{Resolver: resolver{"news.example.com": "203.0.113.7"}})).(Preflighter)
 	n, err := pf.Preflight(context.Background(), Call{Args: json.RawMessage(`{"url": "https://News.Example.com/a?b=c"}`), Env: env})
 	if err != nil {
 		t.Fatal(err)

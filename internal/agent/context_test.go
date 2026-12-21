@@ -19,7 +19,6 @@ import (
 	"github.com/amir-saatchi/jenab/internal/provider/fake"
 	"github.com/amir-saatchi/jenab/internal/skill"
 	"github.com/amir-saatchi/jenab/internal/tool"
-	"github.com/amir-saatchi/jenab/internal/web"
 )
 
 // Block 1 tells the model only of work its tools can do (TASK-011,
@@ -27,7 +26,7 @@ import (
 // views (P3-03), pipelines, the prompt rule and Mother's delegation lines
 // are left out; the sql-queries and config-guide skills are listed.
 func TestBlockOneBuiltin(t *testing.T) {
-	tools := append(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})}), Tools()...)
+	tools := append(tool.Builtin(tool.Deps{Web: testWeb(nil)}), Tools()...)
 	h := newHarness(t, t.TempDir(), "", testSettings(), tools...)
 	defer h.stop()
 	var err error

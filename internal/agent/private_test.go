@@ -34,6 +34,15 @@ func (n lookup) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, er
 	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 }
 
+// testWeb is a web client that resolves only the names given, so no agent
+// test reaches real DNS. A real lookup inside a synctest bubble is a crash
+// in waiting: the first one makes net's process-wide thread-limit channel,
+// which then belongs to that bubble, and the next lookup from any other
+// bubble dies with "select on synctest channel from outside bubble".
+func testWeb(names lookup) *web.Client {
+	return web.NewClient(web.Options{Resolver: names})
+}
+
 // privateHarness serves a day's price page on 127.0.0.1, as jenab-fakesite
 // does, under the names below; it returns the harness, with fetch_page
 // alone, and the server's port. The hosts are approved for the project,
