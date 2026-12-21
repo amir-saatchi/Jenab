@@ -463,12 +463,15 @@ func (p *Pool) idlePIDs() []int {
 }
 
 // analytic are realistic queries over prices: none may be refused.
-var analytic = []struct{ name, q string }{
+var analytic = []struct {
+	name, q    string
+	cols, rows int // on openDB(50, 2000): 100,000 prices
+}{
 	{"moving averages", `SELECT symbol, day, close,
 		avg(close) OVER (PARTITION BY symbol ORDER BY day ROWS 19 PRECEDING) AS ma20,
 		avg(close) OVER (PARTITION BY symbol ORDER BY day ROWS 49 PRECEDING) AS ma50,
 		avg(close) OVER (PARTITION BY symbol ORDER BY day ROWS 199 PRECEDING) AS ma200
-		FROM prices ORDER BY symbol, day`},
+		FROM prices ORDER BY symbol, day`, 6, 100000},
 	{"monthly performance", `WITH m AS (
 			SELECT symbol, substr(day, 1, 7) AS month, min(day) AS first, max(day) AS last
 			FROM prices GROUP BY symbol, month),
@@ -482,7 +485,7 @@ var analytic = []struct{ name, q string }{
 				percent_rank() OVER (PARTITION BY month ORDER BY ret) AS pct,
 				ntile(4) OVER (PARTITION BY month ORDER BY ret) AS quartile
 			FROM r)
-		SELECT * FROM ranked WHERE rnk <= 3 ORDER BY month, rnk`},
+		SELECT * FROM ranked WHERE rnk <= 3 ORDER BY month, rnk`, 7, 198},
 	{"pair correlation", `WITH ret AS (
 			SELECT symbol, day, close / lag(close) OVER (PARTITION BY symbol ORDER BY day) - 1 AS r
 			FROM prices WHERE symbol <= 'S009'),
@@ -492,7 +495,7 @@ var analytic = []struct{ name, q string }{
 			WHERE a.r IS NOT NULL AND b.r IS NOT NULL)
 		SELECT s1, s2, count(*) AS n,
 			(avg(x*y) - avg(x)*avg(y)) / (sqrt(avg(x*x) - avg(x)*avg(x)) * sqrt(avg(y*y) - avg(y)*avg(y))) AS corr
-		FROM p GROUP BY s1, s2 ORDER BY corr DESC`},
+		FROM p GROUP BY s1, s2 ORDER BY corr DESC`, 4, 45},
 	{"drawdowns", `WITH peak AS (
 			SELECT symbol, day, close,
 				max(close) OVER (PARTITION BY symbol ORDER BY day ROWS UNBOUNDED PRECEDING) AS peak
@@ -503,7 +506,7 @@ var analytic = []struct{ name, q string }{
 			FROM peak)
 		SELECT symbol, min(drawdown) AS max_drawdown, avg(drawdown) AS avg_drawdown,
 			sum(drawdown < -0.1) AS days_below_10pct, max(CASE WHEN worst = 1 THEN day END) AS worst_day
-		FROM dd GROUP BY symbol ORDER BY max_drawdown`},
+		FROM dd GROUP BY symbol ORDER BY max_drawdown`, 5, 50},
 	{"daily report", `SELECT day,
 			count(*) AS n, avg(close) AS avg_close, min(low) AS low, max(high) AS high, sum(volume) AS volume,
 			avg(close - open) AS avg_move, sum(close > open) AS up, sum(close < open) AS down,
@@ -520,20 +523,27 @@ var analytic = []struct{ name, q string }{
 			percent_rank() OVER (ORDER BY avg(close)) AS price_pct,
 			row_number() OVER w AS day_no,
 			lead(avg(close)) OVER w AS next_avg
-		FROM prices GROUP BY day WINDOW w AS (ORDER BY day) ORDER BY day`},
+		FROM prices GROUP BY day WINDOW w AS (ORDER BY day) ORDER BY day`, 24, 2000},
 }
 
 // TestAnalyticQueries runs each analytic query on 100,000 rows in a
-// worker of its own, and logs its time and the worker's peak memory.
+// worker of its own, checks the shape of its result, and logs its time
+// and the worker's peak memory. The time isn't checked (BenchmarkAnalytic
+// measures it): on a quiet machine a query and its worker's start take
+// 0.3–1.2 s, but a loaded one (go test -p 2 -short ./...) has taken over
+// 10 s, so the deadline only stops a query that hangs.
 func TestAnalyticQueries(t *testing.T) {
 	path := openDB(t, 50, 2000)
 	for _, a := range analytic {
 		p := newPool(t, path, Options{})
 		start := time.Now()
-		r, err := query(t, p, 10*time.Second, a.q)
+		r, err := query(t, p, time.Minute, a.q)
 		if err != nil {
 			t.Errorf("%s: %v", a.name, err)
 			continue
+		}
+		if len(r.Columns) != a.cols || r.Total != a.rows || r.Cut != (a.rows > 100) {
+			t.Errorf("%s: %d columns, %d rows, cut %v; want %d, %d", a.name, len(r.Columns), r.Total, r.Cut, a.cols, a.rows)
 		}
 		t.Logf("%-20s %2d columns, %6d rows, %v, peak %d MiB", a.name, len(r.Columns), r.Total,
 			time.Since(start).Round(time.Millisecond), p.peak()>>20)

@@ -388,8 +388,21 @@ func cteDoubling(n int) string {
 
 // TestAgentQueryPrepareCost: the review's queries that took 31 s and 3 s
 // to prepare, past the deadline, are refused at once by layer 1's budget.
+//
+// The wall-clock bounds hold on a quiet machine, with a margin of 100 and
+// 30 times, but a loaded one (go test -p 2 -short ./...) has missed one,
+// so they run only without -short. The work is checked either way: a
+// layer 1 refusal comes before SQLite sees the text, and the store gives
+// it without a worker, which the closed pool proves.
 func TestAgentQueryPrepareCost(t *testing.T) {
 	p, _ := openAgentProject(t, 1)
+	timed := !testing.Short()
+	live := p.workers
+	p.workers = sqlworker.New(p.Path(), sqlworker.Options{})
+	p.workers.Close() // a query that reaches a worker gets ErrClosed
+	// Put the live pool back even if the loop stops the test, so the
+	// project's cleanup closes it. The closed pool needs no second Close.
+	t.Cleanup(func() { p.workers = live })
 	for _, q := range []string{cteChain(8000), cteChain(150), cteDoubling(14), cteDoubling(16)} {
 		start := time.Now()
 		_, err := p.guardedQuery(context.Background(), q, nil, 10, 2*time.Second)
@@ -397,18 +410,29 @@ func TestAgentQueryPrepareCost(t *testing.T) {
 		if !errors.As(err, &re) || re.Layer != 1 {
 			t.Errorf("%.40s: %v, want layer 1", q, err)
 		}
-		if d := time.Since(start); d > 100*time.Millisecond {
+		if d := time.Since(start); timed && d > 100*time.Millisecond {
 			t.Errorf("%.40s: %v", q, d)
 		}
 	}
-	// What the budget lets through runs, well within a view's deadline.
-	for _, q := range []string{cteChain(100), cteDoubling(8)} {
+	p.workers = live
+	// What the budget lets through runs, well within a view's deadline,
+	// and gives the right answer. With -short the deadline is only there
+	// to stop a hang.
+	deadline := 2 * time.Second
+	if !timed {
+		deadline = time.Minute
+	}
+	for _, c := range []struct {
+		q    string
+		want int64
+	}{{cteChain(100), 1}, {cteDoubling(8), 256}} {
 		start := time.Now()
-		if _, err := p.guardedQuery(context.Background(), q, nil, 10, 2*time.Second); err != nil {
-			t.Errorf("%.40s: %v", q, err)
+		r, err := p.guardedQuery(context.Background(), c.q, nil, 10, deadline)
+		if err != nil || len(r.Values) != 1 || r.Values[0][0] != c.want {
+			t.Errorf("%.40s: %+v %v, want %d", c.q, r, err, c.want)
 		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("%.40s: %v", q, d)
+		if d := time.Since(start); timed && d > time.Second {
+			t.Errorf("%.40s: %v", c.q, d)
 		}
 	}
 }

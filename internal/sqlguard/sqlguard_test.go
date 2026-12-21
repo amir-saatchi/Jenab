@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // Real SQLite in t.TempDir(). The full SPIKE-007 cases run through
@@ -194,8 +194,51 @@ func cteNamed(n int, def, use string) string {
 	return b.String()
 }
 
+// maxPrepareAllocs bounds what SQLite allocates to prepare a query the
+// budget lets through. The dearest shape below makes about 26,000
+// allocations; cteDoubling(11), which the budget refuses, makes 70,000.
+// Each doubling level doubles the count, as it doubles the time. A SQLite
+// update that changes the counts fails here: check the shapes' times
+// again, then the bound.
+const maxPrepareAllocs = 50_000
+
+// prepareAllocs prepares q on c, and returns how many small allocations
+// SQLite made for it: its lookaside counters count each one, whether the
+// lookaside had room or not. The count is the same on every run, so it
+// measures the work of copying CTEs and subqueries, which is what makes
+// a prepare slow.
+func prepareAllocs(t *testing.T, c *sql.Conn, q string) int {
+	t.Helper()
+	ops := []sqlite.DBStatusOp{sqlite.DBStatusLookasideHit, sqlite.DBStatusLookasideMissSize, sqlite.DBStatusLookasideMissFull}
+	status := func(reset bool) (n int) {
+		err := c.Raw(func(dc any) error {
+			for _, op := range ops {
+				// These counts are in high, not current.
+				_, high, err := dc.(sqlite.DBStatus).Status(op, reset)
+				if err != nil {
+					return err
+				}
+				n += high
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	status(true)
+	if _, err := firstColumn(c, q); err != nil {
+		t.Fatalf("%.40s: %v", q, err)
+	}
+	return status(false)
+}
+
 // TestBudgetBoundsPrepare prepares the most expensive shapes the budget
 // lets through: none may take long, as the deadline can't stop a prepare.
+// The work is counted in SQLite's allocations. The time is checked only
+// without -short: it holds on a quiet machine, 25 times over, but a run
+// beside other packages' tests can miss a wall-clock bound.
 func TestBudgetBoundsPrepare(t *testing.T) {
 	_, c := openTest(t)
 	star := "WITH t AS (SELECT * FROM data WHERE val > 3) SELECT 1"
@@ -216,12 +259,17 @@ func TestBudgetBoundsPrepare(t *testing.T) {
 			t.Fatalf("%.40s: %v", q, err)
 		}
 		start := time.Now()
-		if _, err := firstColumn(c, q); err != nil {
-			t.Fatalf("%.40s: %v", q, err)
-		}
-		if d := time.Since(start); d > 300*time.Millisecond {
+		n := prepareAllocs(t, c, q)
+		if d := time.Since(start); !testing.Short() && d > 300*time.Millisecond {
 			t.Errorf("%.40s: prepared in %v", q, d)
 		}
+		if n == 0 || n > maxPrepareAllocs {
+			t.Errorf("%.40s: %d allocations, want 1 to %d", q, n, maxPrepareAllocs)
+		}
+	}
+	// The count follows the cost: a shape just past the budget makes more.
+	if n := prepareAllocs(t, c, cteDoubling(11)); n <= maxPrepareAllocs {
+		t.Errorf("cteDoubling(11): %d allocations, want over %d", n, maxPrepareAllocs)
 	}
 }
 
