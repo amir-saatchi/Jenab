@@ -37,33 +37,37 @@ var UsageRanges = []int{7, 30, 90}
 type Limit struct {
 	Label, Hint string
 	Min         int
+	Max         int // 0 for none
 	Get         func(*config.Settings) int
 	Set         func(*config.Settings, int)
 }
 
 // Limits are the limits, in the order the page shows them.
 var Limits = []Limit{
-	{"Parallel background LLM calls", "Chats count but never wait", 1,
+	{"Parallel background LLM calls", "Chats count but never wait", 1, 0,
 		func(s *config.Settings) int { return s.LLM.MaxParallelCalls },
 		func(s *config.Settings, v int) { s.LLM.MaxParallelCalls = v }},
-	{"Parallel pipeline runs", "", 1,
+	{"Parallel pipeline runs", "", 1, 0,
 		func(s *config.Settings) int { return s.Scheduler.MaxParallelRuns },
 		func(s *config.Settings, v int) { s.Scheduler.MaxParallelRuns = v }},
-	{"Background tasks per chat", "", 0,
+	{"Background tasks per chat", "", 0, 0,
 		func(s *config.Settings) int { return s.LLM.MaxBackgroundTasksPerChat },
 		func(s *config.Settings, v int) { s.LLM.MaxBackgroundTasksPerChat = v }},
-	{"Subagents at once per chat", "", 1,
+	{"Subagents at once per chat", "", 1, 0,
 		func(s *config.Settings) int { return s.LLM.MaxSubagentsPerChat },
 		func(s *config.Settings, v int) { s.LLM.MaxSubagentsPerChat = v }},
-	{"Requests per turn", "", 2,
+	{"Requests per turn", "", 2, 0,
 		func(s *config.Settings) int { return s.LLM.TurnMaxRequests },
 		func(s *config.Settings, v int) { s.LLM.TurnMaxRequests = v }},
-	{"Requests per app-started turn", "", 2,
+	{"Requests per app-started turn", "", 2, 0,
 		func(s *config.Settings) int { return s.LLM.SystemTurnMaxRequests },
 		func(s *config.Settings, v int) { s.LLM.SystemTurnMaxRequests = v }},
-	{"Tokens per app-started turn", "", 1000,
+	{"Tokens per app-started turn", "", 1000, 0,
 		func(s *config.Settings) int { return s.LLM.SystemTurnMaxTokens },
 		func(s *config.Settings, v int) { s.LLM.SystemTurnMaxTokens = v }},
+	{"Minutes per model answer", "An answer still streaming after this is cut", 1, config.MaxAnswerMinutes,
+		func(s *config.Settings) int { return s.LLM.AnswerMaxMinutes },
+		func(s *config.Settings, v int) { s.LLM.AnswerMaxMinutes = v }},
 }
 
 // ProviderLimit sets a provider's own background limit; nil takes it out,

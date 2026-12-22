@@ -143,6 +143,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-086](TASK-086-mcp-server-writes.md) | Jenab as an MCP server: writes with approval in the app, and the PhD tracker (8.12) | Task | Done | 3 |
 | [TASK-087](TASK-087-mcp-permission.md) | Other apps over MCP: one setting and a permission level (8.12) | Task | Done | 3 |
 | [TASK-088](TASK-088-match-columns.md) | Match columns: no duplicate items on re-runs (2.2, 8.1) | Task | Done | 3 |
+| [TASK-089](TASK-089-answer-time-limit.md) | The schema agent's hang on qwen4, and a time limit per answer (3.8) | Task | Done | 4 |
 
 ## Phase 1
 

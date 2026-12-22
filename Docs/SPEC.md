@@ -582,7 +582,9 @@ The orchestrator owns the agent loop. LLM providers are reached behind Jenab's o
   - When an API with a JSON mode rejects the schema (400 or 422 before anything streams), the request is sent once more without it, unless the provider was paused in between. If that one is taken, the schema is dropped for that connection, model, use of tools and schema, until the connection's kind or base URL changes or the app restarts. A cancel or any other error never does this, and a kind that ignores the schema is never sent twice.
 - **Broken tool calls** (TASK-003, TASK-007): a complete stream whose tool-call arguments are not a JSON object (invalid JSON, or `null`, an array, a string) gives a normal call, with the raw text kept and `{}` as its arguments, so every API takes it back. The call is not run; its result gives the parser's error and asks for the call again (8.3). This is the same for every model.
 - **Tool-call IDs** (TASK-007): a call the provider sends without an ID gets a new random one, so no two calls in a chat share an ID. Each API kind maps a stored ID it can't take to a hash of the ID, the same in every request: Anthropic takes only `^[a-zA-Z0-9_-]+$`, Chat Completions at most 40 characters. An ID that fits is sent as it came, since some models read their own IDs. So a chat can move to another provider.
-- **Timeouts:** a request fails as stalled if its first event doesn't arrive within 2 minutes (10 minutes for Ollama), or if 60 s pass between two events. There is no limit on the whole answer, so long answers are fine. Starting values, tuned with the benchmark.
+- **Timeouts:** a request fails as stalled if its first event doesn't arrive within 2 minutes (10 minutes for Ollama), or if 60 s pass between two events. Starting values, tuned with the benchmark.
+  - **Time limit per answer** (TASK-089): an answer may stream for at most `llm.answer_max_minutes` (default 20, from 1 to 1,440; 7.6) from its first event. One still streaming then is cut: some models never stop, for example by adding tool calls without end, and events keep coming, so the stall timeouts can't catch it. The wait for the first event doesn't count, nor does time the caller spends on events, as for the stall timeouts. The limit is the same for every model.
+  - A cut answer is a `transport` error that no caller tries again: the turn stops with a notice that offers *Retry*, a subagent's call fails with an error its parent reads, a pipeline step fails at once whatever its `retry`, and *Refresh memory* fails with its chip. Nothing of the cut answer is stored, and none of its tool calls run.
   - Data a backend keeps until a part is finished, such as tool-call arguments, sends a heartbeat event at most once a second. It counts as an event, so a long tool call doesn't stall, and it moves the turn's last activity in the runtime panel (TASK-006).
   - Ollama sends nothing while it writes a tool call and then the whole call (Ollama Cloud: 1,554 tokens in 7 s, 2026-10-11). So a call after text must be written within 60 s, about 600 tokens at 10 tokens a second; a call that is the first thing in the answer has the 10 minutes.
 - **Message shapes:**
@@ -607,7 +609,7 @@ The orchestrator owns the agent loop. LLM providers are reached behind Jenab's o
     |---|---|---|
     | `rate_limited` | 429 "too many requests" | Wait, then retry |
     | `overloaded` | 503, Anthropic's 529 | Wait, then retry |
-    | `transport` | lost connection, a cut-off or stalled stream | Wait, then retry |
+    | `transport` | lost connection, a cut-off or stalled stream | Wait, then retry; no retry for an answer cut at its time limit |
     | `quota` | daily quota or credit used up, often sent as a 429 | No retry: the model stops until the user acts |
     | `too_large` | 413, or a 400 that says the context is exceeded (Anthropic "prompt is too long", OpenAI `context_length_exceeded`, Gemini "exceeds the maximum number of tokens"), also inside a stream | No retry as is: the context is shrunk |
     | `request` | 400, 401, 403, 404 | No retry: the error is shown |
@@ -1686,6 +1688,7 @@ llm:
   turn_max_requests: 25               # model requests per user turn (8.3)
   system_turn_max_requests: 8         # model requests per turn the app starts (8.3)
   system_turn_max_tokens: 20000       # token cap for turns started by a finish notice (8.3)
+  answer_max_minutes: 20              # longest one model answer may stream, 1 to 1440 (3.8)
 ```
 
 - **Chat calls never wait for a slot.** A turn the user started, including its foreground subagents, sends its calls at once, so a busy app never freezes a chat. These calls count as in use, so background work gets fewer slots while chats are busy. There are few of them, since each turn starts with a message the user sends.

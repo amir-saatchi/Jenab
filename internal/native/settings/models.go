@@ -397,7 +397,7 @@ func (s *Screen) limits(c *kit.Context, set config.Settings) {
 							kit.Hint(c, l.Hint)
 						}
 					})
-					n := kit.NumberInput(c, &v, l.Label, kit.NumberSpec{Min: l.Min})
+					n := kit.NumberInput(c, &v, l.Label, kit.NumberSpec{Min: l.Min, Max: l.Max})
 					if n.Committed && n.Value != nil {
 						nv := *n.Value
 						s.wait(s.st.Settings.Edit(func(c *config.Settings) { l.Set(c, nv) }), func(err error) {

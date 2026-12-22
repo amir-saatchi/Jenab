@@ -60,10 +60,18 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
-// Retryable reports whether the caller may try the same request again.
+// Retryable reports whether the caller may try the same request again. An
+// answer cut at its time limit (ErrTooLong) is not tried again: it would
+// most likely take as long, every time.
 func (e *Error) Retryable() bool {
+	if errors.Is(e.Err, ErrTooLong) {
+		return false
+	}
 	return e.Kind == RateLimited || e.Kind == Overloaded || e.Kind == Transport
 }
+
+// TooLong reports whether err is an answer cut at its time limit.
+func TooLong(err error) bool { return errors.Is(err, ErrTooLong) }
 
 // maxRetryAfter caps the provider's own wait. A longer wait is treated as a
 // quota: the model stops until the user acts (SPEC 3.8). A starting value.

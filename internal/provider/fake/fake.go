@@ -16,7 +16,10 @@ import (
 // Reply is one scripted answer.
 type Reply struct {
 	// Wait is how long each event takes to arrive.
-	Wait   time.Duration
+	Wait time.Duration
+	// First, if set, is how long the first event takes instead, such as
+	// a local model's queue.
+	First  time.Duration
 	Events []provider.Event
 	// Err, if set, follows the events.
 	Err error
@@ -78,8 +81,12 @@ func (p *Provider) next(req provider.Request) Reply {
 func (p *Provider) Stream(ctx context.Context, req provider.Request) iter.Seq2[provider.Event, error] {
 	r := p.next(req)
 	return func(yield func(provider.Event, error) bool) {
-		for _, ev := range r.Events {
-			if err := sleep(ctx, r.Wait); err != nil {
+		for i, ev := range r.Events {
+			wait := r.Wait
+			if i == 0 && r.First > 0 {
+				wait = r.First
+			}
+			if err := sleep(ctx, wait); err != nil {
 				yield(provider.Event{}, provider.TransportError("fake", "cancelled", err))
 				return
 			}

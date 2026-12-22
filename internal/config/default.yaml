@@ -21,6 +21,7 @@ llm:
   turn_max_requests: 25               # model requests per user turn
   system_turn_max_requests: 8         # model requests per turn the app starts
   system_turn_max_tokens: 20000       # token cap for turns started by a finish notice
+  answer_max_minutes: 20              # one model answer is cut if it still streams after this; at most 1440, a day
   models: {}                          # aliases such as default and fast; set when a provider is connected
   providers: {}                       # connected providers; set in Settings → Models, keys stay in the keychain
 

@@ -44,6 +44,11 @@ type Settings struct {
 	MCPOff []string `yaml:"mcp_off" json:"mcp_off"`
 }
 
+// MaxAnswerMinutes is the most llm.answer_max_minutes takes, a day: no
+// answer streams that long, and a value far above it would overflow a
+// time.Duration.
+const MaxAnswerMinutes = 24 * 60
+
 // The values of mcp and mcp_ask (SPEC 8.12).
 const (
 	MCPModeOff    = "off"
@@ -77,14 +82,18 @@ type ContextSettings struct {
 // LLMSettings are the limits for model calls (SPEC 7.6, 8.3) and the model
 // aliases (SPEC 3.9).
 type LLMSettings struct {
-	MaxParallelCalls          int               `yaml:"max_parallel_calls" json:"max_parallel_calls"`                   // background calls; chats never wait
-	ProviderMaxParallelCalls  map[string]int    `yaml:"provider_max_parallel_calls" json:"provider_max_parallel_calls"` // provider name → background calls; a local Ollama defaults to 1
-	MaxBackgroundTasksPerChat int               `yaml:"max_background_tasks_per_chat" json:"max_background_tasks_per_chat"`
-	MaxSubagentsPerChat       int               `yaml:"max_subagents_per_chat" json:"max_subagents_per_chat"`
-	TurnMaxRequests           int               `yaml:"turn_max_requests" json:"turn_max_requests"`
-	SystemTurnMaxRequests     int               `yaml:"system_turn_max_requests" json:"system_turn_max_requests"`
-	SystemTurnMaxTokens       int               `yaml:"system_turn_max_tokens" json:"system_turn_max_tokens"`
-	Models                    map[string]string `yaml:"models" json:"models"` // alias → model, e.g. "default"
+	MaxParallelCalls          int            `yaml:"max_parallel_calls" json:"max_parallel_calls"`                   // background calls; chats never wait
+	ProviderMaxParallelCalls  map[string]int `yaml:"provider_max_parallel_calls" json:"provider_max_parallel_calls"` // provider name → background calls; a local Ollama defaults to 1
+	MaxBackgroundTasksPerChat int            `yaml:"max_background_tasks_per_chat" json:"max_background_tasks_per_chat"`
+	MaxSubagentsPerChat       int            `yaml:"max_subagents_per_chat" json:"max_subagents_per_chat"`
+	TurnMaxRequests           int            `yaml:"turn_max_requests" json:"turn_max_requests"`
+	SystemTurnMaxRequests     int            `yaml:"system_turn_max_requests" json:"system_turn_max_requests"`
+	SystemTurnMaxTokens       int            `yaml:"system_turn_max_tokens" json:"system_turn_max_tokens"`
+	// AnswerMaxMinutes is how long one model answer may stream, from its
+	// first event, before it is cut (SPEC 3.8, TASK-089): 1 to
+	// MaxAnswerMinutes.
+	AnswerMaxMinutes int               `yaml:"answer_max_minutes" json:"answer_max_minutes"`
+	Models           map[string]string `yaml:"models" json:"models"` // alias → model, e.g. "default"
 	// Providers are the connected providers by name, e.g. "gemini" or
 	// "zai". Their keys are in the OS keychain as "provider:<name>".
 	Providers map[string]ProviderSettings `yaml:"providers" json:"providers"`
@@ -416,6 +425,13 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 			*v = def
 		}
 	}
+	between := func(path string, v *int, min, max, def int) {
+		atLeast(path, v, min, def)
+		if *v > max {
+			bad(path, fmt.Sprintf("%d is above %d", *v, max))
+			*v = def
+		}
+	}
 	oneOf := func(path string, v *string, def string, allowed ...string) {
 		if !slices.Contains(allowed, *v) {
 			bad(path, fmt.Sprintf("%q is not one of %s", *v, strings.Join(allowed, ", ")))
@@ -452,6 +468,7 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 	atLeast("llm.turn_max_requests", &l.TurnMaxRequests, 2, dl.TurnMaxRequests) // the last request has no tools (8.3)
 	atLeast("llm.system_turn_max_requests", &l.SystemTurnMaxRequests, 2, dl.SystemTurnMaxRequests)
 	atLeast("llm.system_turn_max_tokens", &l.SystemTurnMaxTokens, 1000, dl.SystemTurnMaxTokens)
+	between("llm.answer_max_minutes", &l.AnswerMaxMinutes, 1, MaxAnswerMinutes, dl.AnswerMaxMinutes)
 	if l.Models == nil {
 		l.Models = map[string]string{}
 	}

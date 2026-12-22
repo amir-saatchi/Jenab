@@ -21,29 +21,31 @@ func TestReadNumber(t *testing.T) {
 	}
 	cases := []struct {
 		text, shown string
-		min         int
-		optional    bool
+		spec        NumberSpec
 		want        any
 	}{
-		{" 4 ", "4", 1, false, "same"},
-		{"8", "4", 1, false, 8},
-		{"0", "4", 1, false, "bad"},
-		{"0", "4", 0, false, 0},
-		{"2.5", "4", 1, false, "bad"},
-		{"", "4", 0, false, "bad"}, // empty is no zero
-		{"", "4", 1, true, "nil"},
-		{"", "", 1, true, "same"},
+		{" 4 ", "4", NumberSpec{Min: 1}, "same"},
+		{"8", "4", NumberSpec{Min: 1}, 8},
+		{"0", "4", NumberSpec{Min: 1}, "bad"},
+		{"0", "4", NumberSpec{Min: 0}, 0},
+		{"2.5", "4", NumberSpec{Min: 1}, "bad"},
+		{"", "4", NumberSpec{Min: 0}, "bad"}, // empty is no zero
+		{"", "4", NumberSpec{Min: 1, Optional: true}, "nil"},
+		{"", "", NumberSpec{Min: 1, Optional: true}, "same"},
+		{"1440", "20", NumberSpec{Min: 1, Max: 1440}, 1440},
+		{"1441", "20", NumberSpec{Min: 1, Max: 1440}, "bad"},
+		{"99999999999999999999", "20", NumberSpec{Min: 1}, "bad"}, // no int
 		// Persian and Arabic digits are the same numbers (TASK-069).
-		{"۴", "4", 1, false, "same"},
-		{"۱۲", "4", 1, false, 12},
-		{"١٢", "4", 1, false, 12},
-		{" ۱2 ", "4", 1, false, 12},
-		{"۰", "4", 1, false, "bad"},
-		{"۱٫۵", "4", 1, false, "bad"},
+		{"۴", "4", NumberSpec{Min: 1}, "same"},
+		{"۱۲", "4", NumberSpec{Min: 1}, 12},
+		{"١٢", "4", NumberSpec{Min: 1}, 12},
+		{" ۱2 ", "4", NumberSpec{Min: 1}, 12},
+		{"۰", "4", NumberSpec{Min: 1}, "bad"},
+		{"۱٫۵", "4", NumberSpec{Min: 1}, "bad"},
 	}
 	for _, tc := range cases {
-		if got := val(ReadNumber(tc.text, tc.shown, tc.min, tc.optional)); got != tc.want {
-			t.Errorf("ReadNumber(%q, %q, %d, %v) = %v, want %v", tc.text, tc.shown, tc.min, tc.optional, got, tc.want)
+		if got := val(ReadNumber(tc.text, tc.shown, tc.spec)); got != tc.want {
+			t.Errorf("ReadNumber(%q, %q, %+v) = %v, want %v", tc.text, tc.shown, tc.spec, got, tc.want)
 		}
 	}
 }
@@ -131,6 +133,36 @@ func TestNumberInput(t *testing.T) {
 		tt.Frame()
 		if !Shows(tt, "3") || last.st.bad != "Not saved" {
 			t.Errorf("a failed save shows %q, marked %q", tt.Texts(), last.st.bad)
+		}
+	})
+}
+
+// A value above the most goes back too, and the mark names both ends.
+func TestNumberInputMax(t *testing.T) {
+	twenty := 20
+	var commits []int
+	var last Number
+	view := func(c *Context) {
+		between(c, func() {
+			last = NumberInput(c, &twenty, "Minutes", NumberSpec{Min: 1, Max: 1440})
+			if last.Committed {
+				commits = append(commits, *last.Value)
+			}
+		})
+	}
+	themes(t, view, func(t *testing.T, tt *ui.Tester) {
+		commits = nil
+		tt.Frame()
+		tabTo(t, tt, "Minutes")
+		tt.Key(ui.Ctrl, ui.KeyA)
+		tt.Type("200000000")
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if len(commits) != 0 || !Shows(tt, "20") {
+			t.Errorf("committed %v, the field shows %q", commits, tt.Texts())
+		}
+		if last.st.bad != "From 1 to 1440" {
+			t.Errorf("the field is marked %q", last.st.bad)
 		}
 	})
 }

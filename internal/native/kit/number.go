@@ -13,7 +13,7 @@ type NumberRead int
 const (
 	// NumberSame is the value shown: nothing to save.
 	NumberSame NumberRead = iota
-	// NumberBad is no whole number, or one below the least.
+	// NumberBad is no whole number, or one the spec does not take.
 	NumberBad
 	// NumberNew is a value to save.
 	NumberNew
@@ -21,21 +21,21 @@ const (
 
 // ReadNumber reads what was typed in a whole-number field that shows
 // shown (the old frontend's readNumber): the same, bad (not a whole
-// number, or below min), or the value to save. With optional, an empty
+// number, or outside spec), or the value to save. With Optional, an empty
 // field is nil. Persian (۱۲) and Arabic (١٢) digits read as 0 to 9.
-func ReadNumber(text, shown string, min int, optional bool) (NumberRead, *int) {
+func ReadNumber(text, shown string, spec NumberSpec) (NumberRead, *int) {
 	t := latinDigits(strings.TrimSpace(text))
 	switch {
 	case t == shown:
 		return NumberSame, nil
 	case t == "":
-		if optional {
+		if spec.Optional {
 			return NumberNew, nil
 		}
 		return NumberBad, nil
 	}
 	n, err := strconv.Atoi(t)
-	if err != nil || n < min {
+	if err != nil || n < spec.Min || spec.Max > 0 && n > spec.Max {
 		return NumberBad, nil
 	}
 	return NumberNew, &n
@@ -78,17 +78,27 @@ type numberState struct {
 	sends   int
 }
 
-// NumberSpec is what a number field takes: the least value, and whether
-// it may be left empty (Optional) to use a default.
+// NumberSpec is what a number field takes: the least value, the most (0
+// for no such limit), and whether it may be left empty (Optional) to use
+// a default.
 type NumberSpec struct {
-	Min      int
+	Min, Max int
 	Optional bool
+}
+
+// hint is what a field says that got a value it doesn't take.
+func (s NumberSpec) hint() string {
+	if s.Max > 0 {
+		return "From " + strconv.Itoa(s.Min) + " to " + strconv.Itoa(s.Max)
+	}
+	return "At least " + strconv.Itoa(s.Min)
 }
 
 // NumberInput edits a whole number, value (nil for none), as Settings'
 // number input: it commits on Enter or as the focus leaves it, and
-// Escape puts the value back. A value below the least goes back, and the
-// field is marked "At least N" until the next commit. label names it.
+// Escape puts the value back. A value spec doesn't take goes back, and the
+// field is marked "At least N", or "From N to M", until the next commit.
+// label names it.
 func NumberInput(c *Context, value *int, label string, spec NumberSpec) Number {
 	shown := numberText(value)
 	box := ui.Box(c)
@@ -108,9 +118,9 @@ func NumberInput(c *Context, value *int, label string, spec NumberSpec) Number {
 			return true
 		})
 		if in.Submitted() || in.FocusLeft() {
-			switch r, v := ReadNumber(st.text, st.shown, spec.Min, spec.Optional); r {
+			switch r, v := ReadNumber(st.text, st.shown, spec); r {
 			case NumberBad:
-				st.bad, st.text = "At least "+strconv.Itoa(spec.Min), st.shown
+				st.bad, st.text = spec.hint(), st.shown
 			case NumberNew:
 				st.bad = ""
 				if sent := numberText(v); !st.sending || sent != st.sent {

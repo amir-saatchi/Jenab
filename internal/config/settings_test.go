@@ -114,6 +114,7 @@ context:
   turn_trim_ratio: 1.5
 llm:
   turn_max_requests: 1
+  answer_max_minutes: 0
 approvals:
   default_level: yolo
 updates:
@@ -132,13 +133,46 @@ updates:
 			t.Errorf("problem without the fallback note: %v", p)
 		}
 	}
-	for _, l := range []int{1, 3, 4, 5, 7, 9, 11} {
+	for _, l := range []int{1, 3, 4, 5, 7, 8, 10, 12} {
 		if !lines[l] {
 			t.Errorf("no problem for line %d; got %v", l, probs)
 		}
 	}
-	if len(probs) != 7 {
-		t.Errorf("got %d problems, want 7: %v", len(probs), probs)
+	if len(probs) != 8 {
+		t.Errorf("got %d problems, want 8: %v", len(probs), probs)
+	}
+}
+
+// llm.answer_max_minutes has a maximum: a huge value, meant as no limit,
+// would overflow a time.Duration (TASK-089).
+func TestLoadAnswerMaxMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+		msg   string // "" for no problem
+	}{
+		{"1", 1, ""},
+		{"1440", MaxAnswerMinutes, ""},
+		{"1441", 20, "1441 is above 1440; the default is used"},
+		{"200000000", 20, "200000000 is above 1440; the default is used"},
+		{"-5", 20, "-5 is below 1; the default is used"},
+	} {
+		s, probs, err := LoadSettings(writeConfig(t, "llm:\n  answer_max_minutes: "+tc.value+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.LLM.AnswerMaxMinutes != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.value, s.LLM.AnswerMaxMinutes, tc.want)
+		}
+		if tc.msg == "" {
+			if len(probs) != 0 {
+				t.Errorf("%s: problems = %v", tc.value, probs)
+			}
+			continue
+		}
+		if len(probs) != 1 || probs[0].Path != "llm.answer_max_minutes" || probs[0].Line != 2 || probs[0].Msg != tc.msg {
+			t.Errorf("%s: problems = %v, want %q", tc.value, probs, tc.msg)
+		}
 	}
 }
 

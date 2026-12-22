@@ -204,3 +204,28 @@ func TestContextSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswerMax(t *testing.T) {
+	ctx, err := contextSettings("history_max_turns=12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := withAnswerMax(ctx, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := config.Defaults()
+	set(&c)
+	if c.LLM.AnswerMaxMinutes != 5 || c.Context.HistoryMaxTurns != 12 {
+		t.Errorf("answer_max_minutes %d, history_max_turns %d", c.LLM.AnswerMaxMinutes, c.Context.HistoryMaxTurns)
+	}
+	if set, err := withAnswerMax(nil, 0); set != nil || err != nil {
+		t.Errorf("0: %v", err)
+	}
+	if _, err := withAnswerMax(nil, -1); err == nil {
+		t.Error("took -1")
+	}
+	if _, err := withAnswerMax(nil, config.MaxAnswerMinutes+1); err == nil {
+		t.Error("took more than the setting's maximum")
+	}
+}

@@ -320,6 +320,9 @@ func TestPagesProblemsAndMoves(t *testing.T) {
 		if l.Get(&s) != l.Min+5 {
 			t.Errorf("%s does not round-trip", l.Label)
 		}
+		if l.Label == "Minutes per model answer" && l.Max != config.MaxAnswerMinutes {
+			t.Errorf("%s takes up to %d, config.yaml up to %d", l.Label, l.Max, config.MaxAnswerMinutes)
+		}
 	}
 }
 

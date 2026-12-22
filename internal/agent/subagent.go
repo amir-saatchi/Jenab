@@ -263,7 +263,11 @@ func (sr *subRun) ask(ctx context.Context, req provider.Request) (chat.Message, 
 // failed is a provider error the parent can read and decide on: wait, try
 // again, or do the work itself (8.3).
 func (sr *subRun) failed(pe *provider.Error) error {
-	msg := fmt.Sprintf("the %s stopped on an error from %s (%s)", sr.s.Name, pe.Provider, kindText(pe.Kind))
+	why := kindText(pe.Kind)
+	if provider.TooLong(pe) {
+		why = "its answer ran past the time limit"
+	}
+	msg := fmt.Sprintf("the %s stopped on an error from %s (%s)", sr.s.Name, pe.Provider, why)
 	if pe.RetryAfter > 0 {
 		msg += fmt.Sprintf(", retry after %d s", int(pe.RetryAfter.Round(time.Second)/time.Second))
 	}

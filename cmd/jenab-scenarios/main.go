@@ -189,6 +189,7 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 		harness    = fs.String("harness", "", "P2-13: harnesses to run each scenario in, comma-separated: jenab, plain (a plain chat harness); the report shows them side by side")
 		ctxFlag    = fs.String("context", "", "context settings over the sets', as key=value, comma-separated, such as history_max_turns=12,history_min_turns=4 (P2-13's tuning)")
 		usageLog   = fs.String("usage-log", "", "a JSONL file that gets every provider request's tokens: input, cache read and write, output and thinking; each set's totals are printed too")
+		answerMax  = fs.Int("answer-max-minutes", 0, "TASK-089: llm.answer_max_minutes for the runs, the longest one model answer may stream; 0 keeps the sets' or the app's default. Below -timeout, a runaway answer ends as a provider error the agent sees, not as a broken run")
 		examples   = fs.Bool("examples", false, "SPIKE-046: keep each request and its answer as training examples, <scenario>_r<rep>.examples.jsonl beside the transcript; jenab-scenarios export gathers them")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -248,6 +249,9 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 	}
 	override, err := contextSettings(*ctxFlag)
 	if err != nil {
+		return err
+	}
+	if override, err = withAnswerMax(override, *answerMax); err != nil {
 		return err
 	}
 	models, script, err := pick(split(*modelList), *modelsFile, *envFile)
@@ -590,6 +594,25 @@ func firstUser(ms []chat.Message) string {
 		return fmt.Sprintf("%08x", h.Sum32())
 	}
 	return ""
+}
+
+// withAnswerMax adds -answer-max-minutes to the settings override; 0 adds
+// nothing.
+func withAnswerMax(override func(*config.Settings), minutes int) (func(*config.Settings), error) {
+	switch {
+	case minutes < 0:
+		return nil, fmt.Errorf("-answer-max-minutes: %d is below 0", minutes)
+	case minutes > config.MaxAnswerMinutes:
+		return nil, fmt.Errorf("-answer-max-minutes: %d is above %d", minutes, config.MaxAnswerMinutes)
+	case minutes == 0:
+		return override, nil
+	}
+	return func(set *config.Settings) {
+		if override != nil {
+			override(set)
+		}
+		set.LLM.AnswerMaxMinutes = minutes
+	}, nil
 }
 
 // contextSettings reads -context: config.yaml's context keys as

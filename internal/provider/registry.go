@@ -33,6 +33,22 @@ const (
 	Between          = 60 * time.Second
 )
 
+// MaxAnswer is how long one answer may stream, from its first event to its
+// end, when the settings give no llm.answer_max_minutes (TASK-089). A
+// stream that keeps sending but never ends is cut then: the stall timeouts
+// never fire on it. Like them, it counts the provider's time only, not
+// the caller's. 20 minutes is 32,000 output tokens, Anthropic's default
+// cap, at 27 tokens a second.
+const MaxAnswer = 20 * time.Minute
+
+// ErrTooLong is the cause of an answer cut at its time limit. Its error is
+// of kind Transport, and not Retryable: the same request would most likely
+// run as long again.
+var ErrTooLong = errors.New("the answer took longer than its time limit")
+
+// errStalled is the cause of a stream cut by the stall timeouts.
+var errStalled = errors.New("the stream stalled")
+
 // raiseAfter is how many calls in a row must succeed before a halved
 // background limit goes up by one (SPEC 3.8).
 const raiseAfter = 20
@@ -486,30 +502,46 @@ func (r *Registry) attempt(ctx context.Context, c *conn, b Provider, req Request
 		first = FirstEventOllama
 	}
 	// The watchdog cancels the request when the provider is silent too
-	// long. It is stopped while the caller handles an event, so a slow
-	// caller never looks like a stalled provider.
+	// long, or when the answer streams past its time limit, counted from
+	// its first event. It is stopped while the caller handles an event, so
+	// a slow caller never looks like a stalled provider, nor uses up the
+	// answer's time.
+	maxAns := r.maxAnswer()
 	var mu sync.Mutex
-	window, stalled := first, false
+	window, fired, overtime := first, false, false
 	timer := time.AfterFunc(first, func() {
 		mu.Lock()
-		stalled = true
+		fired = true
 		mu.Unlock()
 		cancel()
 	})
 	defer timer.Stop()
-	stallErr := func(err error) error {
+	left := maxAns        // the answer's time left, once it has begun
+	var resumed time.Time // when the watchdog last started after the first event
+	// The errors don't wrap the backend's, which holds the watchdog's
+	// cancel: a caller would take it for its own (TASK-089).
+	stallErr := func() error {
 		mu.Lock()
 		defer mu.Unlock()
-		if !stalled {
+		switch {
+		case !fired:
 			return nil
+		case overtime:
+			return TransportError(c.name, fmt.Sprintf("the answer was cut: it was still streaming after %s", maxAns), ErrTooLong)
 		}
-		return TransportError(c.name, fmt.Sprintf("the stream stalled: no event for %s", window), err)
+		return TransportError(c.name, fmt.Sprintf("the stream stalled: no event for %s", window), errStalled)
 	}
 
 	for ev, err := range b.Stream(ictx, req) {
-		timer.Stop()
+		// Stop is false once the watchdog has fired, even if its function
+		// has yet to run. The request is over then, whatever still arrives,
+		// and window and overtime must keep saying why.
+		expired := !timer.Stop()
+		if !resumed.IsZero() {
+			left -= time.Since(resumed)
+		}
 		if err != nil {
-			if serr := stallErr(err); serr != nil {
+			if serr := stallErr(); serr != nil {
 				err = serr
 			} else if ctx.Err() != nil {
 				err = ctx.Err() // the caller cancelled: not the provider's fault
@@ -529,18 +561,38 @@ func (r *Registry) attempt(ctx context.Context, c *conn, b Provider, req Request
 		if !yield(ev, nil) {
 			return true, nil
 		}
+		if expired {
+			continue
+		}
 		mu.Lock()
-		window = Between
+		window, overtime = Between, false
+		if left <= Between {
+			window, overtime = max(left, 0), true
+		}
+		d := window
 		mu.Unlock()
-		timer.Reset(Between)
+		resumed = time.Now()
+		timer.Reset(d)
 	}
-	if serr := stallErr(ErrCutOff); serr != nil {
+	if serr := stallErr(); serr != nil {
 		return started, serr
 	}
 	if ctx.Err() != nil {
 		return started, ctx.Err()
 	}
 	return started, TransportError(c.name, "the stream ended without a done event", ErrCutOff)
+}
+
+// maxAnswer is how long one answer may stream: llm.answer_max_minutes,
+// or MaxAnswer. The setting is held to its maximum here too, since not
+// every caller of Apply takes its settings from config.yaml.
+func (r *Registry) maxAnswer() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m := r.settings.AnswerMaxMinutes; m > 0 {
+		return time.Duration(min(m, config.MaxAnswerMinutes)) * time.Minute
+	}
+	return MaxAnswer
 }
 
 // failed records err against c and returns it, redacted, as an *Error

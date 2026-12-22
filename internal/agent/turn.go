@@ -887,6 +887,9 @@ func failure(err error, t *turn) string {
 	}
 	var pe *provider.Error
 	if errors.As(err, &pe) {
+		if provider.TooLong(pe) {
+			return fmt.Sprintf("[the turn stopped: %s: %s. Use Retry to try again, or pick another model.]", pe.Provider, short(pe.Message))
+		}
 		switch pe.Kind {
 		case provider.Quota:
 			return fmt.Sprintf("[the turn stopped: %s says the quota or credit is used up: %s. Add credit, or pick another model for this chat.]", pe.Provider, short(pe.Message))

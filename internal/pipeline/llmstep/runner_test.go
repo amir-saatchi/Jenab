@@ -356,6 +356,17 @@ steps:
 			t.Errorf("run %+v\nsteps %+v", row, steps)
 		}
 	})
+	t.Run("answer too long", func(t *testing.T) {
+		// An answer cut at its time limit (TASK-089) would most likely run
+		// as long again: the step fails at once, whatever its retry.
+		reg, fp, _ := newModels(t, 2, fake.Fail(provider.TransportError("p", "the answer was cut: it was still streaming after 20m0s", provider.ErrTooLong)))
+		e := newEnv(t, reg)
+		e.save(src)
+		row, steps := e.run("news")
+		if row.Status != store.RunFailed || steps[0].Attempts != 1 || !strings.Contains(steps[0].Error, "still streaming") || len(fp.Calls()) != 1 {
+			t.Errorf("run %+v\nsteps %+v", row, steps)
+		}
+	})
 	t.Run("rate limited", func(t *testing.T) {
 		reg, fp, _ := newModels(t, 2, fake.Fail(&provider.Error{Kind: provider.RateLimited, Status: 429, RetryAfter: time.Millisecond}),
 			answer(`{"chosen":[{"index":1}]}`, 40, 4))
