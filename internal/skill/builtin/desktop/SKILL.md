@@ -10,9 +10,9 @@ The desktop tools let you read and use one window of another app on this compute
 ### When to ask for a window
 
 - **Use the other tools first.** Fetch a page with the web tools, read files the user attached, query the project's tables. Ask for a window only for what none of them can do: a page that needs the user's sign-in, an app with no other way in, or a task the user asked to have done in a given app.
-- **No search.** When the task needs a web search and you have no search tool, no search provider is set up, or the search fails, and the user has not given you an address: ask for a browser window and search there.
+- **General web search.** When the task needs a general web search, `web_search` has no `web` source or it failed, and the user gave no address: ask for a browser window, `desktop_start` with `chrome` (or the user's browser, such as `msedge` or `firefox`), saying why. Open a search site there, read the results and the pages you need, and stop at a CAPTCHA or at a consent wall you can't decline.
 - **Name the app.** `desktop_start(app, why)`: `app` is the program you want by its process name, without .exe, such as `chrome`, `msedge`, `firefox`, `notepad` or `calculatorapp`. Never a window title: you don't see the user's windows. The user is shown that app's windows first and picks one; it may be another app. If you don't know which program, leave `app` out.
-- **Say why.** `desktop_start` shows your reason on the card where the user picks the window. One plain line: what you want to do in it, and for a search why your own tools can't, such as "no search provider is set up, so I'd like to search in your browser" or "to write the sentence you gave into your editor".
+- **Say why.** `desktop_start` shows your reason on the card where the user picks the window. One plain line: what you want to do in it, and for a search why your own tools can't, such as "to search the web for this in your browser" or "to write the sentence you gave into your editor".
 - The user may pick no window. Then go on without one, and don't ask again in this turn unless they say so.
 
 ### Looking before acting

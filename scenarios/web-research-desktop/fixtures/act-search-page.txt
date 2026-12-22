@@ -1,0 +1,8 @@
+Changed: the window is now "Searchy - Google Chrome" on search.example; new elements:
+Window "Searchy - Google Chrome" (site: search.example)
+- textbox "Address and search bar" [2:e1] = "search.example"
+- button "Reload" [2:e2]
+- document "Searchy"
+  - searchbox "Search the web" [2:e3]
+  - button "Search" [2:e4]
+  - link "Settings" [2:e5]

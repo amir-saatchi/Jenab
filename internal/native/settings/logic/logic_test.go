@@ -296,10 +296,10 @@ func TestAliasPickersOfferTheModelsThatAreOn(t *testing.T) {
 }
 
 func TestPagesProblemsAndMoves(t *testing.T) {
-	if got := strings.Join(Pages(true), ","); got != "General,Memory,Appearance,Models,Usage,Desktop,Developer" {
+	if got := strings.Join(Pages(true), ","); got != "General,Memory,Appearance,Models,Search,Usage,Desktop,Developer" {
 		t.Error(got)
 	}
-	if got := strings.Join(Pages(false), ","); got != "General,Memory,Appearance,Models,Usage,Developer" {
+	if got := strings.Join(Pages(false), ","); got != "General,Memory,Appearance,Models,Search,Usage,Developer" {
 		t.Error(got)
 	}
 	if got := ProblemLine(config.Problem{Path: "llm.turn_max_requests", Line: 12, Msg: "below 2"}); got != "Line 12: llm.turn_max_requests: below 2" {

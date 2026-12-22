@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/secret"
 	"github.com/amir-saatchi/jenab/internal/store"
+	"github.com/amir-saatchi/jenab/internal/web"
 )
 
 // Settings holds the user settings while the app runs. Readers get the
@@ -21,6 +24,7 @@ import (
 // folder, which takes a restart.
 type Settings struct {
 	path string
+	load func(path string) (config.Settings, []config.Problem, error) // config.LoadSettings; for tests
 
 	mu       sync.Mutex
 	s        config.Settings
@@ -32,7 +36,7 @@ type Settings struct {
 
 // NewSettings holds s, as loaded from path with problems.
 func NewSettings(path string, s config.Settings, problems []config.Problem) *Settings {
-	return &Settings{path: path, s: s, problems: problems}
+	return &Settings{path: path, load: config.LoadSettings, s: s, problems: problems}
 }
 
 // Get returns the settings now. Callers must not change its maps.
@@ -77,6 +81,10 @@ func (s *Settings) update(fn func(*config.Settings) error) (config.Settings, []c
 	return loaded, problems, nil
 }
 
+// errReadBack is a save that wrote config.yaml but couldn't read it again:
+// the file has the change, and Get doesn't yet.
+var errReadBack = errors.New("the settings were saved, but reading them back failed")
+
 // write is update without the OnChange functions, under the lock.
 func (s *Settings) write(fn func(*config.Settings) error) (config.Settings, []config.Problem, error) {
 	s.mu.Lock()
@@ -97,9 +105,9 @@ func (s *Settings) write(fn func(*config.Settings) error) (config.Settings, []co
 	if err := config.SaveSettings(s.path, next); err != nil {
 		return s.s, s.problems, err
 	}
-	loaded, problems, err := config.LoadSettings(s.path)
+	loaded, problems, err := s.load(s.path)
 	if err != nil {
-		return s.s, s.problems, err
+		return s.s, s.problems, fmt.Errorf("%w: %w", errReadBack, err)
 	}
 	s.s, s.problems = loaded, problems
 	return loaded, problems, nil
@@ -148,6 +156,10 @@ type SettingsService struct {
 	models   *provider.Registry
 	secrets  *secret.Store // nil in tests that keep no keys
 	registry *store.Registry
+	web      *web.Client // tests a search provider; nil can't
+	// searchMu serialises the search provider's saves and removals, so the
+	// key in the keychain and the setting always agree.
+	searchMu sync.Mutex
 	started  Started
 	login    login.Starter              // Start at login; empty where unsupported
 	ollamaUp func(context.Context) bool // whether Ollama runs on this machine

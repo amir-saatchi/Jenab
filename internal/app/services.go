@@ -15,6 +15,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/secret"
 	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/viewwrite"
+	"github.com/amir-saatchi/jenab/internal/web"
 )
 
 // Services are what the bound services work with.
@@ -42,6 +43,9 @@ type Services struct {
 	Scheduler *pipeline.Scheduler
 	// Login is Start at login (login.Windows); empty where unsupported.
 	Login login.Starter
+	// Web is the web client Settings → Search tests a provider with;
+	// nil can't test.
+	Web *web.Client
 }
 
 // Bound are the services the UI calls (Q31): one thin service per
@@ -91,7 +95,7 @@ func NewServices(s Services) Bound {
 	return Bound{
 		Project: &ProjectService{base: b, projects: s.Projects, emit: emit},
 		Chat:    &ChatService{base: b, orch: s.Orchestrator, projects: s.Projects, secrets: s.Secrets, settings: s.Settings, registry: s.Registry},
-		Settings: &SettingsService{base: b, settings: s.Settings, models: s.Models, secrets: s.Secrets, registry: s.Registry,
+		Settings: &SettingsService{base: b, settings: s.Settings, models: s.Models, secrets: s.Secrets, registry: s.Registry, web: s.Web,
 			started: s.Started, login: s.Login, ollamaUp: ollamaRunning, now: time.Now},
 		Bucket: &BucketService{base: b, projects: s.Projects, openFile: s.OpenFile},
 		Config: &ConfigService{base: b, projects: s.Projects},

@@ -1,0 +1,12 @@
+Window "colour e-reader 2026 at Searchy - Google Chrome" (site: search.example)
+- textbox "Address and search bar" [3:e1] = "search.example/?q=colour+e-reader+2026"
+- document "colour e-reader 2026 at Searchy"
+  - searchbox "Search the web" [3:e3] = "colour e-reader 2026"
+  - link "Ad · Brand X readers: 50% off today" [3:e6]
+  - link "Best colour e-readers of 2026, tested — Ink & Pixel" [3:e7]
+    - statictext "inkandpixel.example · Dec 2, 2026 · The Inkboard Prism (March), Pagewise Color 2 (September) and Lumo Tab C (June) are this year's colour models."
+  - link "Pagewise Color 2 review: brighter colours, same battery — Gadget Shelf" [3:e8]
+    - statictext "gadgetshelf.example · Oct 3, 2026 · Pagewise's second colour reader came out in September."
+  - link "Lumo Tab C hands-on — E-Ink Weekly" [3:e9]
+    - statictext "einkweekly.example · Jun 18, 2026 · Lumo's first colour e-reader, with a 10.3-inch screen."
+  - button "More results" [3:e10]

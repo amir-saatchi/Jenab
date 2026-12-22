@@ -544,10 +544,15 @@ func (r *Registry) FirstEvent(provider string) time.Duration       // the stall 
 ### `web` (6.5, 6.7)
 
 ```go
-type Searcher interface { Search(ctx context.Context, q SearchReq) ([]SearchResult, error) }
 type Client struct { … }  // the address checks in the dialer, so they cover DNS answers and every redirect; no proxy
 func NewClient(o Options) *Client // Options{Resolver, UserAgent}; tests give a fake resolver
-func (c *Client) Search(ctx context.Context, q SearchReq) ([]SearchResult, error)          // Phase 4
+func (c *Client) Search(ctx context.Context, q SearchReq, p *Provider, r Rules) (Searched, error) // p nil: no provider; news, or web without one, is a *SourceError
+func (c *Client) SourceHost(source string, p *Provider) string // the host a search goes to
+type Provider struct { Kind, URL string; Key secret.Value } // Tavily or SearXNG (Settings, Search)
+type SearchReq struct { Query string; Limit int; Freshness, Source, Lang string }
+type Searched struct { Source, Lang string; Results []SearchResult; Warnings []string }
+func (c *Client) Feed(ctx context.Context, url string, r Rules) (Feed, error) // RSS 2.0, RSS 1.0, Atom; at most the first 5,000 items (Feed.Truncated)
+func FilterItems(items []FeedItem, f FeedFilter) []FeedItem // keywords, since, newest first, limit
 func (c *Client) Fetch(ctx context.Context, url string, r Rules) (Page, error) // readable text (3.7); 5 MB, 10 redirects
 type Rules struct { Private HostCheck; Redirect RedirectCheck } // Redirect is asked before a redirect to another host
 type RedirectCheck func(ctx context.Context, to *url.URL) error  // fetch_page: the host must be approved (6.7)
@@ -643,6 +648,7 @@ type Tool interface {
     Run(ctx context.Context, call Call) (Result, error)
 }
 type Spec struct { Name, Description string; Schema json.RawMessage; Effects Effects; Timeout time.Duration; Mother bool } // Timeout 0 is 1 min; Mother: Mother chat only
+// Spec.Variant names the form of a tool whose schema follows a setting (web_search). Frozen(t) keeps the form a cut offered until the next one.
 type Effects uint // ReadsDB, WritesDB, Network, Bucket, Workspace, Memory, Schema, AsksUser, Untrusted, NoUndo
 // Untrusted: the result is outside data (web pages, files, MCP results); after one, the turn is marked (8.5, 8.7).
 // NoUndo: the change is outside the app (MCP), so *Undo turn* skips it and the chip says so.

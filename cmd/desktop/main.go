@@ -275,7 +275,11 @@ func run() (err error) {
 	projectEvents.Set(sched)
 	alerts.Flags = sched
 	tools := tool.NewRegistry()
-	tools.Add(tool.Builtin(tool.Deps{Web: web.NewClient(web.Options{})})...)
+	// One web client for fetch_page, web_search, read_feed and Settings →
+	// Search's test. web_search's form follows the search provider set up
+	// now (SPEC 6.5).
+	webClient := web.NewClient(web.Options{})
+	tools.Add(tool.Builtin(tool.Deps{Web: webClient, Search: app.SearchFor(live.Get, secrets)})...)
 	tools.Add(agent.Tools()...)
 	var chatReset func(id.Project, id.Chat)
 	if runtime.GOOS == "windows" { // desktop control is Windows-only in v1 (SPEC 8.10)
@@ -311,7 +315,7 @@ func run() (err error) {
 	b := app.NewServices(app.Services{Orchestrator: orch, Projects: projects, Registry: registry, Models: models,
 		Secrets: secrets, Settings: live, Traces: traces, Logs: paths.Logs, Log: log,
 		Events: pub, Notify: appNotify, OpenFile: mygo.Shell.OpenPath, Pipelines: app.FormPipelines{Runner: runs},
-		Runs: runs, Scheduler: sched, Login: loginStarter,
+		Runs: runs, Scheduler: sched, Login: loginStarter, Web: webClient,
 		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: defaultData, DevTools: settings.DevTools, Moved: moved,
 			MCPCommand: mcpCommand(), MCPShell: mcpShell(runtime.GOOS)}})
 	go b.CleanOpened()

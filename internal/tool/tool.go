@@ -68,6 +68,12 @@ type Spec struct {
 	// never in subagents, pipelines, scheduled runs or turns the app
 	// started (8.10).
 	UserTurns bool
+	// Variant names the form of the tool offered now, for a tool whose
+	// schema and description follow a setting, such as web_search with
+	// or without the user's search provider (6.5); "" for a tool with one
+	// form. Like a switch, a change applies at the next turn, with a cut:
+	// the window keeps the form its cut offered (Frozen).
+	Variant string
 	// AtLimit: a call in the answer to the turn's last request still
 	// runs. Only for a tool that keeps what the turn did, such as a
 	// desktop save (8.11): it needs no further request, and the work
@@ -77,6 +83,37 @@ type Spec struct {
 
 // IsOn reports whether the tool is turned on now (Spec.On).
 func (s Spec) IsOn() bool { return s.On == nil || s.On() }
+
+// Frozen is t with the Spec it has now, for a tool list kept until the
+// next cut (3.1): a tool with a Variant keeps the form the cut offered.
+// Run and Preflight are t's own, so a call is checked against the
+// setting as it is when it runs. Other tools are returned as they are.
+func Frozen(t Tool) Tool {
+	s := t.Spec()
+	if s.Variant == "" {
+		return t
+	}
+	if pf, ok := t.(Preflighter); ok {
+		return frozenPreflight{frozen{t, s}, pf}
+	}
+	return frozen{t, s}
+}
+
+type frozen struct {
+	Tool
+	spec Spec
+}
+
+func (f frozen) Spec() Spec { return f.spec }
+
+type frozenPreflight struct {
+	frozen
+	pf Preflighter
+}
+
+func (f frozenPreflight) Preflight(ctx context.Context, call Call) (Needs, error) {
+	return f.pf.Preflight(ctx, call)
+}
 
 // When is what a tool needs before it is offered.
 type When uint

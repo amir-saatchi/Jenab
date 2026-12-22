@@ -1,6 +1,6 @@
 // Package settings is the native Settings screen (TASK-055), ported from
 // the React app's settings and shell/settings-view.tsx: General with About,
-// Memory, Appearance, Models with the limits, Usage, Desktop (Windows)
+// Memory, Appearance, Models with the limits, Search, Usage, Desktop (Windows)
 // and Developer, as one scrolling page beside a page list. It imports the
 // kit and the stores only; its pure logic is in settings/logic.
 package settings
@@ -31,6 +31,7 @@ type Screen struct {
 	folder folderDialog
 	models modelsPage
 	desk   desktopPage
+	search searchPage
 }
 
 // New makes the screen on the stores; post runs work on the UI thread, as
@@ -67,6 +68,8 @@ func (s *Screen) enter(place *state.Place) {
 	}
 	st.Pages.LoadVersion()
 	st.Pages.LoadUsage(st.Pages.UsageDays)
+	st.Pages.LoadSearch()
+	s.search.reset() // a key typed before is dropped, and late answers too
 	if s.Windows {
 		st.Pages.LoadDesktop()
 	}
@@ -108,6 +111,8 @@ func (s *Screen) layout(c *kit.Context) {
 		kit.SettingsDivider(c)
 		s.modelsPage(c, view.Settings)
 		s.limits(c, view.Settings)
+		kit.SettingsDivider(c)
+		s.searchProviderPage(c)
 		kit.SettingsDivider(c)
 		s.usagePage(c)
 		kit.SettingsDivider(c)

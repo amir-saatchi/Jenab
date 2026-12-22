@@ -56,16 +56,7 @@ func (t *fetchPage) Preflight(ctx context.Context, call Call) (Needs, error) {
 	if err != nil {
 		return Needs{}, err
 	}
-	u, err := web.CheckURL(a.URL)
-	if err != nil {
-		return Needs{}, &Error{Msg: err.Error(), Err: err}
-	}
-	h := Host(u)
-	n := Needs{Effects: t.Spec().Effects, Approvals: []chat.Approval{HostApproval(h, "fetch_page")}}
-	if t.web != nil && !hostApproved(ctx, call.Env, h) && t.web.Private(ctx, h) {
-		n.Private = h // one card asks for both (6.7)
-	}
-	return n, nil
+	return hostNeeds(ctx, t.web, call.Env, a.URL, "fetch_page", t.Spec().Effects)
 }
 
 // hostApproved reports whether host is approved for env's project, so
@@ -308,6 +299,9 @@ func quoted(s string) string { return `"` + strings.ReplaceAll(s, `"`, "'") + `"
 // Deps are what the Phase 1 tools need.
 type Deps struct {
 	Web *web.Client
+	// Search is the user's search provider for web_search (6.5); the
+	// zero value has none.
+	Search Search
 }
 
 // Builtin returns the tools of this package.
@@ -315,6 +309,7 @@ func Builtin(d Deps) []Tool {
 	return append([]Tool{
 		searchHistory(), readMessages(), listChats(),
 		readRef(), searchRef(), newFetchPage(d.Web), SaveLink(),
+		newWebSearch(d.Web, d.Search), newReadFeed(d.Web, nil),
 		bucketList(), bucketRead(), bucketPut(), bucketDelete(),
 		UpdateMemory(), UpdateSessionNotes(),
 	}, append(append(DataTools(), ConfigTools()...), WorkspaceTools()...)...)

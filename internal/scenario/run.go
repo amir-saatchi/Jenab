@@ -300,6 +300,29 @@ type run struct {
 
 	// day is the clock's day since a message with a day; nil is the set's.
 	day atomic.Pointer[time.Time]
+
+	// fakeCalls are the fake tools' calls so far, as `tool {args}`, for
+	// rules with After.
+	fakeMu    sync.Mutex
+	fakeCalls []string
+}
+
+// rule picks the fake rule for a call and records the call, so later
+// calls' rules with After see it.
+func (r *run) rule(tool, args string) *Rule {
+	r.fakeMu.Lock()
+	defer r.fakeMu.Unlock()
+	rule := r.sc.rule(tool, args, r.fakeCalls)
+	r.fakeCalls = append(r.fakeCalls, tool+" "+args)
+	return rule
+}
+
+// note records a call of a fake that has no rules (sql, describe and
+// config kinds), for After.
+func (r *run) note(tool, args string) {
+	r.fakeMu.Lock()
+	defer r.fakeMu.Unlock()
+	r.fakeCalls = append(r.fakeCalls, tool+" "+args)
 }
 
 // plain reports whether the run is in the plain chat harness.

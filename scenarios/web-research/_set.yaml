@@ -1,0 +1,49 @@
+# P4-05: web search and feeds without a search provider (SPEC 8.1).
+# web_search is offered in its keyless form (wikipedia and hn; no `web`
+# source), as the app offers it when Settings has no provider. There are no
+# desktop tools: the desktop switch is off. web-research-desktop is the same
+# with the switch on.
+#
+# web_search, read_feed and fetch_page are fakes with fixture answers in
+# the real tools' formats, never live ones. Fakes of real tools get the
+# real descriptions and schemas.
+title: Reading list
+today: 2026-12-21
+
+tools:
+  - name: web_search
+    delay: 1s
+  - name: read_feed
+    delay: 1s
+  - name: fetch_page
+    kind: page
+    delay: 1s
+
+rules:
+  web_search:
+    # The keyless schema has no `web`; a model that sends it anyway gets
+    # the real tool's error.
+    - match: '"source"\s*:\s*"web"'
+      error: true
+      result: "source web isn't available; the sources that work are wikipedia, hn"
+    - match: '"source"\s*:\s*"news"'
+      error: true
+      result: "source news (GDELT) comes in a later version; the sources that work now are wikipedia, hn"
+    - match: '"source"\s*:\s*"wikipedia"'
+      file: fixtures/wikipedia.txt
+    - match: '"source"\s*:\s*"hn"'
+      file: fixtures/hn.txt
+    - error: true
+      result: "give a source: wikipedia or hn"
+  read_feed:
+    - match: 'energynews\.example'
+      file: fixtures/energynews.txt
+    - match: 'grid\.example'
+      file: fixtures/grid.txt
+    - error: true
+      result: "the site answered 404 Not Found"
+  fetch_page:
+    - match: 'wikipedia\.org/wiki/E-reader'
+      file: fixtures/page-ereader.md
+    - match: 'inkboard\.example'
+      file: fixtures/page-inkboard.md

@@ -24,6 +24,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/appinfo"
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
+	"github.com/amir-saatchi/jenab/internal/desktop"
 	"github.com/amir-saatchi/jenab/internal/skill"
 	"github.com/amir-saatchi/jenab/internal/tool"
 )
@@ -199,7 +200,31 @@ type Rule struct {
 	File   string   `yaml:"file"`  // a file in the set whose text is the result
 	Delay  Duration `yaml:"delay"` // instead of the tool's
 	Error  bool     `yaml:"error"` // the result is an error the model sees
-	re     *regexp.Regexp
+	// After makes a fake with state, such as a browser window: the rule
+	// applies only once earlier fake calls of the run matched these
+	// regexes, in this order (others may come between). Each is matched
+	// on a call as `tool {args as JSON}`. Every fake's calls count, of
+	// every kind; real tools' calls don't. Calls of one request that run
+	// at the same time count in the order they start, which may differ
+	// from their order in the request.
+	After   []string `yaml:"after"`
+	re      *regexp.Regexp
+	afterRe []*regexp.Regexp
+}
+
+// follows reports whether calls, the run's earlier fake calls in order,
+// have a call for each of the rule's After regexes, in order.
+func (r *Rule) follows(calls []string) bool {
+	i := 0
+	for _, c := range calls {
+		if i == len(r.afterRe) {
+			break
+		}
+		if r.afterRe[i].MatchString(c) {
+			i++
+		}
+	}
+	return i == len(r.afterRe)
 }
 
 // Duration is a time.Duration written as "1.5s" in YAML.
@@ -682,9 +707,11 @@ func (s *Set) checkTools() error {
 	return nil
 }
 
-// realSpec is the spec of the app's tool of that name.
+// realSpec is the spec of the app's tool of that name. The desktop tools
+// (8.10) are only ever fakes in a run; theirs give them the real text.
 func realSpec(name string) (tool.Spec, bool) {
-	for _, t := range append(tool.Builtin(tool.Deps{}), agent.Tools()...) {
+	all := slices.Concat(tool.Builtin(tool.Deps{}), agent.Tools(), desktop.NewManager(desktop.Deps{}).Tools())
+	for _, t := range all {
 		if s := t.Spec(); s.Name == name {
 			return s, true
 		}
@@ -733,6 +760,14 @@ func compileRules(rs map[string][]*Rule, tool func(string) *ToolSpec) error {
 			return fmt.Errorf("rules.%s: the tool is of kind %s, which has no rules", name, t.Kind)
 		}
 		for i, r := range list {
+			r.afterRe = nil
+			for j, a := range r.After {
+				re, err := regexp.Compile(a)
+				if err != nil {
+					return fmt.Errorf("rules.%s[%d].after[%d]: %v", name, i, j, err)
+				}
+				r.afterRe = append(r.afterRe, re)
+			}
 			if r.Match == "" {
 				continue
 			}
@@ -1010,12 +1045,12 @@ func (sc *Scenario) delay(t *ToolSpec, r *Rule) time.Duration {
 	return time.Duration(t.Delay)
 }
 
-// rule finds the first rule that matches a call: the scenario's, then the
-// set's.
-func (sc *Scenario) rule(tool, args string) *Rule {
+// rule is the first rule for a call of tool with args: the scenario's,
+// then the set's. calls are the run's earlier fake calls, for After.
+func (sc *Scenario) rule(tool, args string, calls []string) *Rule {
 	for _, list := range [][]*Rule{sc.Rules[tool], sc.set.Rules[tool]} {
 		for _, r := range list {
-			if r.re == nil || r.re.MatchString(args) {
+			if (r.re == nil || r.re.MatchString(args)) && r.follows(calls) {
 				return r
 			}
 		}

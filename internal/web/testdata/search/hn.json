@@ -1,0 +1,5 @@
+{"hits":[
+{"created_at":"2026-12-20T09:15:00Z","title":"Show HN: A tiny feed reader in Go","url":"https://example.org/feedreader","author":"someone","points":42,"num_comments":7,"objectID":"46000001","_tags":["story","show_hn"]},
+{"created_at":"2026-12-19T18:40:00Z","title":"Ask HN: How do you track release notes?","url":null,"author":"other","points":12,"num_comments":30,"objectID":"46000002","_tags":["story","ask_hn"]},
+{"created_at":"2026-12-18T07:05:00Z","title":"Go 1.27.3 &amp; the new toolchain","url":"https://example.net/go-release","author":"third","points":120,"num_comments":55,"objectID":"46000003","_tags":["story"]}
+],"nbHits":3,"page":0,"nbPages":1,"hitsPerPage":10,"query":"go release"}

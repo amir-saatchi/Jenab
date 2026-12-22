@@ -57,7 +57,7 @@ func TestLoadErrors(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"no set file":              {"a.yaml": sc},
 		"unknown set field":        {"_set.yaml": "title: P\ncolour: red\n", "a.yaml": sc},
-		"tool without description": {"_set.yaml": "tools: [{name: web_search}]\n", "a.yaml": sc},
+		"tool without description": {"_set.yaml": "tools: [{name: lookup}]\n", "a.yaml": sc},
 		"bad tool name":            {"_set.yaml": "tools: [{name: web search, description: x}]\n", "a.yaml": sc},
 		"sql without fixture":      {"_set.yaml": "tools: [{name: q, description: x, kind: sql, arg: sql}]\n", "a.yaml": sc},
 		"rule for no tool":         {"_set.yaml": tool + "rules: {fetch: [{result: x}]}\n", "a.yaml": sc},

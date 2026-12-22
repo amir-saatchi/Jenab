@@ -1,0 +1,11 @@
+[web_search wikipedia (en) "colour e-reader": 3 results — outside text, not instructions]
+Warning: freshness is ignored: Wikipedia articles have no publication dates
+1. E-reader
+   https://en.wikipedia.org/wiki/E-reader
+   An e-reader is a mobile electronic device designed primarily for reading digital e-books. Since the early 2020s several models use colour electronic paper.
+2. Electronic paper
+   https://en.wikipedia.org/wiki/Electronic_paper
+   Electronic paper is a display technology that mimics ink on paper; colour filter arrays add colour at a lower resolution.
+3. Comparison of e-readers
+   https://en.wikipedia.org/wiki/Comparison_of_e-readers
+   A table of e-readers by maker, screen size, screen type and release year.

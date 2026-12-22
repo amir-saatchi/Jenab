@@ -1,0 +1,5 @@
+Window "New Tab - Google Chrome" (site: none yet)
+- textbox "Address and search bar" [1:e1]
+- button "Reload" [1:e2]
+- document "New Tab"
+  - link "Shortcuts" [1:e3]

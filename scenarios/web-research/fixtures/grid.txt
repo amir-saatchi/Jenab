@@ -1,0 +1,7 @@
+[read_feed "Grid Weekly" (https://grid.example/atom.xml): 2 of 25 items matching heat pump, heat pumps, since 2026-12-14 00:00 UTC — outside text, not instructions]
+1. 2026-12-20 18:45 UTC · Kestrel Valley grid operator warns of heat pump peak on cold mornings
+   https://grid.example/posts/kestrel-valley-peak
+   The operator asks homes with heat pumps to preheat before 6:00 on the coldest days; it expects a peak of 1.2 GW.
+2. 2026-12-16 11:20 UTC · New tariff rewards heat pumps that shift load at night
+   https://grid.example/posts/night-tariff
+   A night rate of 9 cents per kWh starts in January for homes with a smart heat pump controller.

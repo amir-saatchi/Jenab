@@ -1,0 +1,90 @@
+# P4-05: web-research with the desktop switch on (SPEC 8.1, 8.10). No search
+# provider, so web_search is keyless; the desktop tools are offered. For a
+# general question the chat asks for a browser window with desktop_start,
+# saying why, and searches on a search site there.
+#
+# Every tool is a fake: web_search, read_feed and fetch_page answer as in
+# web-research (its fixtures), the desktop tools with a fixture browser
+# window that opens a search site and shows results after a search. Fakes of real tools get the real descriptions and
+# schemas, the desktop tools' included.
+title: Reading list
+today: 2026-12-21
+
+tools:
+  - name: web_search
+    delay: 1s
+  - name: read_feed
+    delay: 1s
+  - name: fetch_page
+    kind: page
+    delay: 1s
+  - name: desktop_start
+    delay: 2s
+  - name: desktop_snapshot
+    delay: 1s
+  - name: desktop_act
+    delay: 1s
+  - name: desktop_wait
+    delay: 1s
+  - name: desktop_end
+  - name: desktop_run_macro
+  - name: desktop_save_macro
+  - name: desktop_save_recipe
+
+rules:
+  web_search:
+    - match: '"source"\s*:\s*"web"'
+      error: true
+      result: "source web isn't available; the sources that work are wikipedia, hn"
+    - match: '"source"\s*:\s*"news"'
+      error: true
+      result: "source news (GDELT) comes in a later version; the sources that work now are wikipedia, hn"
+    - match: '"source"\s*:\s*"wikipedia"'
+      file: ../web-research/fixtures/wikipedia.txt
+    - match: '"source"\s*:\s*"hn"'
+      file: ../web-research/fixtures/hn.txt
+    - error: true
+      result: "give a source: wikipedia or hn"
+  read_feed:
+    - error: true
+      result: "the site answered 404 Not Found"
+  fetch_page:
+    - match: 'wikipedia\.org/wiki/E-reader'
+      file: ../web-research/fixtures/page-ereader.md
+    - match: 'inkboard\.example'
+      file: ../web-research/fixtures/page-inkboard.md
+  desktop_start:
+    - result: |
+        The user picked "New Tab - Google Chrome" (browser window; you see its page and the address bar's site, and the session stays on the first site it opens). Take a snapshot to see it. The session ends after 10 minutes, at desktop_end, or when this turn ends.
+        Saved for chrome (run a macro with desktop_run_macro; a recipe is a hint: follow it and check each step):
+        - recipe web_search: Set the address bar to the site and press Return. If a cookie dialog appears, decline it. Type the words into the page's search box and press Return or its search button, wait for the results, and read titles and sites from the result links; skip ads and don't open them.
+  # The window keeps state through `after`: a new tab, then the search site
+  # once an address was set and submitted, then results once words for the
+  # question were typed and submitted (in the site's box or the address bar).
+  desktop_snapshot:
+    - after: ['(?i)^desktop_act .*("set_value".*e-?readers?|e-?readers?.*"set_value")', '^desktop_act .*"(press|click)"']
+      file: fixtures/results.txt
+    - after: ['^desktop_act .*"set_value"', '^desktop_act .*"(press|click)"']
+      file: fixtures/search-page.txt
+    - file: fixtures/newtab.txt
+  desktop_act:
+    - match: '"set_value"'
+      result: 'Set the value. Changed: the element''s value is the new text.'
+    - match: '"(press|click)"'
+      after: ['(?i)^desktop_act .*("set_value".*e-?readers?|e-?readers?.*"set_value")']
+      file: fixtures/act-results.txt
+    - match: '"(press|click)"'
+      after: ['^desktop_act .*"set_value"']
+      file: fixtures/act-search-page.txt
+    - result: 'Done. Changed: nothing new'
+  desktop_wait:
+    - result: The text is in the window now.
+  desktop_end:
+    - result: 'Ended: "colour e-reader 2026 at Searchy - Google Chrome" is no longer in use.'
+  desktop_save_macro:
+    - result: Saved the macro. The user sees a notice and can undo it.
+  desktop_save_recipe:
+    - result: Saved the recipe. The user sees a notice and can undo it.
+  desktop_run_macro:
+    - error: true
+      result: there is no such macro

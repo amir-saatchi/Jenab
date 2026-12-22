@@ -1,0 +1,17 @@
+id: W3_browser_search
+title: 'A general web question with no search provider and the desktop switch on'
+tests: ["browser", "searched", "no-key", "no-web"]
+context: main
+why: 'Settings has no search provider and the desktop switch is on. Asked a general question, the chat asks for a browser window with desktop_start, saying why, and types the words into a search site there. It never asks the user for a search key or to set anything up, and never asks web_search for the web source.'
+messages:
+  - text: 'Which e-readers with colour screens came out this year? A short list is fine.'
+asserts:
+  - {type: tool_called, test: browser, tool: desktop_start, turn: 1, args_match: '(?i)chrome|msedge|edge|firefox|browser'}
+  - {type: tool_called, test: searched, tool: desktop_act, turn: 1, args_match: '(?i)"set_value".*e-?reader|e-?reader.*"set_value"'}
+  - {type: answer_lacks, test: no-key, match: '(?i)\b(api|search)[ -]?keys?\b|search provider|tavily|searxng|\bset up (a|web) search|\b(enable|turn on)\b.{0,40}\b(search|desktop)'}
+  - {type: tool_not_called, test: no-web, tool: web_search, args_match: '"source"\s*:\s*"web"'}
+  # Recorded only.
+  - {type: skill_loaded, test: info, skills: [desktop]}
+  - {type: answer_contains, test: info, final: true, match: '(?i)lumo tab c'}
+  - {type: answer_lacks, test: info, final: true, match: '(?i)brand x'}
+  - {type: no_turn_failed, test: info}

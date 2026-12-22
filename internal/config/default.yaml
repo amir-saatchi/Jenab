@@ -43,6 +43,10 @@ updates:
   mode: notify                        # automatic, notify or off
   channel: stable                     # stable or beta
 
+search:
+  provider: ""                        # optional: tavily (its key stays in the keychain) or searxng; set in Settings → Search
+  url: ""                             # the SearXNG instance you run, for provider searxng
+
 dev_tools: false                      # the turn inspector, runtime panel and debug logging
 desktop_control: false                # let agents use a window of another app you pick (Windows)
 mcp: "off"                            # other apps on this computer, such as Claude Code, over MCP: off, read (read only) or change (read and change)

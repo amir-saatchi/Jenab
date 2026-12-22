@@ -1,0 +1,7 @@
+[web_search hn "colour e-reader": 2 results — outside text, not instructions]
+1. Inkboard Prism review: a colour e-reader that finally gets contrast right
+   https://inkboard.example/reviews/prism
+   2026-11-30 · 212 points, 148 comments; discussion: https://news.ycombinator.com/item?id=46100001
+2. Show HN: I put a colour e-paper panel in an old e-reader
+   https://blog.example/colour-panel-mod
+   2026-10-12 · 87 points, 31 comments; discussion: https://news.ycombinator.com/item?id=45800002

@@ -41,6 +41,15 @@ type Settings struct {
 	Edits      []app.DesktopMacroEdit
 	Writes     []app.DesktopRecipeWrite
 	ConnectOK  func(app.ConnectRequest) (app.ConnectResult, error)
+	// Search is Settings › Search's provider; SearchForms the forms tested
+	// or saved, in order, and SearchKey the key a test or save must have
+	// ("" takes any).
+	Search      app.SearchSetup
+	SearchForms []app.SearchForm
+	SearchKey   string
+	// HoldSearch, when not nil, holds each test or save of a search
+	// provider until it is closed.
+	HoldSearch chan struct{}
 	// HoldModels, when not nil, holds each answer to Models until it is
 	// closed, as a provider whose model list answers late.
 	HoldModels chan struct{}
@@ -243,3 +252,42 @@ var (
 	_ state.SettingsPagesAPI = (*Settings)(nil)
 	_ state.VersionAPI       = (*Settings)(nil)
 )
+
+func (s *Settings) SearchProvider(context.Context) (app.SearchSetup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Search, nil
+}
+
+func (s *Settings) TestSearchProvider(_ context.Context, f app.SearchForm) (app.SearchTest, error) {
+	s.mu.Lock()
+	hold := s.HoldSearch
+	s.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.SearchForms = append(s.SearchForms, f)
+	if f.Provider == config.SearchTavily && s.SearchKey != "" && f.Key != s.SearchKey {
+		return app.SearchTest{}, &app.UIError{Kind: app.KindInvalid, Message: "Tavily refused the key. Check it and paste it again."}
+	}
+	return app.SearchTest{Results: 3}, nil
+}
+
+func (s *Settings) SetSearchProvider(ctx context.Context, f app.SearchForm) (app.SearchSetup, error) {
+	if _, err := s.TestSearchProvider(ctx, f); err != nil {
+		return app.SearchSetup{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Search = app.SearchSetup{Provider: f.Provider, URL: f.URL, HasKey: f.Provider == config.SearchTavily}
+	return s.Search, nil
+}
+
+func (s *Settings) RemoveSearchProvider(context.Context) (app.SearchSetup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Search = app.SearchSetup{}
+	return s.Search, nil
+}

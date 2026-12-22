@@ -50,6 +50,8 @@ type Pages struct {
 	Desktop *app.DesktopList
 	// Version is the build for About, nil until read.
 	Version *version.Info
+	// Search is Settings › Search, nil until read (SPEC 6.5).
+	Search *app.SearchSetup
 	// PickFolder asks the user for a folder in the system's dialog,
 	// starting at start; "" when cancelled. The app sets it; nil hides
 	// Browse.

@@ -1365,19 +1365,23 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
     - A call that names `web` anyway gets the sources that work, as an ordinary tool error, never a request to set up a key.
     - **General web search without a key** goes through the user's own browser, with desktop control (8.10), when its Settings switch is on. The agent asks for a browser window, opens a search page there and reads the results, as the user would, while the user watches. It stops at a CAPTCHA or a consent wall. With the switch off, the agent uses the keyless sources, feeds and `fetch_page` on sites it knows.
     - Pipelines run unattended and can't use a browser. A `web.search` with `source: web` fails validation when no provider is set up, and the `pipelines` skill steers trackers to feeds and keyless sources (P4-09).
-    - *Settings → Search* stays, for users who have a key.
+    - *Settings → Search* stays, for users who have a key. It is closed by default. Saving a provider runs one test search first; Tavily's key goes to the keychain as `jenab:provider:search/tavily`, and `config.yaml` keeps only `search: { provider, url }`. A SearXNG URL that holds an `@` is refused, since it may carry a password.
+    - The form of `web_search` follows only whether a provider is set up, the same for every model. A change applies at the next turn, with a cut, as a switch does (3.6, 8.10).
 - **Keyless sources:**
 
   | `source` | Service | Notes |
   |---|---|---|
   | `news` | GDELT DOC 2.0 | **Later**, not in v1 (Gate 1, R-66). Best effort: only 12 of 44 attempts got through in the test. 60 s timeout, 30 s TLS handshake timeout, backoff on 429, results cached for a day. Queried in English with `sourcelang:`; words shorter than 3 characters are dropped |
-  | `wikipedia` | MediaWiki search | The wiki is picked from the query language (`de.`, `fa.`, …). No publication dates, so `freshness` is ignored with a warning |
+  | `wikipedia` | MediaWiki search | The wiki is `lang`, or picked from the query's script and letters (`fa.`, `de.`, …; else `en.`). Its host is built only from a fixed list of language codes, never from the model's text. No publication dates, so `freshness` is ignored with a warning |
   | `hn` | Hacker News (Algolia) | Uses `search_by_date` |
 
 - **Rules for every source:**
   - Every request sends a User-Agent with the app name, version and project URL (Wikimedia requires contact info).
   - The tool descriptions ask for 2–4 keywords with no filler words: HN matches every word, and GDELT rejects short ones.
 - **Feeds** (`feed.read`) are the most reliable keyless source for trackers: all items are dated and fresh. The user picks the feeds, and their hosts need approval like any literal host (6.7). Jenab ships no publisher content.
+  - RSS 2.0, RSS 1.0 and Atom, up to 5 MB. The charset comes from the byte-order mark, then the `Content-Type`, then the XML declaration. Sloppy feeds are read where possible: unescaped HTML, control characters and unknown entities don't fail a feed.
+  - Items without a readable date are kept, after the dated ones. At most the first 5,000 items of a feed are read; the result says when there were more.
+- **Links from outside** (search results and feed items) are http or https only, without a user name, and in plain ASCII: a host in another script is shown as punycode, the form host approval uses, and other characters are percent-encoded.
 
 **Transform (no LLM, no network)**
 
@@ -1485,6 +1489,7 @@ The agent writes pipelines after reading untrusted web content, and pipelines ru
   - This is checked at validation and again at runtime, including on redirects.
 - LLM and search provider keys are used by the providers themselves and never appear in pipelines.
 - **Host approval:** every literal host in a pipeline must be approved for the project once, in an approval card (8.8), or by the Auto level when the turn hasn't read untrusted content. A connection's host is approved when the connection is made. Approvals are stored in `_jenab_approvals`. Requests whose host comes from an expression (e.g. URLs from search results) are allowed, but cannot carry secrets or custom headers. A URL's host is written out whole or comes whole from one expression; a host written out in part (`https://api.com${{ x }}`, `https://${{ x }}.example.com`) is refused. Ports are 1–65535, and spaces and control characters are refused (P4-02). `fetch_page` doesn't follow a redirect to a host not approved for the project; it returns the target, and the model fetches that URL itself, which asks.
+  - **Search and feeds** (P4-05): `web_search` asks no host card for its own hosts, which the model can't choose: Wikipedia's wikis, `hn.algolia.com` and the provider from *Settings → Search*. `read_feed` asks for each feed's host, as `fetch_page` does. Both follow the redirect rule above and the private-network rule below, so a SearXNG on the local network asks once in a chat. The test search in Settings may reach a private address, since the user typed it, and follows no redirect.
 - **Private network** (TASK-036): requests that would reach loopback, private (RFC 1918), link-local or unique-local addresses ask first. The check is on the resolved address, after DNS and on every redirect, and an answer holds only for the addresses it named, so a name that later resolves elsewhere asks again.
   - **In a chat:** the turn waits on an approval card (8.8): *Allow once*, *Allow in this project* or *Deny*. *Allow in this project* adds the host to the project's private-network exceptions. It asks at every approval level; Auto never allows it by itself.
   - **The card says** what is reached in plain words: "this computer" for loopback, "your local network" for the rest. When a public name resolves to a private address, it says so. A redirect names both hosts. Its reason is the agent's text before the call, or "The agent gave no reason".
@@ -1748,8 +1753,8 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 
 | Tool | Purpose |
 |---|---|
-| `web_search(query, limit, freshness, source)` | Search a keyless source (`wikipedia`, `hn`; `news` later) or, only when the user set one up, their search provider (`source: web`, then the default). Without a provider, `web` isn't in the tool's schema or description (6.5) |
-| `read_feed(url, match)` | Read an RSS or Atom feed; returns dated items (6.5) |
+| `web_search(query, source, freshness, limit, lang)` | Search a keyless source (`wikipedia`, `hn`; `news` later) or, only when the user set one up, their search provider (`source: web`, then the default). Without a provider, `source` is required and `web` isn't in the tool's schema or description (6.5). `limit` is 1–20, default 10. `lang` is Wikipedia's language code, only for `wikipedia`; an unknown code is an error that names valid ones |
+| `read_feed(url, match, since, limit)` | Read an RSS or Atom feed; returns dated items, newest first (6.5). `match` keeps items with one of up to 20 keywords in the title or summary, ignoring case. `since` is `24h`, `7d`, `2w`, a date or `all`, default 7 days. `limit` is 1–200, default 50 |
 | `fetch_page(url)` | Fetch a page as readable text into `cache/pages/`; returns a preview and ref; follows 6.7 |
 | `save_link(url, title, note, tags)` | Save a link to the Links tab. A URL saved already is updated: a title given replaces its title, tags are added to its tags, and a note is saved only when the link has none. Only http, https (with a host) and mailto URLs, without a user name or password; others are refused with a message. Returns the link's ID, whether it was new, and what it replaced, added and kept. Can carry the turn's answer (TASK-033). In the change log and undone with its turn; no approval, since it can be undone (4.6, P3-14) |
 

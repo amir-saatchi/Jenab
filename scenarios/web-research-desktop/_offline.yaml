@@ -1,0 +1,15 @@
+# Scripted answers for an offline run of this set: no model, no keys.
+#   jenab-scenarios run -model scripted:scenarios/web-research-desktop/_offline.yaml scenarios/web-research-desktop
+# It tests the runner and the fakes, not a model.
+scenarios:
+  W3_browser_search:
+    - calls: [{name: load_skill, args: {name: desktop}}]
+    - calls: [{name: desktop_start, args: {app: chrome, why: "to search the web for this in your browser"}}]
+    - calls: [{name: desktop_snapshot, args: {}}]
+    - calls: [{name: desktop_act, args: {id: "1:e1", action: set_value, text: "search.example"}}]
+    - calls: [{name: desktop_act, args: {id: "1:e1", action: press, key: return}}]
+    - calls: [{name: desktop_act, args: {id: "2:e3", action: set_value, text: "colour e-reader 2026"}}]
+    - calls: [{name: desktop_act, args: {id: "2:e3", action: press, key: return}}]
+    - calls: [{name: desktop_snapshot, args: {full: true}}]
+    - calls: [{name: desktop_end, args: {}}]
+    - text: "This year's colour e-readers: Inkboard Prism (March), Lumo Tab C (June) and Pagewise Color 2 (September)."

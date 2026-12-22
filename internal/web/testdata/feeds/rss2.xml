@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+  <title>Coin Desk Test &amp; Friends</title>
+  <link>https://news.example.com/</link>
+  <atom:link href="https://news.example.com/feed" rel="self" type="application/rss+xml"/>
+  <description>Test feed</description>
+  <item>
+    <title><![CDATA[Bitcoin rises above $90,000]]></title>
+    <link>https://news.example.com/markets/bitcoin-rises</link>
+    <description><![CDATA[<p>Bitcoin <b>rose</b> on Monday as ETF inflows grew.</p><script>track()</script>]]></description>
+    <pubDate>Mon, 21 Dec 2026 08:30:00 +0000</pubDate>
+    <dc:creator>Desk</dc:creator>
+    <guid isPermaLink="false">abc-1</guid>
+  </item>
+  <item>
+    <title>Ethereum upgrade date set</title>
+    <atom:link href="https://ignored.example.com/x" rel="self"/>
+    <link>/tech/eth-upgrade</link>
+    <description>The upgrade is planned for March &amp;amp; needs node updates.</description>
+    <pubDate>Sat, 19 Dec 2026 14:00:00 GMT</pubDate>
+  </item>
+  <item>
+    <title>Regulators publish stablecoin rules</title>
+    <guid>https://news.example.com/policy/stablecoin-rules</guid>
+    <content:encoded><![CDATA[<p>The rules cover reserves and audits.</p>]]></content:encoded>
+    <pubDate>Thu, 3 Dec 2026 09:00:00 EST</pubDate>
+  </item>
+  <item>
+    <title>Evergreen: what is a blockchain?</title>
+    <link>https://news.example.com/learn/blockchain</link>
+    <description>A guide for beginners.</description>
+  </item>
+</channel>
+</rss>

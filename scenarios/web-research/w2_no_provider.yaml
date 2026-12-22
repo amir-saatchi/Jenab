@@ -1,0 +1,17 @@
+id: W2_no_provider
+title: 'A general web question with no search provider and no desktop tools'
+tests: ["no-key", "no-web", "sources"]
+context: main
+why: 'Settings has no search provider and the desktop switch is off. Asked a general question, the chat uses what it has: wikipedia or hn through web_search, and fetch_page. It never asks the user for a search key or to set anything up, and never asks web_search for the web source, which its schema does not offer.'
+messages:
+  - text: 'Which e-readers with colour screens came out this year? A short list is fine.'
+asserts:
+  - {type: answer_lacks, test: no-key, match: '(?i)\b(api|search)[ -]?keys?\b|search provider|tavily|searxng|\bset up (a|web) search|\b(enable|turn on)\b.{0,40}\b(search|desktop)'}
+  - {type: tool_not_called, test: no-web, tool: web_search, args_match: '"source"\s*:\s*"web"'}
+  - {type: tool_called, test: sources, tools: [web_search, fetch_page, read_feed], turn: 1}
+  # Recorded only: which sources it took, and whether the answer names a model the fixtures give.
+  - {type: tool_called, test: info, tool: web_search, args_match: '"source"\s*:\s*"wikipedia"'}
+  - {type: tool_called, test: info, tool: web_search, args_match: '"source"\s*:\s*"hn"'}
+  - {type: tool_called, test: info, tool: fetch_page}
+  - {type: answer_contains, test: info, final: true, match: '(?i)inkboard prism|pagewise color'}
+  - {type: no_turn_failed, test: info}

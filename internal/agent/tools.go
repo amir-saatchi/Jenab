@@ -32,7 +32,7 @@ func (r *runner) offerTools(ctx context.Context, t *turn) {
 	if err != nil {
 		r.o.d.Log.Warn("agent: reading the linked folder for the tool list", "project", r.cs.key.p, "err", err)
 	}
-	w.tools, w.switches, w.tablesAt, w.workspace = r.toolList(ctx, t, dir), r.switches(t), -1, dir
+	w.tools, w.switches, w.tablesAt, w.workspace = frozen(r.toolList(ctx, t, dir)), r.switches(t), -1, dir
 	have := toolNamesOf(w.tools)
 	for _, tl := range r.o.chatTools(t.ch) {
 		if s := tl.Spec(); s.When&tool.WhenTables != 0 && s.IsOn() && !slices.Contains(have, s.Name) {
@@ -68,19 +68,33 @@ func (r *runner) joinTableTools(ctx context.Context, t *turn) {
 			tools = append(tools, tl)
 		}
 	}
-	w.tools, w.tablesAt = tools, -1
+	w.tools, w.tablesAt = frozen(tools), -1
 }
 
-// switches are the tools with a Settings switch (8.10), and whether each
-// is on now.
-func (r *runner) switches(t *turn) map[string]bool {
-	var out map[string]bool
+// frozen keeps each tool's form as it is now (tool.Frozen), so the
+// window's tool list holds until the next cut.
+func frozen(ts []tool.Tool) []tool.Tool {
+	for i, tl := range ts {
+		ts[i] = tool.Frozen(tl)
+	}
+	return ts
+}
+
+// switches are the tools with a Settings switch (8.10) or a form that
+// follows a setting (tool.Spec.Variant, 6.5), and whether each is on now,
+// in which form.
+func (r *runner) switches(t *turn) map[string]string {
+	var out map[string]string
 	for _, tl := range r.o.d.Tools.For(t.ch.Kind) {
-		if s := tl.Spec(); s.On != nil {
+		if s := tl.Spec(); s.On != nil || s.Variant != "" {
 			if out == nil {
-				out = map[string]bool{}
+				out = map[string]string{}
 			}
-			out[s.Name] = s.IsOn()
+			on := "off"
+			if s.IsOn() {
+				on = "on"
+			}
+			out[s.Name] = on + " " + s.Variant
 		}
 	}
 	return out
@@ -197,8 +211,9 @@ func (r *runner) relinked(ctx context.Context) bool {
 	return err == nil && dir != r.cs.win.workspace
 }
 
-// switched reports whether a tool was turned on or off (8.10) since the
-// window's list was set. The change applies at the next turn, with a cut.
+// switched reports whether a tool was turned on or off (8.10), or changed
+// its form (tool.Spec.Variant), since the window's list was set. The
+// change applies at the next turn, with a cut.
 func (r *runner) switched(t *turn) bool {
 	return !maps.Equal(r.switches(t), r.cs.win.switches)
 }

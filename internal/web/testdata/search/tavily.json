@@ -1,0 +1,5 @@
+{"query":"solar panel recycling","follow_up_questions":null,"answer":null,"images":[],"results":[
+{"title":"Recycling old solar panels","url":"https://example.com/solar-recycling","content":"Most of a panel's mass is glass and aluminium, which recycle well.","score":0.91,"raw_content":null,"published_date":"Fri, 18 Dec 2026 10:00:00 GMT"},
+{"title":"Panel recycling plants in Europe","url":"https://example.org/eu-plants","content":"Three new plants opened this year.","score":0.83,"raw_content":null},
+{"title":"A bad link","url":"javascript:alert(1)","content":"dropped","score":0.5,"raw_content":null}
+],"response_time":0.84}

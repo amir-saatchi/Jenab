@@ -19,9 +19,10 @@ import (
 	"github.com/amir-saatchi/jenab/internal/web"
 )
 
-// realOff are the real tools a run leaves out: fetch_page calls the
-// internet. A set fakes it when its scenarios need it.
-var realOff = []string{"fetch_page"}
+// realOff are the real tools a run leaves out: fetch_page, web_search and
+// read_feed call the internet. A set fakes them when its scenarios need
+// them.
+var realOff = []string{"fetch_page", "web_search", "read_feed"}
 
 // dataTools work on one database: a set that fakes one of them gets none
 // of the real ones, which would see the project's empty database.
@@ -115,6 +116,10 @@ func (r *run) fake(t *ToolSpec) tool.Tool {
 		var err error
 		var rule *Rule
 		switch t.Kind {
+		case KindSQL, KindDescribe, KindConfig:
+			r.note(t.Name, raw)
+		}
+		switch t.Kind {
 		case KindSQL:
 			res, err = r.query(ctx, argText(args, t.Arg))
 		case KindDescribe:
@@ -124,7 +129,7 @@ func (r *run) fake(t *ToolSpec) tool.Tool {
 		case KindPage:
 			res, err = r.page(ctx, env, argText(args, "url"), raw)
 		default:
-			rule = r.sc.rule(t.Name, raw)
+			rule = r.rule(t.Name, raw)
 			switch {
 			case rule == nil:
 				res = tool.Result{Text: "no results"}
@@ -145,7 +150,7 @@ func (r *run) fake(t *ToolSpec) tool.Tool {
 // stored as the real tool stores a page. No rule is a page not found;
 // an error rule is the error.
 func (r *run) page(ctx context.Context, env *tool.Env, url, args string) (tool.Result, error) {
-	rule := r.sc.rule("fetch_page", args)
+	rule := r.rule("fetch_page", args)
 	switch {
 	case rule == nil:
 		return tool.Result{}, &tool.Error{Msg: "could not fetch " + url + ": " + url + " returned 404 Not Found"}

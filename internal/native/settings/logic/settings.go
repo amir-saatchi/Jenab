@@ -14,7 +14,7 @@ import (
 // Pages are Settings' page list (settings-view.tsx). Desktop control is
 // Windows-only in v1 (SPEC 8.10), and so is its page.
 func Pages(windows bool) []string {
-	ps := []string{"General", "Memory", "Appearance", "Models", "Usage"}
+	ps := []string{"General", "Memory", "Appearance", "Models", "Search", "Usage"}
 	if windows {
 		ps = append(ps, "Desktop")
 	}

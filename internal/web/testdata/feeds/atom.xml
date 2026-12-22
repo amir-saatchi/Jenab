@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="html">Release &lt;b&gt;Notes&lt;/b&gt;</title>
+  <link href="https://releases.example.org/feed.atom" rel="self"/>
+  <link href="https://releases.example.org/"/>
+  <updated>2026-12-20T12:00:00Z</updated>
+  <id>urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</id>
+  <entry>
+    <title>Version 2.4 released</title>
+    <link rel="alternate" href="https://releases.example.org/v2.4"/>
+    <link rel="replies" href="https://releases.example.org/v2.4#comments"/>
+    <id>tag:releases.example.org,2026:v2.4</id>
+    <published>2026-12-20T10:00:00+01:00</published>
+    <updated>2026-12-20T11:00:00+01:00</updated>
+    <summary type="html">&lt;p&gt;Faster &lt;em&gt;Bitcoin&lt;/em&gt; sync and a new API.&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Security <b>fix</b> 2.3.9</div></title>
+    <link href="v2.3.9"/>
+    <id>https://releases.example.org/v2.3.9</id>
+    <updated>2026-12-16T08:00:00Z</updated>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Fixes a crash when <code>sync</code> stops.</p></div></content>
+  </entry>
+  <entry>
+    <title>Version 2.3 released</title>
+    <link href="https://releases.example.org/v2.3"/>
+    <id>tag:releases.example.org,2026:v2.3</id>
+    <published>2026-10-01T10:00:00Z</published>
+    <summary>Old release.</summary>
+  </entry>
+</feed>

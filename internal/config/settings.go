@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,7 +31,9 @@ type Settings struct {
 	Approvals  ApprovalSettings  `yaml:"approvals" json:"approvals"`
 	UI         UISettings        `yaml:"ui" json:"ui"`
 	Updates    UpdateSettings    `yaml:"updates" json:"updates"`
-	DevTools   bool              `yaml:"dev_tools" json:"dev_tools"`
+	// Search is the optional search provider (SPEC 6.5).
+	Search   SearchSettings `yaml:"search" json:"search"`
+	DevTools bool           `yaml:"dev_tools" json:"dev_tools"`
 	// DesktopControl is "Let agents use other apps' windows" (SPEC 8.10).
 	DesktopControl bool `yaml:"desktop_control" json:"desktop_control"`
 	// MCP is "Other apps (MCP)" (SPEC 8.12): off, read (read only) or
@@ -132,6 +135,20 @@ type SchedulerSettings struct {
 	// from no earlier, so a restart doesn't catch up the pause.
 	ResumedAt time.Time `yaml:"resumed_at,omitempty" json:"resumed_at,omitzero"`
 }
+
+// SearchSettings are the user's search provider for web_search's web
+// source (SPEC 6.5). It is optional: most users have none. Tavily's key is
+// in the OS keychain, never here.
+type SearchSettings struct {
+	Provider string `yaml:"provider" json:"provider"` // "", tavily or searxng
+	URL      string `yaml:"url" json:"url"`           // the SearXNG instance, for searxng
+}
+
+// The search providers (SPEC 6.5).
+const (
+	SearchTavily  = "tavily"
+	SearchSearXNG = "searxng"
+)
 
 type ApprovalSettings struct {
 	DefaultLevel string `yaml:"default_level" json:"default_level"` // strict, standard, auto (SPEC 8.8)
@@ -500,6 +517,21 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 	oneOf("ui.theme", &s.UI.Theme, d.UI.Theme, "light", "dark", "system")
 	oneOf("updates.mode", &s.Updates.Mode, d.Updates.Mode, "automatic", "notify", "off")
 	oneOf("updates.channel", &s.Updates.Channel, d.Updates.Channel, "stable", "beta")
+	oneOf("search.provider", &s.Search.Provider, d.Search.Provider, "", SearchTavily, SearchSearXNG)
+	switch sr := &s.Search; {
+	case sr.Provider == SearchSearXNG && strings.Contains(sr.URL, "@"):
+		// The URL would reach the model in errors; a SearXNG behind a
+		// password isn't supported, so the password never gets that far.
+		// Any @ counts, and the URL isn't quoted: one that doesn't parse, or
+		// parses wrongly, such as http://user:p#ss@host, holds one too.
+		bad("search.url", "the URL has a user name or password (an @), which isn't supported; give the instance's address without them")
+		*sr = d.Search
+	case sr.Provider == SearchSearXNG && !httpURL(sr.URL):
+		bad("search.url", fmt.Sprintf("%q is not an http or https URL, which provider searxng needs", sr.URL))
+		*sr = d.Search
+	case sr.Provider != SearchSearXNG && sr.URL != "":
+		sr.URL = "" // only SearXNG has a URL
+	}
 	oneOf("mcp", &s.MCP, d.MCP, MCPModeOff, MCPModeRead, MCPModeChange)
 	oneOf("mcp_ask", &s.MCPAsk, d.MCPAsk, MCPAskNever, MCPAskAlways, MCPAskEvery)
 	return probs
@@ -788,4 +820,10 @@ func writeFile(path string, data []byte) error {
 		return fmt.Errorf("config: %w", err)
 	}
 	return nil
+}
+
+// httpURL reports whether s is an absolute http or https URL with a host.
+func httpURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }

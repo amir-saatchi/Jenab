@@ -58,7 +58,7 @@ type window struct {
 	skills     map[string]bool    // the skills in block 1, from the last cut
 	tools      []tool.Tool        // the tools in the requests, set at cuts (TASK-033); nil for all
 	tablesAt   int                // the schema version at the cut while tools wait for a first table; -1 when none wait
-	switches   map[string]bool    // the tools with a Settings switch and whether each was on at the cut (8.10)
+	switches   map[string]string  // the tools with a Settings switch or a Variant, and how each was at the cut (8.10, 6.5)
 	workspace  string             // the folder the project linked at the cut (8.5); a change cuts at the next turn
 	last       time.Time          // the last request
 	fired      map[int]bool       // turns whose number check fired (SPIKE-032)

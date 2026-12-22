@@ -191,8 +191,8 @@ type oldSettings struct {
 }
 
 // An older build reads a file this one wrote as it reads any file with
-// keys it doesn't know: mcp, mcp_ask and mcp_off are unknown settings,
-// ignored, and its MCP setting is off. Its decode is this one's: the
+// keys it doesn't know: mcp, mcp_ask and mcp_off, and search (P4-05),
+// are unknown settings, ignored, and its MCP setting is off. Its decode is this one's: the
 // struct, then unknownKeys.
 func TestOlderBuildReadsTheNewFile(t *testing.T) {
 	path := writeConfig(t, "")
@@ -218,7 +218,7 @@ func TestOlderBuildReadsTheNewFile(t *testing.T) {
 	if !strings.Contains(string(raw), "mcp_off: # projects (by ID) kept from other apps") {
 		t.Errorf("mcp_off's comment went:\n%s", raw)
 	}
-	if strings.Join(paths, "; ") != "mcp: unknown setting, ignored; mcp_ask: unknown setting, ignored; mcp_off: unknown setting, ignored" ||
+	if strings.Join(paths, "; ") != "search: unknown setting, ignored; mcp: unknown setting, ignored; mcp_ask: unknown setting, ignored; mcp_off: unknown setting, ignored" ||
 		old.MCPServer || len(old.MCPWrites) != 0 {
 		t.Errorf("%v, %+v", paths, old)
 	}

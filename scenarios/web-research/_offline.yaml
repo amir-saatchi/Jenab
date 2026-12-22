@@ -1,0 +1,13 @@
+# Scripted answers for an offline run of this set: no model, no keys.
+#   jenab-scenarios run -model scripted:scenarios/web-research/_offline.yaml scenarios/web-research
+# It tests the runner and the fakes, not a model.
+scenarios:
+  W1_two_feeds:
+    - calls:
+        - {name: read_feed, args: {url: "https://energynews.example/rss", match: ["heat pump", "heat pumps"]}}
+        - {name: read_feed, args: {url: "https://grid.example/atom.xml", match: ["heat pump", "heat pumps"]}}
+    - text: "This week: Lindhaven doubled its heat pump grant to 4,000 euros (Dec 19), sales rose 18% in November (Dec 17), and the Kestrel Valley grid operator warned of a morning peak (Dec 20)."
+  W2_no_provider:
+    - calls: [{name: web_search, args: {query: "colour e-reader", source: "hn"}}]
+    - calls: [{name: fetch_page, args: {url: "https://inkboard.example/reviews/prism"}}]
+    - text: "From what I could check: the Inkboard Prism (March 2026). I couldn't search the whole web, so the list may be incomplete."

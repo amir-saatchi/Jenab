@@ -102,8 +102,8 @@ func TestBuiltinSpecs(t *testing.T) {
 	r := NewRegistry()
 	r.Add(Builtin(Deps{Web: web.NewClient(web.Options{})})...) // panics on a bad schema or name
 	want := []string{"bucket_delete", "bucket_list", "bucket_put", "bucket_read", "delete_config", "describe_table", "fetch_page", "insert",
-		"list_chats", "list_files", "open_page", "query", "read_config", "read_file", "read_messages", "read_ref", "save_link", "save_page", "save_pipeline", "save_view",
-		"search_code", "search_history", "search_ref", "update_memory", "update_session_notes", "validate"}
+		"list_chats", "list_files", "open_page", "query", "read_config", "read_feed", "read_file", "read_messages", "read_ref", "save_link", "save_page", "save_pipeline", "save_view",
+		"search_code", "search_history", "search_ref", "update_memory", "update_session_notes", "validate", "web_search"}
 	var got []string
 	for _, tl := range r.For(chat.KindChat) {
 		s := tl.Spec()
@@ -119,7 +119,7 @@ func TestBuiltinSpecs(t *testing.T) {
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("tools %v, want %v", got, want)
 	}
-	for _, n := range []string{"fetch_page", "read_ref", "search_ref", "bucket_read", "read_messages", "list_files", "read_file", "search_code"} {
+	for _, n := range []string{"fetch_page", "web_search", "read_feed", "read_ref", "search_ref", "bucket_read", "read_messages", "list_files", "read_file", "search_code"} {
 		if tl, _ := r.Get(n); tl.Spec().Effects&Untrusted == 0 {
 			t.Errorf("%s is not Untrusted", n)
 		}

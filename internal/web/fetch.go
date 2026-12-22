@@ -1,5 +1,6 @@
-// Package web fetches web pages as readable text, under the network rules
-// of SPEC 6.7. Search and feeds come in Phase 4.
+// Package web fetches web pages as readable text, searches the keyless
+// sources and the user's search provider, and reads feeds, under the
+// network rules of SPEC 6.7 (6.5).
 package web
 
 import (
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/amir-saatchi/jenab/internal/appinfo"
+	"github.com/amir-saatchi/jenab/internal/version"
 )
 
 // MaxBody caps a response body (SPEC 6.6); the rest is not read.
@@ -83,11 +85,23 @@ type Resolver interface {
 // Options configure a Client.
 type Options struct {
 	Resolver  Resolver // nil: net.DefaultResolver
-	UserAgent string   // "" means DefaultUserAgent
+	UserAgent string   // "" means DefaultUserAgent()
+	// Sources are the search services' addresses; tests point them at
+	// local servers. A zero field is the real service.
+	Sources Sources
+	// Now is the clock for freshness; nil is time.Now.
+	Now func() time.Time
 }
 
-// DefaultUserAgent names the app, with a link to it.
-const DefaultUserAgent = "Mozilla/5.0 (compatible; " + appinfo.Name + "; +https://github.com/amir-saatchi/Jenab)"
+// ProjectURL is the app's home page, sent in the User-Agent: Wikimedia
+// asks for contact information (6.5).
+const ProjectURL = "https://github.com/amir-saatchi/Jenab"
+
+// DefaultUserAgent names the app and its version, with a link to it
+// (6.5).
+func DefaultUserAgent() string {
+	return "Mozilla/5.0 (compatible; " + appinfo.Name + "/" + version.Get().Version + "; +" + ProjectURL + ")"
+}
 
 // Client is one HTTP client with the network rules: http and https only,
 // no proxy, and no private addresses unless the host is an exception,
@@ -97,16 +111,21 @@ type Client struct {
 	hc       *http.Client // pooled, with no exceptions
 	resolver Resolver
 	agent    string
+	sources  Sources
+	now      func() time.Time
 }
 
 // NewClient returns a Client.
 func NewClient(o Options) *Client {
-	c := &Client{resolver: o.Resolver, agent: o.UserAgent}
+	c := &Client{resolver: o.Resolver, agent: o.UserAgent, sources: o.Sources.withDefaults(), now: o.Now}
 	if c.resolver == nil {
 		c.resolver = net.DefaultResolver
 	}
 	if c.agent == "" {
-		c.agent = DefaultUserAgent
+		c.agent = DefaultUserAgent()
+	}
+	if c.now == nil {
+		c.now = time.Now
 	}
 	c.hc = &http.Client{Transport: c.transport(nil, nil)}
 	return c
@@ -252,21 +271,33 @@ func (e *RedirectError) Unwrap() error { return e.Err }
 // PDF or an image.
 var ErrNotPage = errors.New("web: not a web page or text")
 
-// CheckURL accepts absolute http and https URLs with a host.
+// CheckURL accepts absolute http and https URLs with a host. Its errors
+// never hold a user name or password from raw: they may reach the model.
+// A raw that doesn't parse and has an @ isn't quoted at all, since the
+// parser may take a part of the password for the port, say.
 func CheckURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("web: bad URL %q: %w", raw, err)
+		if strings.Contains(raw, "@") {
+			return nil, errors.New("web: bad URL: it can't be read, and URLs with a user name or password are not allowed")
+		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // url.Error repeats raw
+		}
+		return nil, fmt.Errorf("web: bad URL: %w", err)
 	}
+	shown := *u
+	shown.User = nil
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, &BlockedError{URL: raw, Reason: "only http and https URLs are allowed"}
+		return nil, &BlockedError{URL: shown.String(), Reason: "only http and https URLs are allowed"}
 	}
 	h := Host(u)
 	if h == "" {
-		return nil, fmt.Errorf("web: URL %q has no host", raw)
+		return nil, fmt.Errorf("web: URL %q has no host", shown.String())
 	}
 	if u.User != nil {
-		return nil, &BlockedError{URL: raw, Reason: "URLs with a user name or password are not allowed"}
+		return nil, &BlockedError{URL: shown.String(), Reason: "URLs with a user name or password are not allowed"}
 	}
 	if _, err := netip.ParseAddr(h); err != nil && numeric(h) {
 		return nil, &BlockedError{URL: raw, Reason: "a numeric host must be an IPv4 address in four dotted parts"}
@@ -284,7 +315,7 @@ func canonical(h string) string {
 		return a.Unmap().String()
 	}
 	h = strings.ToLower(h)
-	if a, err := idna.Lookup.ToASCII(h); err == nil {
+	if a, ok := asciiHost(h); ok {
 		h = a
 	}
 	h = strings.TrimRight(h, ".")
@@ -292,6 +323,21 @@ func canonical(h string) string {
 		return a.Unmap().String()
 	}
 	return h
+}
+
+// maxHost is the longest host asciiHost converts, in bytes: DNS takes 253
+// characters, each at most 4 bytes in UTF-8.
+const maxHost = 4 * 253
+
+// asciiHost is h in ASCII (punycode); false when it isn't a valid name.
+// Punycode takes time in the square of the length, so a longer h, which no
+// DNS name is, isn't converted at all.
+func asciiHost(h string) (string, bool) {
+	if len(h) > maxHost {
+		return "", false
+	}
+	a, err := idna.Lookup.ToASCII(h)
+	return a, err == nil
 }
 
 // numeric reports whether host h ends in a number, such as 16843009,
@@ -467,7 +513,7 @@ func ParseHost(s string) (string, error) {
 	// As canonical spells it; an ASCII name that IDNA refuses, such as
 	// one with "_", stays as it is, and the label check decides.
 	h := strings.TrimRight(strings.ToLower(s), ".")
-	if a, err := idna.Lookup.ToASCII(h); err == nil {
+	if a, ok := asciiHost(h); ok {
 		h = a
 	} else if strings.ContainsFunc(h, func(r rune) bool { return r >= utf8.RuneSelf }) {
 		return bad("it isn't a valid name")
@@ -570,44 +616,18 @@ const minText = 200
 // Fetch gets rawURL and turns it into readable text (SPEC 3.7), under the
 // project rules r.
 func (c *Client) Fetch(ctx context.Context, rawURL string, r Rules) (Page, error) {
-	u, err := CheckURL(rawURL)
+	h := http.Header{"Accept": {"text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"}}
+	resp, err := c.call(ctx, rawURL, h, nil, r)
 	if err != nil {
 		return Page{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	final, err := url.Parse(resp.URL)
 	if err != nil {
 		return Page{}, err
 	}
-	req.Header.Set("User-Agent", c.agent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
-	hc, done := c.client(ctx, r)
-	defer done()
-	resp, err := hc.Do(req)
-	if err != nil {
-		var b *BlockedError
-		if errors.As(err, &b) {
-			return Page{}, b
-		}
-		var re *RedirectError
-		if errors.As(err, &re) {
-			return Page{}, re
-		}
-		return Page{}, err
-	}
-	defer resp.Body.Close()
-	final := resp.Request.URL
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return Page{}, &StatusError{URL: final.String(), Status: resp.StatusCode}
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
-	if err != nil {
-		return Page{}, err
-	}
-	p := Page{URL: final.String()}
-	if len(body) > MaxBody {
-		body, p.Truncated = body[:MaxBody], true
-	}
-	ct := resp.Header.Get("Content-Type")
+	body := resp.Body
+	p := Page{URL: resp.URL, Truncated: resp.Truncated}
+	ct := resp.ContentType
 	if ct == "" {
 		ct = http.DetectContentType(body)
 	}
