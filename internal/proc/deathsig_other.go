@@ -1,6 +1,6 @@
 //go:build unix && !linux
 
-package sqlworker
+package proc
 
 import "os/exec"
 

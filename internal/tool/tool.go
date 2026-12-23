@@ -364,7 +364,11 @@ func Run(ctx context.Context, t Tool, call Call) (Result, error) {
 	defer c.timer.Stop()
 	r, err := t.Run(context.WithValue(tctx, clockKey{}, c), call)
 	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(tctx), errTimedOut) {
-		return Result{}, Errorf("%s timed out after %s", t.Spec().Name, d)
+		msg := fmt.Sprintf("%s timed out after %s", t.Spec().Name, d)
+		if we := new(web.PageWaitError); errors.As(err, &we) {
+			msg += ": " + we.Waited()
+		}
+		return Result{}, &Error{Msg: msg}
 	}
 	return r, err
 }

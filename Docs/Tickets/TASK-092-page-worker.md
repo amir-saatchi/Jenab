@@ -1,6 +1,6 @@
 # TASK-092 — Read web pages in a process of their own
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 4
 **Needs:** P4-06
 
@@ -30,3 +30,19 @@ Decide first, with numbers: one worker per page or one kept ready, and how the m
 - *Stop* ends the worker at once.
 - The time added to an ordinary page is measured and in the report.
 - The results for SPIKE-015's pages are unchanged.
+
+## Result
+Done on 2026-12-23. Report: [TASK-092-report.md](reports/TASK-092-report.md).
+
+- **Page worker:** `fetch_page` and `html.extract` read pages in a pool of at most 2 worker processes, kept for 3 minutes, with 384 MiB and 15 s for each page (3.7). The app no longer parses a web page.
+- **The four pages:** the open `<b>` is refused for memory after 0.4 s and the attributes for time after 15 s; the other two are answered in 2 s or less. The app's own memory stays level.
+- **Cost:** 2 ms more for an ordinary page (median), 27 ms with a new worker. The results for SPIKE-015's pages are unchanged.
+- **P4-06's bounds:** those on headings, attributes, figures and `<noscript>`s are gone, since they changed a page's text. Tables, addresses, links and titles keep theirs, since they limit the answer.
+- **Feeds** stay in the app: hostile ones took time in step with their size.
+- **Query workers, on Linux and macOS:** the memory check also runs before each answer, and on Linux it no longer starts at the app's own peak.
+- **Review:** two rounds. The full test suite passed on the merged code.
+- **Not checked:** Linux and macOS were compiled, not run. The app itself was not run, and no live page was read.
+
+Open:
+- The worker isn't in a sandbox of the OS; that it opens nothing rests on what its code imports.
+- The first page after an update may take seconds longer, while the virus scanner reads the new program.

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/amir-saatchi/jenab/internal/pageworker"
 	"github.com/amir-saatchi/jenab/internal/sqlworker"
 )
 
@@ -14,8 +15,10 @@ const workersEnv = "JENAB_TEST_QUERY_WORKERS"
 // TestMain runs this program as a query worker when it is started as one.
 // Only a process withWorkers started can start them: a project opened in a
 // synctest bubble would start one there, and the bubble's clock never
-// moves while it waits for another process.
+// moves while it waits for another process. Page workers need no such care:
+// only a fetch starts one, and no test fetches in a bubble.
 func TestMain(m *testing.M) {
+	pageworker.IfWorker()
 	if os.Getenv(workersEnv) != "" || len(os.Args) > 1 && os.Args[1] == sqlworker.Flag {
 		sqlworker.IfWorker()
 	}

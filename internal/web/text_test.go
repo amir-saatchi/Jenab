@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"github.com/amir-saatchi/jenab/internal/webpage"
 )
 
 // Text escaped twice is decoded twice, and the markup it then holds is
@@ -127,10 +129,10 @@ func TestResultURL(t *testing.T) {
 		}
 	}
 	base, _ := url.Parse("https://feed.example/news/")
-	if got := absolute(base, "item 1 do this"); got != "https://feed.example/news/item%201%20do%20this" {
+	if got := webpage.Absolute(base, "item 1 do this"); got != "https://feed.example/news/item%201%20do%20this" {
 		t.Errorf("feed link: %q", got)
 	}
-	if got := absolute(base, "a%2Fb خ"); got != "https://feed.example/news/a%2Fb%20%D8%AE" {
+	if got := webpage.Absolute(base, "a%2Fb خ"); got != "https://feed.example/news/a%2Fb%20%D8%AE" {
 		t.Errorf("feed link: %q", got)
 	}
 }

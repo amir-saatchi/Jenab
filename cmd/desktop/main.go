@@ -43,6 +43,7 @@ import (
 	settingsui "github.com/amir-saatchi/jenab/internal/native/settings"
 	"github.com/amir-saatchi/jenab/internal/native/shell"
 	"github.com/amir-saatchi/jenab/internal/native/state"
+	"github.com/amir-saatchi/jenab/internal/pageworker"
 	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/pipeline/llmstep"
 	"github.com/amir-saatchi/jenab/internal/pipeline/netstep"
@@ -62,9 +63,10 @@ import (
 )
 
 func main() {
-	// A query worker (SPEC 2.2) is this executable started again; it must
-	// not take a lock or open a window.
+	// A query worker (SPEC 2.2) and a page worker (3.7) are this executable
+	// started again; they must not take a lock or open a window.
 	sqlworker.IfWorker()
+	pageworker.IfWorker()
 	// `Jenab.exe mcp` is the MCP server other apps start (SPEC 8.12), a
 	// bridge to the running app; like a worker, it must not take the lock,
 	// pass its command line on or open a window.
@@ -474,6 +476,7 @@ func run() (err error) {
 		Cancel: cancel,
 		Wait:   []func(context.Context) error{orch.Wait, runs.Wait},
 		Close: func(ctx context.Context) error {
+			pageworker.Close()
 			return errors.Join(projects.CloseAll(ctx), closeRegistry())
 		},
 		Log: log,

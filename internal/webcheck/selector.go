@@ -35,6 +35,7 @@ var ErrSelectorTime = errors.New("web: the selector takes too long on this page;
 // with the page's depth to the power of the parts for "a b c d". Here each
 // part is tried at most once for each element.
 type Selector struct {
+	src   string
 	parts []part
 	last  uint64 // the parts that end a selector of the group
 }
@@ -60,7 +61,7 @@ func ParseSelector(s string) (*Selector, error) {
 	if _, err := cascadia.ParseGroup(s); err != nil {
 		return nil, fmt.Errorf("web: not a CSS selector: %w", err)
 	}
-	sel := &Selector{}
+	sel := &Selector{src: s}
 	for _, g := range groups {
 		for _, c := range g {
 			m, err := cascadia.Parse(c.text)
@@ -76,6 +77,9 @@ func ParseSelector(s string) (*Selector, error) {
 	}
 	return sel, nil
 }
+
+// String is the selector as it was written.
+func (s *Selector) String() string { return s.src }
 
 // compound is a part's text, as the scanner finds it.
 type compound struct {

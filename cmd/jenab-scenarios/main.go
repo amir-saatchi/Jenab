@@ -34,6 +34,7 @@ import (
 
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
+	"github.com/amir-saatchi/jenab/internal/pageworker"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/provider/backends"
 	"github.com/amir-saatchi/jenab/internal/scenario"
@@ -52,7 +53,8 @@ Run "jenab-scenarios run -h" and "jenab-scenarios export -h" for the flags.
 `
 
 func main() {
-	sqlworker.IfWorker() // the scenarios' projects run agent queries in this executable
+	sqlworker.IfWorker()  // the scenarios' projects run agent queries in this executable
+	pageworker.IfWorker() // and would read web pages in it
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)

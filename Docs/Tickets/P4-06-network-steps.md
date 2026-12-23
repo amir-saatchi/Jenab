@@ -39,7 +39,7 @@ Done on 2026-12-23. Report: [P4-06-report.md](reports/P4-06-report.md).
 - **Not checked:** the app itself was not run. The card for several hosts was seen in pictures from headless tests only.
 
 Open:
-- Reading hostile pages can still take minutes or much memory, in the HTML parser and the readability library: [TASK-092](TASK-092-page-worker.md).
+- Reading hostile pages can still take minutes or much memory, in the HTML parser and the readability library: solved in [TASK-092](TASK-092-page-worker.md).
 - Rows a pipeline saved from the web don't mark a turn as untrusted, so Auto may still approve a host after reading them (8.8). The user decides.
 - A change between a submit's check and the run's start isn't covered.
 - `downloads.allowed_mime` has no page in Settings, and one dead feed fails the whole `feed.read`.

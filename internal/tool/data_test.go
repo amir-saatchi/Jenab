@@ -13,13 +13,15 @@ import (
 
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/limit"
+	"github.com/amir-saatchi/jenab/internal/pageworker"
 	"github.com/amir-saatchi/jenab/internal/sqlworker"
 	"github.com/amir-saatchi/jenab/internal/store"
 )
 
-// TestMain lets the test binary be its own query worker.
+// TestMain lets the test binary be its own query and page worker.
 func TestMain(m *testing.M) {
 	sqlworker.IfWorker()
+	pageworker.IfWorker()
 	os.Exit(m.Run())
 }
 

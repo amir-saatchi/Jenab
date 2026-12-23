@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/amir-saatchi/jenab/internal/proc"
 	"github.com/amir-saatchi/jenab/internal/sqlguard"
 )
 
@@ -91,7 +92,7 @@ func FileURI(path string) string {
 // the worker, or the app has ended. Its first frame says that it has
 // opened the file, or why it couldn't.
 func serve(path string, limit uint64, in io.Reader, out io.Writer) int {
-	watchMemory(limit)
+	proc.WatchMemory(limit)
 	db, err := sql.Open("sqlite", dsn(path))
 	if err == nil {
 		db.SetMaxOpenConns(1)
@@ -124,7 +125,9 @@ func serve(path string, limit uint64, in io.Reader, out io.Writer) int {
 		if err == nil {
 			res, err = runQuery(db, g, req)
 		}
-		if _, err := out.Write(encodeResponse(res, err)); err != nil {
+		a := encodeResponse(res, err)
+		proc.CheckMemory(limit) // the answer took memory, too
+		if _, err := out.Write(a); err != nil {
 			return 1
 		}
 	}

@@ -191,6 +191,8 @@ func failed(ctx context.Context, t target, err error) error {
 		msg = t.shown + " isn't a web page"
 	case errors.Is(err, web.ErrSelectorTime):
 		msg = strings.TrimPrefix(web.ErrSelectorTime.Error(), "web: ")
+	case unreadable(err), errors.Is(err, web.ErrPageReader):
+		msg = t.shown + ": " + strings.TrimPrefix(err.Error(), "web: ")
 	case errors.Is(err, web.ErrNotFeed):
 		msg = t.shown + " isn't an RSS or Atom feed; read a web page with html.extract"
 	default:
@@ -220,12 +222,19 @@ func again(e, cause error) error {
 		permanent = errors.Is(cause, tool.ErrNotApproved)
 	default:
 		permanent = errors.As(cause, &be) || errors.As(cause, &tl) || errors.As(cause, &se) || errors.Is(cause, web.ErrNotPage) ||
-			errors.Is(cause, web.ErrNotFeed) || errors.Is(cause, web.ErrBadQuery) || errors.Is(cause, web.ErrSelectorTime)
+			errors.Is(cause, web.ErrNotFeed) || errors.Is(cause, web.ErrBadQuery) || errors.Is(cause, web.ErrSelectorTime) || unreadable(cause)
 	}
 	if permanent {
 		return pipeline.Permanent(e)
 	}
 	return e
+}
+
+// unreadable reports whether err is about a page that arrived but can't be
+// read: past a limit of its worker, or HTML the libraries fail on. A retry
+// would end the same way. These errors quote nothing of the page.
+func unreadable(err error) bool {
+	return errors.As(err, new(*web.PageLimitError)) || errors.Is(err, web.ErrPageHTML) || errors.Is(err, web.ErrPageRead) || errors.Is(err, web.ErrPageLarge)
 }
 
 // stepError is what the run log shows; the cause is for errors.Is.

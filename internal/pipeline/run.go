@@ -701,7 +701,16 @@ func (ru *run) tries(ctx context.Context, i int, st *view.PipelineStep, rt Step,
 		case res.abandoned:
 			return out, a, tokens, Permanent(fmt.Errorf("the step took longer than its timeout (%s) and didn't stop when asked, so it was given up", stepLimit))
 		case timedOut:
-			err = fmt.Errorf("the step took longer than its timeout (%s)", stepLimit)
+			msg := fmt.Sprintf("the step took longer than its timeout (%s)", stepLimit)
+			// A page may have waited for others to be read (web.PageWaitError).
+			var w interface {
+				error
+				Waited() string
+			}
+			if errors.As(err, &w) {
+				msg += ": " + w.Waited()
+			}
+			err = errors.New(msg)
 		case errors.Is(err, store.ErrSchemaMoved) && !res.wrote && moves < maxSchemaMoves:
 			moves++
 			r.d.Log.Info("pipeline: a migration landed before a step's write; checking again", "run", ru.id, "step", st.ID)

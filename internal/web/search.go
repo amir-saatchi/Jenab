@@ -12,10 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/amir-saatchi/jenab/internal/secret"
-	"github.com/amir-saatchi/jenab/internal/webcheck"
+	"github.com/amir-saatchi/jenab/internal/webpage"
 )
 
 // Search sources (6.5, SPIKE-020).
@@ -512,57 +511,11 @@ func (c *Client) searxng(ctx context.Context, q SearchReq, base string, r Rules)
 // after a space, or a character that hides or turns text, can't read as
 // more of the result; "" for anything else.
 func resultURL(s string) string {
-	u, err := url.Parse(escapeRaw(strings.TrimSpace(s)))
+	u, err := url.Parse(webpage.EscapeRaw(strings.TrimSpace(s)))
 	if err != nil {
 		return ""
 	}
-	return outsideURL(u)
-}
-
-// outsideURL is u, parsed from an escapeRaw text, as resultURL gives it:
-// "" unless http or https with a host and at most maxLinkURL bytes; the host in ASCII (punycode), the
-// name host approval uses too; without user info, which a link has no use
-// for and could carry words.
-func outsideURL(u *url.URL) string {
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return ""
-	}
-	v := *u
-	v.User = nil
-	if h := v.Hostname(); strings.ContainsFunc(h, func(r rune) bool { return r > unicode.MaxASCII }) {
-		a, ok := webcheck.ASCIIHost(h)
-		if !ok {
-			return ""
-		}
-		v.Host = a
-		if p := u.Port(); p != "" {
-			v.Host += ":" + p
-		}
-	}
-	if escapeRaw(v.Host) != v.Host {
-		return "" // url.Parse lets quotes and angle brackets into a host
-	}
-	if s := v.String(); len(s) <= maxLinkURL {
-		return s
-	}
-	return ""
-}
-
-// escapeRaw percent-encodes what a URL can't hold as it is: spaces,
-// control characters, everything outside ASCII (format characters such as
-// U+202E included), quotes, angle brackets and the few signs that make
-// url.URL encode a path again, which would turn its %2F into a slash.
-// What is encoded already stays as it is.
-func escapeRaw(s string) string {
-	var b strings.Builder
-	for i := range len(s) {
-		if c := s[i]; c <= ' ' || c >= 0x7f || strings.IndexByte("\"<>\\^`{|}", c) >= 0 {
-			fmt.Fprintf(&b, "%%%02X", c)
-		} else {
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
+	return webpage.OutsideURL(u)
 }
 
 // httpURL reports whether s is an absolute http or https URL.

@@ -11,7 +11,7 @@ Writing the code out, and checking it against later phases, added these to the m
 2. **`internal/logfile`:** the rotating log writer and the `slog` setup (Q36).
 3. **Publisher seams:** `agent`, `pipeline` and `project` each define a small `Publisher` interface for their events; `app.Publisher` implements it, and `cmd/desktop` gives it the function that sends the events to the UI's stores (section 2). This is the Q13 rule (the seam lives with its user), and it's how lower packages send events without importing `app`.
 4. **`internal/workspace`:** the linked folder and its rules (8.5): paths stay inside, no links out, `.gitignore`, blocked credential files. The v1 read tools use it, and Phase 6's `edit_file` and `write_file` reuse the same checks.
-5. **`internal/proc`:** child processes in a Job Object on Windows, with a memory cap, only the listed environment, and the whole tree killed on stop. Used by the Starlark worker (v1), MCP stdio servers (Phase 5) and `run_command` (Phase 6).
+5. **`internal/proc`:** child processes in a Job Object on Windows, with a memory cap, only the listed environment, and the whole tree killed on stop. It holds the query and page workers' process code since TASK-092; the Starlark worker (v1), MCP stdio servers (Phase 5) and `run_command` (Phase 6) are to use it too.
 6. **`internal/mcp`** (Phase 5): the MCP client and one server process per project (8.7).
 7. **`internal/sysmem`** (P1-14): free memory and its level (ok, low, critical) for the bottom bar (5.12), and later for the memory check before a command starts (8.5). Commit headroom out of the commit limit on Windows, MemAvailable out of MemTotal on Linux, the pressure level on macOS.
 
@@ -44,6 +44,7 @@ The app, on MyGo (SPIKE-048). It builds the services in import order, then the s
 ```go
 func main() {
     sqlworker.IfWorker()                        // a query worker (2.2) is this exe started again; it exits here
+    pageworker.IfWorker()                       // a page worker (3.7), the same way
     // later: with --script-worker, script.Serve(os.Stdin, os.Stdout), the Starlark child process (Q4)
     mygo.App.SetName(appinfo.Name)
     if !mygo.App.RequestSingleInstanceLock() { return } // a second launch shows the running window
@@ -111,7 +112,7 @@ func run() error {
 - **Pipelines** (P4-03, P4-10): the steps are registered (`RegisterDataSteps`, `llmstep.Register`) before the scheduler starts, in a goroutine; `projectEvents.Set(sched)` passes config changes on, and `Refuse` stops the scheduler first. `appBusy` doesn't count runs on its own yet.
 - **Bench build:** `-tags bench` adds `bench.go` and `bench_shot.go` (and `bench_update.go`, `bench_file.go`): microsecond log stamps, marks in the log, and a loopback port (`JENAB_BENCH_PORT`) that `cmd/jenab-bench` drives, with the run's token (`JENAB_BENCH_TOKEN`) required in `X-Jenab-Bench-Token` on every route (P3-13). `bench_input.go` adds `/click` and `/type` on the app's own window. `GET /state` has `busy` (`appBusy`), and `POST /panic` posts a closure that panics, for the crash log (TASK-067). Secrets stay in memory (`newKeyring`). The release build has no bench code.
 - **MCP server** (SPEC 8.12, TASK-085):
-  - `main()` runs `mcpserver.BridgeMain` for `Jenab.exe mcp` right after `sqlworker.IfWorker()`, before the single-instance lock.
+  - `main()` runs `mcpserver.BridgeMain` for `Jenab.exe mcp` right after `sqlworker.IfWorker()` and `pageworker.IfWorker()`, before the single-instance lock.
   - In the app, `mcpserver.Host` follows the `mcp_server` setting: it creates the pipe (or the Unix socket), retries it with backoff, and reports errors to *Settings → General*.
   - Calls go to `app.MCPService`, which runs the agent's tools and the page runner and opens projects with `project.Manager.OpenQuietly`.
   - `internal/mcpserver` holds the channel protocol (one connection per call, plus watch connections), the pipe with its owner, DACL and label, the bridge on `modelcontextprotocol/go-sdk`, and the gate and tap around the SDK.
@@ -881,6 +882,8 @@ P4-10 added the scheduler in `internal/pipeline/scheduler.go`: `NewScheduler(Sch
 P4-11 added the failure streak (`store.FailureStreak`, read from the run log) and alerts: `pipeline/alerts.go` and `failurekey.go` decide what is told, `app.RunAlerts` (`internal/app/schedules.go`) turns an alert into a notification row, a desktop notification and `agent.Orchestrator.RunEnded` (`internal/agent/runs.go`, Mother's notices). `Scheduler.SetPaused`, `Upcoming`, `Flagged` and `Runner.Active` feed `app.PipelineService.Schedules` for the rail and the bottom bar (`native/state/schedules.go`, `native/shell/schedules.go`). `internal/login` is start at login behind a `Values` seam (the Run key on Windows).
 
 P4-06 added `internal/pipeline/netstep` (`http.get`, `http.download`, `html.extract`, `web.search`, `feed.read`), on the one request path in `internal/web/call.go`. `internal/webcheck` holds the checks of URLs, hosts, headers, selectors and spans and opens no connection, so `view` and `viewrun` can use it without `web` (R-48). `view/pipeline_hosts.go` finds the hosts a pipeline or a form writes out; `internal/tool/config.go` asks for them in one card (`chat.Approval.Targets`); `app.FormService` checks them again at the submit; `view/pipeline_migrate.go` checks them after a migration's updates. The redirect rules are `tool.ApprovedRedirect` and `tool.PublicRedirect`.
+
+TASK-092 moved the reading of pages out of `internal/web`, which keeps the requests, feeds and search. `internal/webpage` takes a page's title, text and links and opens nothing; only `internal/pageworker`, the pool and the worker, calls it. Their limits are in `pageworker/limits.go`. A program that reads pages, and `TestMain` of a package whose tests do, calls `pageworker.IfWorker` first; without it a read is an error. `internal/webpage/webpagetest` holds the hostile pages.
 
 `view` gets a `Runs` value for forms that start a pipeline; `pipeline.Runner` has that method, so `app` passes the runner in and `view` never imports `pipeline`.
 

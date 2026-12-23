@@ -1,4 +1,4 @@
-package sqlworker
+package proc
 
 import (
 	"os/exec"
@@ -15,18 +15,23 @@ import (
 // job caps the worker's committed memory, and kills it when the job's last
 // handle closes, which the app holds, so workers end with the app however
 // it ends. The job reports a worker that reached the cap to a completion
-// port; the pool then terminates the job at once, because a Go process
-// that has run out of memory inside a job can hang instead of exiting.
+// port; the owner then terminates the job at once (Watch), because a Go
+// process that has run out of memory inside a job can hang instead of
+// exiting.
 
-func configure(cmd *exec.Cmd) {
+// Configure prepares cmd before it starts: it gets no window.
+func Configure(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
-// watchMemory is for other systems; here the job caps the memory.
-func watchMemory(uint64) {}
+// WatchMemory is for other systems; here the job caps the memory.
+func WatchMemory(uint64) {}
 
-// limits is a worker's job and the port it reports to.
-type limits struct {
+// CheckMemory is for other systems, too.
+func CheckMemory(uint64) {}
+
+// Job is a worker's job and the port it reports to.
+type Job struct {
 	mu        sync.Mutex // guards the handles against use after release
 	job, port windows.Handle
 	released  bool
@@ -45,15 +50,21 @@ type jobAssociateCompletionPort struct {
 	CompletionPort windows.Handle
 }
 
-// limit puts the started worker in a new job capped at memory bytes. The
-// job's messages wait in the port until watch reads them.
-func limit(cmd *exec.Cmd, memory uint64) (*limits, error) {
+// Limit puts the started worker in a new job capped at memory bytes. The
+// job's messages wait in the port until Watch reads them.
+func Limit(cmd *exec.Cmd, memory uint64) (*Job, error) { return limit(cmd, memory, 0) }
+
+// LimitAlone is Limit for a worker that starts no process: one it tries to
+// start is refused.
+func LimitAlone(cmd *exec.Cmd, memory uint64) (*Job, error) { return limit(cmd, memory, 1) }
+
+func limit(cmd *exec.Cmd, memory uint64, processes uint32) (*Job, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	l := &limits{job: job, drained: make(chan struct{})}
-	fail := func(err error) (*limits, error) {
+	l := &Job{job: job, drained: make(chan struct{})}
+	fail := func(err error) (*Job, error) {
 		l.close()
 		return nil, err
 	}
@@ -61,6 +72,10 @@ func limit(cmd *exec.Cmd, memory uint64) (*limits, error) {
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY |
 		windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
 	info.ProcessMemoryLimit = uintptr(memory)
+	if processes > 0 {
+		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+		info.BasicLimitInformation.ActiveProcessLimit = processes
+	}
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		return fail(err)
@@ -87,12 +102,12 @@ func limit(cmd *exec.Cmd, memory uint64) (*limits, error) {
 
 var getQueuedCompletionStatus = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetQueuedCompletionStatus")
 
-// watch reads the job's messages until the job is empty; onMemory runs
+// Watch reads the job's messages until the job is empty; onMemory runs
 // when the worker reaches the cap. For job messages
 // the OVERLAPPED pointer holds a process ID, so it is read into a
 // uintptr: a pointer variable holding it could crash the garbage
 // collector.
-func (l *limits) watch(onMemory func()) {
+func (l *Job) Watch(onMemory func()) {
 	defer close(l.drained)
 	for {
 		var msg uint32
@@ -112,8 +127,8 @@ func (l *limits) watch(onMemory func()) {
 	}
 }
 
-// kill terminates the job, and so the worker.
-func (l *limits) kill() {
+// Kill terminates the job, and so the worker.
+func (l *Job) Kill() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.released {
@@ -121,9 +136,9 @@ func (l *limits) kill() {
 	}
 }
 
-// release closes the handles once the worker has exited, after the port
-// has given every message, so memoryHit is final.
-func (l *limits) release() {
+// Release closes the handles once the worker has exited, after the port
+// has given every message, so MemoryHit is final.
+func (l *Job) Release() {
 	select {
 	case <-l.drained:
 	case <-time.After(time.Second):
@@ -131,7 +146,7 @@ func (l *limits) release() {
 	l.close()
 }
 
-func (l *limits) close() {
+func (l *Job) close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.released {
@@ -144,11 +159,11 @@ func (l *limits) close() {
 	windows.CloseHandle(l.job)
 }
 
-// memoryHit reports that the worker reached the cap.
-func (l *limits) memoryHit() bool { return l.memHit.Load() }
+// MemoryHit reports that the worker reached the cap.
+func (l *Job) MemoryHit() bool { return l.memHit.Load() }
 
-// peak is the most memory the worker has committed, for tests.
-func (l *limits) peak() uint64 {
+// Peak is the most memory the worker has committed, for tests.
+func (l *Job) Peak() uint64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.released {

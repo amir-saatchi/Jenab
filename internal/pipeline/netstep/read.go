@@ -254,9 +254,9 @@ func (s *steps) extract(ctx context.Context, in *pipeline.Input) (pipeline.Outpu
 			}
 			var tl *web.TooLargeError
 			if errors.As(err, &tl) {
-				err = fmt.Errorf("html is larger than %d MB", tl.Max>>20)
+				return pipeline.Output{}, pipeline.Permanent(fmt.Errorf("html is larger than %d MB", tl.Max>>20))
 			}
-			return pipeline.Output{}, pipeline.Permanent(errors.New(strings.TrimPrefix(err.Error(), "web: ")))
+			return pipeline.Output{}, again(errors.New(strings.TrimPrefix(err.Error(), "web: ")), err)
 		}
 	}
 	status := "ok"

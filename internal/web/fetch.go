@@ -23,8 +23,10 @@ import (
 	"golang.org/x/net/html/charset"
 
 	"github.com/amir-saatchi/jenab/internal/appinfo"
+	"github.com/amir-saatchi/jenab/internal/pageworker"
 	"github.com/amir-saatchi/jenab/internal/version"
 	"github.com/amir-saatchi/jenab/internal/webcheck"
+	"github.com/amir-saatchi/jenab/internal/webpage"
 )
 
 // MaxBody caps a response body (SPEC 6.6); the rest is not read.
@@ -481,9 +483,6 @@ type Page struct {
 	NeedsJavaScript bool
 }
 
-// minText is the text length below which an HTML page needs JavaScript.
-const minText = 200
-
 // Fetch gets rawURL and turns it into readable text (SPEC 3.7), under the
 // project rules r.
 func (c *Client) Fetch(ctx context.Context, rawURL string, r Rules) (Page, error) {
@@ -496,11 +495,11 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, r Rules) (Page, error
 		p.Text = string(f.text)
 		return p, nil
 	}
-	p.Title, p.Text, err = readable(f.text, f.url)
+	x, err := pageworker.Read(ctx, webpage.Request{Page: f.text, URL: f.url})
 	if err != nil {
 		return Page{}, err
 	}
-	p.NeedsJavaScript = almostNoText(p.Text)
+	p.Title, p.Text, p.NeedsJavaScript = x.Title, x.Text, x.NeedsJavaScript
 	return p, nil
 }
 
@@ -517,6 +516,7 @@ type fetched struct {
 // ErrNotPage.
 func (c *Client) page(ctx context.Context, rawURL string, r Rules) (fetched, error) {
 	h := http.Header{"Accept": {"text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"}}
+	pageworker.Warm() // ready by the time the page is here
 	resp, err := c.call(ctx, rawURL, h, nil, r)
 	if err != nil {
 		return fetched{}, err

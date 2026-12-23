@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/amir-saatchi/jenab/internal/webpage"
 	"golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding/unicode"
 )
@@ -100,7 +101,7 @@ func ParseFeed(body []byte, contentType string, base *url.URL) (Feed, error) {
 		return Feed{}, fmt.Errorf("%w (%v)", ErrNotFeed, err)
 	}
 	f := Feed{URL: base.String(), Truncated: tokens.full}
-	links := linkBase(base)
+	links := webpage.LinkBase(base)
 	switch strings.ToLower(d.XMLName.Local) {
 	case "rss", "rdf":
 		f.Title = cleanText(d.Channel.Title.text(), maxResultTitle)
@@ -455,7 +456,7 @@ func (it xmlItem) item(base *url.URL) FeedItem {
 	if strings.TrimSpace(date) == "" {
 		date = it.Date
 	}
-	return FeedItem{Title: cleanText(it.Title.text(), maxResultTitle), URL: absolute(base, link), Summary: cleanText(summary, maxSnippet), Published: ParseDate(date)}
+	return FeedItem{Title: cleanText(it.Title.text(), maxResultTitle), URL: webpage.Absolute(base, link), Summary: cleanText(summary, maxSnippet), Published: ParseDate(date)}
 }
 
 func (e xmlEntry) item(base *url.URL) FeedItem {
@@ -479,21 +480,7 @@ func (e xmlEntry) item(base *url.URL) FeedItem {
 			date = d
 		}
 	}
-	return FeedItem{Title: cleanText(e.Title.text(), maxResultTitle), URL: absolute(base, link), Summary: cleanText(summary, maxSnippet), Published: ParseDate(date)}
-}
-
-// absolute is link resolved against base, or "" unless it is http or
-// https and at most maxLinkURL bytes.
-func absolute(base *url.URL, link string) string {
-	link = strings.TrimSpace(link)
-	if link == "" {
-		return ""
-	}
-	u, err := base.Parse(escapeRaw(link))
-	if err != nil {
-		return ""
-	}
-	return outsideURL(u)
+	return FeedItem{Title: cleanText(e.Title.text(), maxResultTitle), URL: webpage.Absolute(base, link), Summary: cleanText(summary, maxSnippet), Published: ParseDate(date)}
 }
 
 // FeedFilter picks the items read_feed and feed.read return (6.5).

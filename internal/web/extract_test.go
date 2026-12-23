@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,9 @@ import (
 	"time"
 
 	"golang.org/x/net/http/httpguts"
+
+	"github.com/amir-saatchi/jenab/internal/pageworker"
+	"github.com/amir-saatchi/jenab/internal/webpage"
 )
 
 const newsPage = `<!doctype html><html><head><title> News &amp; more </title><base href="/en/"></head><body>
@@ -36,7 +38,7 @@ func TestExtractSelector(t *testing.T) {
 			t.Fatal(err)
 		}
 		u, _ := url.Parse("https://site.test/news/index.html")
-		x, err := extract(t.Context(), []byte(newsPage), u, sel)
+		x, err := pageworker.Read(t.Context(), webpage.Request{Page: []byte(newsPage), URL: u, Selector: sel})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +51,7 @@ func TestExtractSelector(t *testing.T) {
 	if x.Title != "News & more" || x.Matches != 2 {
 		t.Errorf("title %q, %d matches", x.Title, x.Matches)
 	}
-	want := []Link{{"First story", "https://site.test/a/1?x=1&y=2"}, {"Second", "https://site.test/en/b"}, {"Z", "https://other.test/z"}}
+	want := []Link{{Text: "First story", URL: "https://site.test/a/1?x=1&y=2"}, {Text: "Second", URL: "https://site.test/en/b"}, {Text: "Z", URL: "https://other.test/z"}}
 	if !slices.Equal(x.Links, want) {
 		t.Errorf("links %+v", x.Links)
 	}
@@ -130,7 +132,7 @@ func TestExtractHostile(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if d > 20*time.Second || len(x.Links) > maxLinks {
+		if d > 20*time.Second || len(x.Links) > webpage.MaxLinks {
 			t.Errorf("%s: %v, %d links", name, d, len(x.Links))
 		}
 		t.Logf("%s: %v", name, d.Round(time.Millisecond))
@@ -297,19 +299,5 @@ func TestGetAndOpen(t *testing.T) {
 	defer s.Close()
 	if n, err := io.Copy(io.Discard, s); err != nil || n != 6<<20 {
 		t.Errorf("stream: %d, %v", n, err)
-	}
-}
-
-// A cancel ends the readable mode at once, though the library goes on.
-func TestExtractCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	stop := make(chan struct{})
-	defer close(stop)
-	go cancel()
-	if _, err := abandon(ctx, func() (int, error) { <-stop; return 1, nil }); !errors.Is(err, context.Canceled) {
-		t.Errorf("canceled: %v", err)
-	}
-	if _, err := abandon(t.Context(), func() (int, error) { panic("x") }); err == nil {
-		t.Error("a panic gave no error")
 	}
 }

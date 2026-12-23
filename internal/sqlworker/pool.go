@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/amir-saatchi/jenab/internal/proc"
 	"github.com/amir-saatchi/jenab/internal/sqlguard"
 )
 
@@ -303,7 +304,7 @@ type worker struct {
 	cmd    *exec.Cmd
 	in     io.WriteCloser
 	out    *bufio.Reader
-	lim    *limits
+	lim    limits
 	errs   tail
 	memory uint64
 	exited chan struct{} // closed when the process has ended and lim is released
@@ -317,7 +318,7 @@ func start(path string, memory uint64) (*worker, error) {
 		return nil, fmt.Errorf("sqlworker: %w", err)
 	}
 	cmd := exec.Command(exe, Flag, path, strconv.FormatUint(memory, 10))
-	configure(cmd)
+	proc.Configure(cmd)
 	w := &worker{cmd: cmd, memory: memory, exited: make(chan struct{})}
 	cmd.Stderr = &w.errs
 	in, err := cmd.StdinPipe()
@@ -334,15 +335,15 @@ func start(path string, memory uint64) (*worker, error) {
 	w.in, w.out = in, bufio.NewReaderSize(out, 64<<10)
 	// The worker only opens the file before its first request, which is
 	// sent after this.
-	if w.lim, err = limit(cmd, memory); err != nil {
+	if w.lim.Job, err = proc.Limit(cmd, memory); err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
 		return nil, fmt.Errorf("sqlworker: limit a worker: %w", err)
 	}
-	go w.lim.watch(func() { w.kill(whyMemory) })
+	go w.lim.Watch(func() { w.kill(whyMemory) })
 	go func() {
 		cmd.Wait()
-		w.lim.release()
+		w.lim.Release()
 		close(w.exited)
 	}()
 	if started != nil {
@@ -399,7 +400,7 @@ func (w *worker) query(ctx context.Context, frame []byte) (Result, error) {
 	w.kill(whyBroken)
 	<-w.exited
 	switch {
-	case w.why.Load() == whyMemory || w.lim.memoryHit():
+	case w.why.Load() == whyMemory || w.lim.MemoryHit():
 		return Result{}, &MemoryError{Limit: w.memory}
 	case w.why.Load() == whyClosed:
 		return Result{}, ErrClosed

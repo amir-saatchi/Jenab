@@ -1,4 +1,4 @@
-package sqlworker
+package proc
 
 import (
 	"os/exec"
