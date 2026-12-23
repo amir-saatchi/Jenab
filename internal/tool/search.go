@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -114,25 +113,6 @@ func (t *webSearch) Spec() Spec {
 func (t *webSearch) Run(ctx context.Context, call Call) (Result, error) { return t.args.Run(ctx, call) }
 
 func (t *webSearch) run(ctx context.Context, env *Env, a webSearchArgs) (Result, error) {
-	var p *web.Provider
-	if t.search.kind() != "" && t.search.Provider != nil {
-		var err error
-		if p, err = t.search.Provider(ctx); err != nil {
-			if a.Source == "" || a.Source == web.SourceWeb {
-				return Result{}, &Error{Msg: "could not search: " + err.Error(), Err: err}
-			}
-			p = nil
-		}
-	}
-	if a.Source == "" {
-		if p == nil {
-			return Result{}, &Error{Msg: "give a source: " + strings.Join(web.KeylessSources, " or ")}
-		}
-		a.Source = web.SourceWeb
-	}
-	if a.Limit < 0 || a.Limit > web.MaxSearchLimit {
-		return Result{}, Errorf("limit must be from 1 to %d", web.MaxSearchLimit)
-	}
 	var warnings []string
 	if a.Lang != "" && a.Source != web.SourceWikipedia {
 		warnings = append(warnings, "lang is only for wikipedia, so it was ignored")
@@ -140,15 +120,46 @@ func (t *webSearch) run(ctx context.Context, env *Env, a webSearchArgs) (Result,
 	}
 	ask := AskPrivate(env, "web_search")
 	rules := web.Rules{Private: env.PrivateHosts, AskPrivate: ask, Redirect: approvedRedirect(env, "")}
-	got, err := t.web.Search(ctx, web.SearchReq{Query: a.Query, Limit: a.Limit, Freshness: a.Freshness, Source: a.Source, Lang: a.Lang}, p, rules)
+	got, err := t.search.Run(ctx, t.web, web.SearchReq{Query: a.Query, Limit: a.Limit, Freshness: a.Freshness, Source: a.Source, Lang: a.Lang}, rules)
 	if err != nil {
-		if ctx.Err() != nil {
-			return Result{}, err
-		}
-		return Result{}, searchError(a.Source, err, ask == nil)
+		return Result{}, err
 	}
 	got.Warnings = append(warnings, got.Warnings...)
 	return Result{Text: webSearchText(a.Query, got)}, nil
+}
+
+// Run makes the search q with the provider set up now, for web_search and
+// the pipeline step web.search (6.5). An empty source is web when a
+// provider is set up. An error is an *Error that wraps the cause, or ctx's.
+func (s Search) Run(ctx context.Context, c *web.Client, q web.SearchReq, r web.Rules) (web.Searched, error) {
+	var p *web.Provider
+	if s.kind() != "" && s.Provider != nil {
+		var err error
+		if p, err = s.Provider(ctx); err != nil {
+			if q.Source == "" || q.Source == web.SourceWeb {
+				return web.Searched{}, &Error{Msg: "could not search: " + err.Error(), Err: err}
+			}
+			p = nil
+		}
+	}
+	if q.Source == "" {
+		if p == nil {
+			msg := "give a source: " + strings.Join(web.KeylessSources, " or ")
+			return web.Searched{}, &Error{Msg: msg, Err: &web.SourceError{Msg: msg}}
+		}
+		q.Source = web.SourceWeb
+	}
+	if q.Limit < 0 || q.Limit > web.MaxSearchLimit {
+		return web.Searched{}, Errorf("limit must be from 1 to %d", web.MaxSearchLimit)
+	}
+	got, err := c.Search(ctx, q, p, r)
+	if err != nil {
+		if ctx.Err() != nil {
+			return web.Searched{}, err
+		}
+		return web.Searched{}, searchError(q.Source, err, r.AskPrivate == nil)
+	}
+	return got, nil
 }
 
 // searchError is the model's error for a failed search; no text in it
@@ -175,20 +186,20 @@ func searchError(source string, err error, noAsk bool) error {
 	case errors.As(err, &re) && source == web.SourceWeb:
 		// Where the provider redirects to may repeat its path or a token:
 		// the host only, and no other text of the error.
-		msg += "it redirected to " + hostOnly(re.URL)
-		if errors.Is(err, errNotApproved) {
+		msg += "it redirected to " + HostOnly(re.URL)
+		if errors.Is(err, ErrNotApproved) {
 			msg += ", a host not approved for this project"
 		} else {
 			msg += ", which was refused"
 		}
-	case errors.As(err, &re) && errors.Is(err, errNotApproved):
+	case errors.As(err, &re) && errors.Is(err, ErrNotApproved):
 		msg += "it redirected to " + re.URL + ", on a host not approved for this project"
 	case errors.As(err, &be) && source == web.SourceWeb:
 		// The provider's URL comes from Settings: the model gets its host
 		// only, never a path, a query or credentials (P4-05 review M3).
-		msg += "its address " + hostOnly(be.URL) + " is blocked: " + be.Reason
+		msg += "its address " + HostOnly(be.URL) + " is blocked: " + be.Reason
 		if be.Private && noAsk {
-			msg += PrivateHint(hostOnly(be.URL))
+			msg += PrivateHint(HostOnly(be.URL))
 		}
 	case errors.As(err, &be):
 		msg += strings.TrimPrefix(be.Error(), "web: ")
@@ -200,17 +211,17 @@ func searchError(source string, err error, noAsk bool) error {
 	case errors.Is(err, web.ErrBadQuery):
 		msg = strings.TrimPrefix(err.Error(), "web: bad query: ")
 	case source == web.SourceWeb:
-		msg += providerCause(err)
+		msg += RequestCause(err)
 	default:
 		msg += strings.TrimPrefix(err.Error(), "web: ")
 	}
 	return &Error{Msg: msg, Err: err}
 }
 
-// providerCause is why a request to the search provider failed, without a
+// RequestCause is why a request failed, without a
 // URL: the client's error repeats the request's, which its cause doesn't,
 // and a few causes quote one, such as a redirect's that can't be read.
-func providerCause(err error) string {
+func RequestCause(err error) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		err = ue.Err
@@ -222,8 +233,8 @@ func providerCause(err error) string {
 	return s
 }
 
-// hostOnly is the host of s, a URL or a bare host as BlockedError gives it.
-func hostOnly(s string) string {
+// HostOnly is the host of s, a URL or a bare host as BlockedError gives it.
+func HostOnly(s string) string {
 	if u, err := url.Parse(s); err == nil && u.Host != "" {
 		return web.Host(u)
 	}
@@ -338,7 +349,7 @@ func hostNeeds(ctx context.Context, c *web.Client, env *Env, rawURL, by string, 
 }
 
 func (t *readFeed) run(ctx context.Context, env *Env, a readFeedArgs) (Result, error) {
-	since, err := parseSince(a.Since, t.now())
+	since, err := web.ParseSince(a.Since, t.now())
 	if err != nil {
 		return Result{}, &Error{Msg: err.Error()}
 	}
@@ -350,7 +361,7 @@ func (t *readFeed) run(ctx context.Context, env *Env, a readFeedArgs) (Result, e
 			return Result{}, err
 		}
 		var re *web.RedirectError
-		if errors.As(err, &re) && errors.Is(err, errNotApproved) {
+		if errors.As(err, &re) && errors.Is(err, ErrNotApproved) {
 			return Result{}, &Error{Msg: "could not read " + a.URL + ": it redirects to " + re.URL +
 				", on a host not approved for this project; call read_feed with that URL to ask for it", Err: err}
 		}
@@ -366,34 +377,6 @@ func (t *readFeed) run(ctx context.Context, env *Env, a readFeedArgs) (Result, e
 	}
 	items := web.FilterItems(f.Items, web.FeedFilter{Match: a.Match, Since: since, Limit: a.Limit})
 	return Result{Text: feedText(f, items, a, since)}, nil
-}
-
-// parseSince reads since: a span back from now (24h, 7d, 2w), a date, or
-// all; "" is 7 days.
-func parseSince(s string, now time.Time) (time.Time, error) {
-	s = strings.ToLower(strings.TrimSpace(s))
-	switch s {
-	case "":
-		return now.Add(-web.DefaultFeedSince), nil
-	case "all", "any":
-		return time.Time{}, nil
-	}
-	if t, err := time.Parse("2006-01-02", s); err == nil {
-		return t, nil
-	}
-	bad := fmt.Errorf("since %q is not a span such as 24h, 7d or 2w, a date such as 2006-01-02, or all", s)
-	if len(s) < 2 {
-		return time.Time{}, bad
-	}
-	n, err := strconv.Atoi(s[:len(s)-1])
-	if err != nil || n <= 0 || n > 3660 {
-		return time.Time{}, bad
-	}
-	unit := map[byte]time.Duration{'h': time.Hour, 'd': 24 * time.Hour, 'w': 7 * 24 * time.Hour}[s[len(s)-1]]
-	if unit == 0 {
-		return time.Time{}, bad
-	}
-	return now.Add(-time.Duration(n) * unit), nil
 }
 
 // feedText is read_feed's result for the model.

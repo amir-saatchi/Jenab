@@ -80,6 +80,14 @@ type Input struct {
 	Priority limit.Priority
 	// With is the step's with, evaluated, but for its per-item fields.
 	With map[string]any
+	// Written is the step's with as the pipeline writes it, its
+	// expressions not evaluated: a URL's host needs approval when it is
+	// written out, and only then (6.7). It is read, never changed.
+	Written map[string]any
+	// Hosts are the hosts the pipeline writes out, and Names those it
+	// writes without a URL (view.Result): a request that gets one of them
+	// from an expression needs its approval too.
+	Hosts, Names []string
 	// PerItem are the per-item fields (transform.map's fields,
 	// transform.filter's condition), compiled; the step evaluates them with
 	// Template.EvalEach and Env.
@@ -131,7 +139,8 @@ type permanent struct{ error }
 
 func (p *permanent) Unwrap() error { return p.error }
 
-func isPermanent(err error) bool {
+// IsPermanent reports whether err was marked with Permanent.
+func IsPermanent(err error) bool {
 	var p *permanent
 	return errors.As(err, &p)
 }

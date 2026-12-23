@@ -135,8 +135,8 @@ func wantErr(t *testing.T, err error, msg string, permanent bool) {
 	if err == nil || !strings.Contains(err.Error(), msg) {
 		t.Fatalf("err %v, want %q", err, msg)
 	}
-	if isPermanent(err) != permanent {
-		t.Errorf("err %v: permanent %v, want %v", err, isPermanent(err), permanent)
+	if IsPermanent(err) != permanent {
+		t.Errorf("err %v: permanent %v, want %v", err, IsPermanent(err), permanent)
 	}
 }
 
@@ -229,7 +229,7 @@ func TestTransformMapFilter(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = d.callIn(ctx, "transform.map", map[string]any{"items": items}, map[string]any{"fields": map[string]any{"a": "${{ item.id }}"}}, nil)
-	if err == nil || isPermanent(err) {
+	if err == nil || IsPermanent(err) {
 		t.Errorf("stopped: %v", err)
 	}
 }
@@ -710,6 +710,8 @@ func TestJSONExtractBounds(t *testing.T) {
 	if n := len(v["value"].([]any)); n != 200 {
 		t.Errorf("deep: %d values", n)
 	}
+	_, err := d.call("json.extract", map[string]any{"input": deep, "path": "$" + strings.Repeat(".a", maxPathLen/2)}, nil)
+	wantErr(t, err, "the path is 4097 bytes; at most 4096", true)
 	path := "$" + strings.Repeat(".a[0]", 200)
 	if v := d.out(d.call("json.extract", map[string]any{"input": deep, "path": path}, nil)); v["value"] != "bottom" {
 		t.Errorf("the bottom: %v", v["value"])
@@ -725,7 +727,7 @@ func TestJSONExtractBounds(t *testing.T) {
 	if len(v["value"].([]any)) != 150 {
 		t.Errorf("under the cap per segment: %d", len(v["value"].([]any)))
 	}
-	_, err := d.call("json.extract", map[string]any{"input": map[string]any{"w": wide}, "path": "$..*"}, nil)
+	_, err = d.call("json.extract", map[string]any{"input": map[string]any{"w": wide}, "path": "$..*"}, nil)
 	wantErr(t, err, "the path finds more than 150 values", true)
 	big := make([]any, 20_000)
 	for i := range big {
@@ -735,7 +737,7 @@ func TestJSONExtractBounds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = d.callIn(ctx, "json.extract", map[string]any{"input": big, "path": "$..x"}, nil, nil)
-	if !errors.Is(err, context.Canceled) || isPermanent(err) {
+	if !errors.Is(err, context.Canceled) || IsPermanent(err) {
 		t.Errorf("stopped: %v", err)
 	}
 }

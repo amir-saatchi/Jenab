@@ -89,13 +89,17 @@ func (e ProjectEnv) PrepareWrite(ctx context.Context, q string) error {
 
 // ForProject is the validator of the open project db: the one the config
 // tools save with and the project card marks broken configs with, so they
-// agree. P4-06 and P4-07 set its search provider and connections here,
-// once (Validator.SearchProvider, Conns); until then it has none of them.
-// Its model check is the app's Models (SetModels, P4-08).
+// agree. P4-07 sets its connections here, once (Validator.Conns); until
+// then it has none. Its model check is the app's Models (SetModels,
+// P4-08), and whether a search provider is set up is the app's
+// SetSearchProvider (P4-06).
 func ForProject(db *store.ProjectDB) *Validator {
 	v := &Validator{Env: ProjectEnv{DB: db}}
 	if m := models.Load(); m != nil {
 		v.Model = (*m).Check
+	}
+	if f := searchProvider.Load(); f != nil {
+		v.SearchProvider = *f
 	}
 	return v
 }
@@ -122,6 +126,28 @@ func SetModels(m Models) {
 		return
 	}
 	models.Store(&m)
+}
+
+// searchProvider is SetSearchProvider's; nil doesn't check web.search's
+// source.
+var searchProvider atomic.Pointer[func() bool]
+
+// SetSearchProvider makes f say whether a search provider is set up now,
+// for ForProject's validators, once at the app's start: without one, a
+// web.search with source web fails validation (SPEC 6.5). nil turns the
+// check off.
+func SetSearchProvider(f func() bool) {
+	if f == nil {
+		searchProvider.Store(nil)
+		return
+	}
+	searchProvider.Store(&f)
+}
+
+// hasSearch is what the check says now; true without one.
+func hasSearch() bool {
+	f := searchProvider.Load()
+	return f == nil || (*f)()
 }
 
 // modelStamp is the app's Models' stamp, "" without one.

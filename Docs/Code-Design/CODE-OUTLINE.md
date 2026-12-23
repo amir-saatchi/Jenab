@@ -880,6 +880,8 @@ P4-10 added the scheduler in `internal/pipeline/scheduler.go`: `NewScheduler(Sch
 
 P4-11 added the failure streak (`store.FailureStreak`, read from the run log) and alerts: `pipeline/alerts.go` and `failurekey.go` decide what is told, `app.RunAlerts` (`internal/app/schedules.go`) turns an alert into a notification row, a desktop notification and `agent.Orchestrator.RunEnded` (`internal/agent/runs.go`, Mother's notices). `Scheduler.SetPaused`, `Upcoming`, `Flagged` and `Runner.Active` feed `app.PipelineService.Schedules` for the rail and the bottom bar (`native/state/schedules.go`, `native/shell/schedules.go`). `internal/login` is start at login behind a `Values` seam (the Run key on Windows).
 
+P4-06 added `internal/pipeline/netstep` (`http.get`, `http.download`, `html.extract`, `web.search`, `feed.read`), on the one request path in `internal/web/call.go`. `internal/webcheck` holds the checks of URLs, hosts, headers, selectors and spans and opens no connection, so `view` and `viewrun` can use it without `web` (R-48). `view/pipeline_hosts.go` finds the hosts a pipeline or a form writes out; `internal/tool/config.go` asks for them in one card (`chat.Approval.Targets`); `app.FormService` checks them again at the submit; `view/pipeline_migrate.go` checks them after a migration's updates. The redirect rules are `tool.ApprovedRedirect` and `tool.PublicRedirect`.
+
 `view` gets a `Runs` value for forms that start a pipeline; `pipeline.Runner` has that method, so `app` passes the runner in and `view` never imports `pipeline`.
 
 ## 9. `app`: the services (Q31–33)

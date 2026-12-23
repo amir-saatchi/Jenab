@@ -16,6 +16,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/view"
+	"github.com/amir-saatchi/jenab/internal/web"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -31,11 +32,11 @@ import (
 // is refused without being checked.
 const RepairAttempts = 4
 
-const saveViewDescription = `Save a view: a table, chart, stat or form that pages show. Pass the whole view as YAML in config; its id names it, and saving an id that exists replaces that view. The view is validated first and saved only when it has no errors; the result lists every error with its line, so fix them all and save again. To change a view you read, pass the revision read_config showed. Load the config-guide skill before your first view or page.`
+const saveViewDescription = `Save a view: a table, chart, stat or form that pages show. Pass the whole view as YAML in config; its id names it, and saving an id that exists replaces that view. The view is validated first and saved only when it has no errors; the result lists every error with its line, so fix them all and save again. The user is asked to allow new hosts that a form writes out for its pipeline's URLs. To change a view you read, pass the revision read_config showed. Load the config-guide skill before your first view or page.`
 
 const savePageDescription = `Save a page: rows of views, headings, text, filters and buttons the user opens from the sidebar. Pass the whole page as YAML in config; its id names it, and saving an id that exists replaces that page. Every view a page shows must be saved first. The page is validated first and saved only when it has no errors; the result lists every error with its line. To change a page you read, pass the revision read_config showed.`
 
-const savePipelineDescription = `Save a pipeline: steps from the step catalog that fetch, transform, store and notify, run on a schedule or by hand. Pass the whole pipeline as YAML in config; its id names it, and saving an id that exists replaces that pipeline. The pipeline is validated first and saved only when it has no errors; the result lists every error with its line, and the hosts its steps call. To change a pipeline you read, pass the revision read_config showed.`
+const savePipelineDescription = `Save a pipeline: steps from the step catalog that fetch, transform, store and notify, run on a schedule or by hand. Pass the whole pipeline as YAML in config; its id names it, and saving an id that exists replaces that pipeline. The pipeline is validated first and saved only when it has no errors; the result lists every error with its line, and the hosts its steps call. The user is asked to allow new hosts before the save. To change a pipeline you read, pass the revision read_config showed.`
 
 // validate has no repair limit of its own: it changes nothing, and the
 // request cap bounds it: llm.turn_max_requests a turn (25 by default) and
@@ -110,15 +111,11 @@ func ConfigTools() []Tool {
 		return s
 	}
 	return []Tool{
-		Func(spec("save_view", saveViewDescription, configSchema, WritesDB), func(ctx context.Context, env *Env, a configArgs) (Result, error) {
-			return r.save(ctx, env, "save_view", store.KindView, a)
-		}),
+		newHostSave(r, store.KindView, spec("save_view", saveViewDescription, configSchema, WritesDB)),
 		Func(spec("save_page", savePageDescription, configSchema, WritesDB), func(ctx context.Context, env *Env, a configArgs) (Result, error) {
 			return r.save(ctx, env, "save_page", store.KindPage, a)
 		}),
-		Func(Spec{Name: "save_pipeline", Description: savePipelineDescription, Schema: configSchema, Effects: WritesDB, Areas: Pipelines}, func(ctx context.Context, env *Env, a configArgs) (Result, error) {
-			return r.save(ctx, env, "save_pipeline", store.KindPipeline, a)
-		}),
+		newHostSave(r, store.KindPipeline, Spec{Name: "save_pipeline", Description: savePipelineDescription, Schema: configSchema, Effects: WritesDB, Areas: Pipelines}),
 		Func(withConfigs(spec("validate", validateDescription, validateSchema, ReadsDB)), runValidate),
 		Func(withConfigs(spec("read_config", readConfigDescription, idSchema, ReadsDB)), runReadConfig),
 		Func(spec("open_page", openPageDescription, json.RawMessage(`{
@@ -195,14 +192,8 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	}
 	t := r.turn(env)
 	key := tool + " " + yamlID(src)
-	r.mu.Lock()
-	var f failure
-	if t != nil && t.failed[key] != nil {
-		f = *t.failed[key]
-	}
-	r.mu.Unlock()
-	if f.n > RepairAttempts {
-		return Result{}, Errorf("%s: %d saves of this config failed this turn, which is the limit; don't try again. Show the user the remaining errors and ask how to go on.", key, f.n)
+	if n := r.failures(t, key); n > RepairAttempts {
+		return Result{}, Errorf("%s: %d saves of this config failed this turn, which is the limit; don't try again. Show the user the remaining errors and ask how to go on.", key, n)
 	}
 	res, cid, typ, tt, err := check(ctx, env, kind, src)
 	if err != nil {
@@ -213,12 +204,15 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	}
 	// The forms, buttons and actions that run a pipeline are checked
 	// against it before the write, while the saved one is still there to
-	// compare with.
-	var users []string
-	if kind == store.KindPipeline {
-		if users, err = validator(env).PipelineUsers(ctx, src); err != nil {
-			return Result{}, err
-		}
+	// compare with. The orchestrator asked for the hosts before this call
+	// (Preflight); a caller that can't ask, or an approval taken back
+	// meanwhile, ends here.
+	u, err := usesOf(ctx, env, kind, src, res)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(u.ask) > 0 {
+		return Result{}, Errorf("Not saved: %s, not approved for this project. Save it again to ask the user.", u.calls())
 	}
 	if testBeforeWrite != nil {
 		testBeforeWrite()
@@ -259,20 +253,198 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	} else {
 		text = fmt.Sprintf("Saved %s, revision %d.", name, w.Config.Revision)
 	}
-	if len(res.Hosts) > 0 {
-		text += "\nIts steps call: " + strings.Join(res.Hosts, ", ") + "."
+	if ls := u.lines(); len(ls) > 0 {
+		text += "\n" + strings.Join(ls, "\n")
+		note, err := privateNote(ctx, env, u.all())
+		if err != nil {
+			return Result{}, err
+		}
+		if note != "" {
+			text += "\n" + note
+		}
 	}
 	if ws := res.Warnings(); len(ws) > 0 {
 		text += "\n" + res.String()
 	}
-	if len(users) > 0 {
-		text += "\n" + strings.Join(users, "\n") + "\nFix them, or the pipeline, so they work again."
+	if len(u.issues) > 0 {
+		text += "\n" + strings.Join(u.issues, "\n") + "\nFix them, or the pipeline, so they work again."
 	}
 	out := Result{Text: strings.TrimRight(text, "\n")}
 	if w.Op != "" {
 		out.Notices = []chat.Notice{ConfigChip(w)}
 	}
 	return out, nil
+}
+
+// failures is how many saves of key failed in a row in the turn t.
+func (r *repairs) failures(t *turnRepairs, key string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t == nil || t.failed[key] == nil {
+		return 0
+	}
+	return t.failed[key].n
+}
+
+// hostUses are the hosts that a config about to be saved makes a pipeline
+// call, and what else the save checks of a pipeline's users.
+type hostUses struct {
+	kind   store.ConfigKind
+	own    []string // the pipeline's or the form's own (view.Result.Hosts)
+	forms  []string // for a pipeline, those that the forms that run it give it
+	ask    []string // of both, the ones not approved for the project
+	issues []string // PipelineUsers' lines
+}
+
+func usesOf(ctx context.Context, env *Env, kind store.ConfigKind, src string, res view.Result) (hostUses, error) {
+	u := hostUses{kind: kind, own: res.Hosts}
+	var err error
+	if kind == store.KindPipeline {
+		var forms map[string][]string
+		if u.issues, forms, err = validator(env).PipelineUsers(ctx, src); err != nil {
+			return u, err
+		}
+		u.forms = slices.DeleteFunc(slices.Sorted(maps.Keys(forms)), func(h string) bool { return slices.Contains(u.own, h) })
+	}
+	u.ask, err = env.Project.DB.Unapproved(ctx, "host", u.all())
+	return u, err
+}
+
+func (u hostUses) all() []string { return slices.Sorted(slices.Values(slices.Concat(u.own, u.forms))) }
+
+// calls says what calls the hosts to ask for.
+func (u hostUses) calls() string {
+	hosts := strings.Join(u.ask, ", ")
+	switch {
+	case u.kind == store.KindView:
+		return "the form makes its pipeline call " + hosts
+	case u.byForms():
+		return "the pipeline, with what its forms give it, calls " + hosts
+	}
+	return "the pipeline calls " + hosts
+}
+
+// byForms reports whether a host to ask for comes from a form that runs
+// the pipeline.
+func (u hostUses) byForms() bool {
+	return slices.ContainsFunc(u.ask, func(h string) bool { return slices.Contains(u.forms, h) })
+}
+
+// lines tell the model the hosts.
+func (u hostUses) lines() []string {
+	var out []string
+	if len(u.own) > 0 {
+		what := "Its steps call: "
+		if u.kind == store.KindView {
+			what = "It makes its pipeline call: "
+		}
+		out = append(out, what+strings.Join(u.own, ", ")+".")
+	}
+	if len(u.forms) > 0 {
+		out = append(out, "The forms that run it make it call: "+strings.Join(u.forms, ", ")+".")
+	}
+	return out
+}
+
+// hostSave is save_pipeline and save_view. The hosts a pipeline writes
+// out, or a form for its pipeline, need approval (6.7), which Preflight
+// finds.
+type hostSave struct {
+	*funcTool[configArgs]
+	r    *repairs
+	kind store.ConfigKind
+}
+
+func newHostSave(r *repairs, kind store.ConfigKind, s Spec) Tool {
+	return &hostSave{r: r, kind: kind, funcTool: Func(s, func(ctx context.Context, env *Env, a configArgs) (Result, error) {
+		return r.save(ctx, env, s.Name, kind, a)
+	}).(*funcTool[configArgs])}
+}
+
+// Preflight asks for the hosts that aren't approved for the project yet,
+// all in one card. A save that would fail anyway asks nothing: Run gives
+// its error.
+func (t *hostSave) Preflight(ctx context.Context, call Call) (Needs, error) {
+	n := Needs{Effects: t.Spec().Effects}
+	a, err := decodeArgs[configArgs](t.schema, call.Args)
+	if err != nil {
+		return n, err
+	}
+	env := call.Env
+	if env == nil || env.Project == nil || a.Revision < 0 || t.r.failures(t.r.turn(env), t.Spec().Name+" "+yamlID(a.Config)) > RepairAttempts {
+		return n, nil
+	}
+	res, cid, _, _, err := check(ctx, env, t.kind, a.Config)
+	if err != nil {
+		return n, err
+	}
+	if !res.OK() {
+		return n, nil
+	}
+	if a.Revision > 0 {
+		cur, err := env.Project.DB.Config(ctx, t.kind, cid)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return n, err
+		}
+		if err != nil || cur.Revision != a.Revision {
+			return n, nil // a stale save
+		}
+	}
+	// What runs the pipeline is checked here too: one that can't be checked
+	// fails the save, before the user is asked.
+	u, err := usesOf(ctx, env, t.kind, a.Config, res)
+	if err != nil || len(u.ask) == 0 {
+		return n, err
+	}
+	by := "The pipeline " + cid
+	switch {
+	case t.kind == store.KindView:
+		by = "The form " + cid
+	case u.byForms():
+		by += ", with what its forms give it,"
+	}
+	n.Approvals = []chat.Approval{hostsApproval(by, u.ask)}
+	return n, nil
+}
+
+// hostsApproval is the one card for the new hosts of a pipeline, or of a
+// form for its pipeline (6.7, 8.8); by names it.
+func hostsApproval(by string, hosts []string) chat.Approval {
+	a := HostApproval(hosts[0], by)
+	a.Risk = "The pipeline sends requests there each time it runs, also when no one is watching. They can carry data from this project."
+	if len(hosts) == 1 {
+		return a
+	}
+	a.Targets = hosts
+	named := strings.Join(hosts[:len(hosts)-1], ", ") + " and " + hosts[len(hosts)-1]
+	if len(a.Listed()) > 0 {
+		named = fmt.Sprintf("%d hosts", len(hosts)) // the card lists them
+	}
+	a.Ask = "Allow requests to " + named + " for this project?"
+	a.Details = by + " needs these hosts:\n" + strings.Join(hosts, "\n")
+	return a
+}
+
+// privateNote tells which of hosts, a saved config's, are written as an
+// address on this computer or the local network and aren't exceptions: a
+// run can't ask, so it is blocked there (6.7). A name that resolves to one
+// is only found when it runs.
+func privateNote(ctx context.Context, env *Env, hosts []string) (string, error) {
+	except, err := env.Project.PrivateHosts(ctx)
+	if err != nil {
+		return "", err
+	}
+	var out []string
+	for _, h := range hosts {
+		if web.PrivateName(h) && !slices.Contains(except, h) {
+			out = append(out, h)
+		}
+	}
+	if len(out) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("Runs can't reach %s yet: a run may not call this computer or the local network until the user adds the host to the private-network exceptions in the project settings. Tell the user.",
+		strings.Join(out, ", ")), nil
 }
 
 // check validates src as a config of kind and gives its ID, type and
@@ -306,7 +478,8 @@ func check(ctx context.Context, env *Env, kind store.ConfigKind, src string) (re
 // without saving and without counting a failure, for a caller that asks
 // the user first, such as a write from another app (SPEC 8.12). It gives
 // the config's ID, type and title; a config with errors is an *Error with
-// all of them, as the save's.
+// all of them, as the save's, and so is one that needs a new host, which
+// such a caller doesn't ask for.
 func CheckConfig(ctx context.Context, env *Env, kind store.ConfigKind, src string) (cid, typ, title string, err error) {
 	var res view.Result
 	res, cid, typ, title, err = check(ctx, env, kind, src)
@@ -315,6 +488,13 @@ func CheckConfig(ctx context.Context, env *Env, kind store.ConfigKind, src strin
 	}
 	if !res.OK() {
 		return cid, typ, title, &Error{Msg: "Not saved: " + strings.TrimRight(res.String(), "\n")}
+	}
+	u, err := usesOf(ctx, env, kind, src, res)
+	if err != nil {
+		return "", "", "", err
+	}
+	if len(u.ask) > 0 {
+		return cid, typ, title, Errorf("Not saved: %s, not approved for this project, which only a chat in Jenab can ask for. Leave the address out, or tell the user to have it saved in a chat there.", u.calls())
 	}
 	return cid, typ, title, nil
 }
@@ -450,23 +630,22 @@ func runValidate(ctx context.Context, env *Env, a validateArgs) (Result, error) 
 			what = string(kind)
 		}
 	}
-	hosts := ""
-	if len(res.Hosts) > 0 {
-		hosts = " Its steps call: " + strings.Join(res.Hosts, ", ") + "."
-	}
 	// The forms, buttons and actions that run a pipeline, checked against
 	// it, as save_pipeline checks them.
-	var users []string
-	if _, ok := parsed.(*view.Pipeline); ok && res.OK() {
-		if users, err = validator(env).PipelineUsers(ctx, a.Config); err != nil {
+	u := hostUses{kind: kind, own: res.Hosts}
+	if res.OK() {
+		if u, err = usesOf(ctx, env, kind, a.Config, res); err != nil {
 			return Result{}, err
 		}
 	}
-	tail := ""
-	if len(users) > 0 {
-		tail = "\n" + strings.Join(users, "\n")
+	hosts, tail := "", ""
+	if ls := u.lines(); len(ls) > 0 {
+		hosts = " " + strings.Join(ls, " ")
 	}
-	if len(res.Issues) == 0 && len(users) == 0 {
+	if len(u.issues) > 0 {
+		tail = "\n" + strings.Join(u.issues, "\n")
+	}
+	if len(res.Issues) == 0 && len(u.issues) == 0 {
 		return Result{Text: "The " + what + " is valid. Nothing was saved." + hosts}, nil
 	}
 	head := "The " + what + " is valid, with warnings. Nothing was saved." + hosts

@@ -274,7 +274,7 @@ func TestPipelineNetwork(t *testing.T) {
 
 	res = check(pl("  url: { type: string, default: \"https://example.com\" }\n", "  - { id: g, use: http.get, with: { url: \"${{ inputs.url }}\" } }\n"), nil)
 	wantOK(t, res)
-	if len(res.Hosts) != 0 {
+	if !slices.Equal(res.Hosts, []string{"example.com"}) { // the default is the pipeline's own text
 		t.Errorf("hosts %v", res.Hosts)
 	}
 	res = check(pl("  url: { type: string, default: \"https://example.com\" }\n", "  - { id: g, use: http.get, with: { url: \"${{ inputs.url }}\", headers: { Accept: text/csv } } }\n"), nil)

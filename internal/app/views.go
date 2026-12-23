@@ -108,23 +108,29 @@ type viewOrError struct {
 // validation, as after a migration, a *view.InvalidError (P3-04). When the
 // check itself fails, the view runs, and its own errors show.
 func loadView(ctx context.Context, db *store.ProjectDB, vid string) (*view.View, error) {
+	v, _, err := loadViewConfig(ctx, db, vid)
+	return v, err
+}
+
+// loadViewConfig is loadView with the config that the view was read from.
+func loadViewConfig(ctx context.Context, db *store.ProjectDB, vid string) (*view.View, store.Config, error) {
 	c, err := db.Config(ctx, store.KindView, vid)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, noView(vid)
+		return nil, c, noView(vid)
 	}
 	if err != nil {
-		return nil, err
+		return nil, c, err
 	}
 	v, err := view.ParseView(view.Default, []byte(c.YAML))
 	if err != nil {
-		return nil, fmt.Errorf("The view %s can't be read: %v.", vid, err)
+		return nil, c, fmt.Errorf("The view %s can't be read: %v.", vid, err)
 	}
 	if err := view.Invalid(ctx, db, c); err != nil {
 		if errors.As(err, new(*view.InvalidError)) || ctx.Err() != nil {
-			return nil, err
+			return nil, c, err
 		}
 	}
-	return v, nil
+	return v, c, nil
 }
 
 // noView is a view that isn't there: "There is no view vid." on its

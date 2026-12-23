@@ -897,13 +897,17 @@ func (r *run) idle(ctx context.Context) error {
 
 func (r *run) answer(ctx context.Context, w chat.Waiting) error {
 	a := agent.Answer{Message: w.Message, Index: w.Index}
-	if w.Kind == chat.PartApproval {
+	p, err := r.waitingPart(ctx, w)
+	if err != nil {
+		return err
+	}
+	if c := p.Approval; c != nil {
 		a.Grant = chat.GrantOnce
-	} else {
-		q, err := r.question(ctx, w)
-		if err != nil {
-			return err
+		if _, ok := c.Option(a.Grant); !ok {
+			a.Grant = chat.GrantAlways // a host's card has no Once (8.8)
 		}
+	} else {
+		q := p.Question
 		a.Answers = map[string][]string{}
 		for _, it := range q.Questions {
 			pick := it.Options[0].Label
@@ -916,30 +920,30 @@ func (r *run) answer(ctx context.Context, w chat.Waiting) error {
 			a.Answers[it.Header] = []string{pick}
 		}
 	}
-	err := r.o.Answer(r.pid, r.cid, a)
+	err = r.o.Answer(r.pid, r.cid, a)
 	if errors.Is(err, agent.ErrNotWaiting) {
 		return nil // answered or stopped meanwhile
 	}
 	return err
 }
 
-// question reads the form a turn waits for.
-func (r *run) question(ctx context.Context, w chat.Waiting) (*chat.Question, error) {
+// waitingPart is the card or form the turn waits for.
+func (r *run) waitingPart(ctx context.Context, w chat.Waiting) (chat.Part, error) {
 	p, err := r.pm.Open(ctx, r.pid)
 	if err != nil {
-		return nil, err
+		return chat.Part{}, err
 	}
 	defer p.Release()
 	ms, _, err := p.Chats.Messages(ctx, r.cid, 1, 0)
 	if err != nil {
-		return nil, err
+		return chat.Part{}, err
 	}
 	for _, m := range ms {
 		if m.ID == w.Message && w.Index < len(m.Parts) {
-			if q := m.Parts[w.Index].Question; q != nil && len(q.Questions) > 0 {
-				return q, nil
+			if p := m.Parts[w.Index]; p.Approval != nil || p.Question != nil && len(p.Question.Questions) > 0 {
+				return p, nil
 			}
 		}
 	}
-	return nil, fmt.Errorf("the form the turn waits for is not in %s", w.Message)
+	return chat.Part{}, fmt.Errorf("the card or form the turn waits for is not in %s", w.Message)
 }

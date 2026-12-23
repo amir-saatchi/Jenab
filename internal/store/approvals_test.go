@@ -70,3 +70,26 @@ func TestApprovals(t *testing.T) {
 		t.Errorf("created at %v", all[0].CreatedAt)
 	}
 }
+
+// A card for several targets is on record for all of them or for none.
+func TestRecordApprovals(t *testing.T) {
+	p, _ := openTestProject(t)
+	ctx := context.Background()
+	row := func(aid id.Approval, target string) Approval {
+		return Approval{ID: aid, Kind: "host", Target: target, Answer: chat.GrantAlways, Source: id.SourceUser}
+	}
+	if err := p.RecordApprovals(ctx, []Approval{row("a1", "one.example"), row("a1", "two.example")}); err == nil {
+		t.Fatal("two rows with one ID were stored")
+	}
+	if as, err := p.Approvals(ctx); err != nil || len(as) != 0 {
+		t.Fatalf("after a failure: %+v, %v", as, err)
+	}
+	if err := p.RecordApprovals(ctx, []Approval{row("a1", "one.example"), row("a2", "two.example")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"one.example", "two.example"} {
+		if ok, err := p.Approved(ctx, "host", h); err != nil || !ok {
+			t.Errorf("%s: %v, %v", h, ok, err)
+		}
+	}
+}

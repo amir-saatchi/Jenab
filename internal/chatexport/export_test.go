@@ -151,6 +151,22 @@ func TestKeysNeverAppear(t *testing.T) {
 	}
 }
 
+// The hosts a card lists beside what it asks are all in the export, on a
+// line that isn't cut.
+func TestMarkdownListsManyHosts(t *testing.T) {
+	c, _ := secretChat()
+	var hosts []string
+	for i := range 50 {
+		hosts = append(hosts, fmt.Sprintf("feeds%02d.example.com", i))
+	}
+	ap := &chat.Approval{ID: "a1", Kind: "host", Target: hosts[0], Targets: hosts, Ask: "Allow requests to 50 hosts for this project?",
+		Options: []chat.ApprovalOption{{Label: "Allow for this project", Grant: chat.GrantAlways}}, Answer: chat.GrantAlways, By: "auto"}
+	s, _ := source(t, c, []chat.Message{msg(1, chat.RoleUser, "", text("hi")), msg(1, chat.RoleAssistant, "m1", chat.Part{Kind: chat.PartApproval, Approval: ap})})
+	if out := export(t, FormatMarkdown, s); !strings.Contains(out, "- Asked for: "+strings.Join(hosts, ", ")+"\n") {
+		t.Errorf("the hosts aren't all listed:\n%s", out)
+	}
+}
+
 func TestMarkdown(t *testing.T) {
 	c, ms := secretChat()
 	s, _ := source(t, c, ms)

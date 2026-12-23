@@ -181,8 +181,10 @@ func TestConfigToolSpecs(t *testing.T) {
 		if (s.Effects == WritesDB) != wantWrite || (!wantWrite && s.Effects != ReadsDB) {
 			t.Errorf("%s: effects %v", s.Name, s.Effects)
 		}
-		if _, ok := tl.(Preflighter); ok {
-			t.Errorf("%s asks for approval; config tools don't (8.8)", s.Name)
+		// Only a pipeline, or a form through its pipeline, calls hosts,
+		// which need approval (6.7).
+		if _, ok := tl.(Preflighter); ok != (s.Name == "save_pipeline" || s.Name == "save_view") {
+			t.Errorf("%s: asks for approval: %v (8.8)", s.Name, ok)
 		}
 	}
 }

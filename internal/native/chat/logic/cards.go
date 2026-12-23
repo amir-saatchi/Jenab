@@ -44,6 +44,16 @@ func CardKind(a chat.Approval) string {
 	return a.Kind
 }
 
+// TargetsLabel heads the list of the targets a card doesn't name in what
+// it asks: "50 hosts".
+func TargetsLabel(a chat.Approval) string {
+	what := "items"
+	if a.Kind == "host" {
+		what = "hosts"
+	}
+	return fmt.Sprintf("%d %s", len(a.Targets), what)
+}
+
 // CardTime is when a card was answered, as its record shows it, written
 // by clock in t's own zone ("10:14 AM" or "10:14", kit.Clock), or "" when
 // it wasn't.

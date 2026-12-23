@@ -21,10 +21,10 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
-	"golang.org/x/net/idna"
 
 	"github.com/amir-saatchi/jenab/internal/appinfo"
 	"github.com/amir-saatchi/jenab/internal/version"
+	"github.com/amir-saatchi/jenab/internal/webcheck"
 )
 
 // MaxBody caps a response body (SPEC 6.6); the rest is not read.
@@ -86,6 +86,9 @@ type Resolver interface {
 type Options struct {
 	Resolver  Resolver // nil: net.DefaultResolver
 	UserAgent string   // "" means DefaultUserAgent()
+	// Dial connects to an address the rules have already allowed; nil is
+	// net.Dialer. Tests answer a public address from a local server.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Sources are the search services' addresses; tests point them at
 	// local servers. A zero field is the real service.
 	Sources Sources
@@ -110,6 +113,7 @@ func DefaultUserAgent() string {
 type Client struct {
 	hc       *http.Client // pooled, with no exceptions
 	resolver Resolver
+	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	agent    string
 	sources  Sources
 	now      func() time.Time
@@ -117,9 +121,12 @@ type Client struct {
 
 // NewClient returns a Client.
 func NewClient(o Options) *Client {
-	c := &Client{resolver: o.Resolver, agent: o.UserAgent, sources: o.Sources.withDefaults(), now: o.Now}
+	c := &Client{resolver: o.Resolver, dial: o.Dial, agent: o.UserAgent, sources: o.Sources.withDefaults(), now: o.Now}
 	if c.resolver == nil {
 		c.resolver = net.DefaultResolver
+	}
+	if c.dial == nil {
+		c.dial = new(net.Dialer).DialContext
 	}
 	if c.agent == "" {
 		c.agent = DefaultUserAgent()
@@ -140,6 +147,8 @@ func (c *Client) transport(allow HostCheck, f *fetchState) *http.Transport {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
+		// A step gives the headers to later steps, so they stay small.
+		MaxResponseHeaderBytes: 1 << 20,
 	}
 }
 
@@ -237,17 +246,6 @@ func (f *fetchState) allow(host string, as []netip.Addr) {
 	f.allowed[host] = append(f.allowed[host], as...)
 }
 
-// BlockedError is a request the network rules refused.
-type BlockedError struct {
-	URL    string
-	Reason string
-	// Private: it went to a private address that the host's exceptions
-	// don't allow (6.7).
-	Private bool
-}
-
-func (e *BlockedError) Error() string { return "web: " + e.URL + " is blocked: " + e.Reason }
-
 // StatusError is a response that wasn't a success.
 type StatusError struct {
 	URL    string
@@ -271,91 +269,9 @@ func (e *RedirectError) Unwrap() error { return e.Err }
 // PDF or an image.
 var ErrNotPage = errors.New("web: not a web page or text")
 
-// CheckURL accepts absolute http and https URLs with a host. Its errors
-// never hold a user name or password from raw: they may reach the model.
-// A raw that doesn't parse and has an @ isn't quoted at all, since the
-// parser may take a part of the password for the port, say.
-func CheckURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		if strings.Contains(raw, "@") {
-			return nil, errors.New("web: bad URL: it can't be read, and URLs with a user name or password are not allowed")
-		}
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // url.Error repeats raw
-		}
-		return nil, fmt.Errorf("web: bad URL: %w", err)
-	}
-	shown := *u
-	shown.User = nil
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, &BlockedError{URL: shown.String(), Reason: "only http and https URLs are allowed"}
-	}
-	h := Host(u)
-	if h == "" {
-		return nil, fmt.Errorf("web: URL %q has no host", shown.String())
-	}
-	if u.User != nil {
-		return nil, &BlockedError{URL: shown.String(), Reason: "URLs with a user name or password are not allowed"}
-	}
-	if _, err := netip.ParseAddr(h); err != nil && numeric(h) {
-		return nil, &BlockedError{URL: raw, Reason: "a numeric host must be an IPv4 address in four dotted parts"}
-	}
-	return u, nil
-}
-
-// Host is u's host in one spelling, so a host is approved or revoked
-// under one name: lower case, ASCII (punycode), without trailing dots, and
-// an IP address in its standard form.
-func Host(u *url.URL) string { return canonical(u.Hostname()) }
-
-func canonical(h string) string {
-	if a, err := netip.ParseAddr(h); err == nil {
-		return a.Unmap().String()
-	}
-	h = strings.ToLower(h)
-	if a, ok := asciiHost(h); ok {
-		h = a
-	}
-	h = strings.TrimRight(h, ".")
-	if a, err := netip.ParseAddr(h); err == nil {
-		return a.Unmap().String()
-	}
-	return h
-}
-
-// maxHost is the longest host asciiHost converts, in bytes: DNS takes 253
-// characters, each at most 4 bytes in UTF-8.
-const maxHost = 4 * 253
-
-// asciiHost is h in ASCII (punycode); false when it isn't a valid name.
-// Punycode takes time in the square of the length, so a longer h, which no
-// DNS name is, isn't converted at all.
-func asciiHost(h string) (string, bool) {
-	if len(h) > maxHost {
-		return "", false
-	}
-	a, err := idna.Lookup.ToASCII(h)
-	return a, err == nil
-}
-
-// numeric reports whether host h ends in a number, such as 16843009,
-// 0x01010101 or 1.1, which resolvers may read as an IPv4 address.
-func numeric(h string) bool {
-	last := h[strings.LastIndexByte(h, '.')+1:]
-	digits := "0123456789"
-	if x, ok := strings.CutPrefix(last, "0x"); ok {
-		if x == "" {
-			return true
-		}
-		last, digits = x, "0123456789abcdef"
-	}
-	return last != "" && strings.Trim(last, digits) == ""
-}
-
 // checkRedirect checks each redirect as a new URL, and asks check about
-// one to another host. f, if set, learns where each host came from.
+// one to another host, which gets none of the caller's headers
+// (dropHeaders). f, if set, learns where each host came from.
 func checkRedirect(check RedirectCheck, f *fetchState) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRedirects { // this request is redirect number len(via)
@@ -363,6 +279,12 @@ func checkRedirect(check RedirectCheck, f *fetchState) func(req *http.Request, v
 		}
 		if _, err := CheckURL(req.URL.String()); err != nil {
 			return err
+		}
+		dropHeaders(req, via)
+		// 307 and 308 send a POST's body again: only to where it was meant
+		// to go, never to another origin nor from https to http.
+		if req.Body != nil && req.Body != http.NoBody && !keepsHeaders(via[0].URL, req.URL) {
+			return &RedirectError{URL: req.URL.String(), Err: errors.New("web: a request with a body isn't sent on to another host")}
 		}
 		to, from := Host(req.URL), Host(via[len(via)-1].URL)
 		if to == from {
@@ -403,13 +325,12 @@ func (c *Client) dialer(allow HostCheck, f *fetchState) func(ctx context.Context
 				return nil, err
 			}
 		}
-		h := canonical(host)
+		h := webcheck.Canonical(host)
 		exception := allow != nil && allow(h)
-		var d net.Dialer
 		var lastErr error
 		var held []netip.Addr // private, and not allowed yet
 		dial := func(a netip.Addr) (net.Conn, error) {
-			return d.DialContext(ctx, network, net.JoinHostPort(a.Unmap().String(), port))
+			return c.dial(ctx, network, net.JoinHostPort(a.Unmap().String(), port))
 		}
 		only := f != nil && f.only != "" && f.only == h
 		for _, a := range addrs {
@@ -464,7 +385,7 @@ const lookupTimeout = 5 * time.Second
 // are, as a fetch would find them now. False if the lookup fails or finds
 // none: the fetch then fails or asks on its own.
 func (c *Client) Private(ctx context.Context, host string) bool {
-	h := canonical(host)
+	h := webcheck.Canonical(host)
 	if a, err := netip.ParseAddr(h); err == nil {
 		return blocked(a) != ""
 	}
@@ -480,56 +401,6 @@ func (c *Client) Private(ctx context.Context, host string) bool {
 		}
 	}
 	return true
-}
-
-// ParseHost checks a host for the exceptions (6.7): a name or an address,
-// without a scheme, path or port. It returns the host as Host spells it.
-// An IPv6 address may be in brackets.
-func ParseHost(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	bad := func(why string) (string, error) { return "", fmt.Errorf("web: %q is not a host: %s", s, why) }
-	if s == "" {
-		return bad("it is empty")
-	}
-	if strings.ContainsAny(s, "/\\?#@ \t") {
-		return bad("give the name or address alone, without a scheme or path")
-	}
-	inner := s
-	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
-		inner = s[1 : len(s)-1]
-		if a, err := netip.ParseAddr(inner); err != nil || !a.Is6() {
-			return bad("brackets hold an IPv6 address")
-		}
-	}
-	if a, err := netip.ParseAddr(inner); err == nil {
-		if a.Zone() != "" {
-			return bad("an address with a zone isn't allowed")
-		}
-		return a.Unmap().String(), nil
-	}
-	if strings.Contains(s, ":") {
-		return bad("give it without a port")
-	}
-	// As canonical spells it; an ASCII name that IDNA refuses, such as
-	// one with "_", stays as it is, and the label check decides.
-	h := strings.TrimRight(strings.ToLower(s), ".")
-	if a, ok := asciiHost(h); ok {
-		h = a
-	} else if strings.ContainsFunc(h, func(r rune) bool { return r >= utf8.RuneSelf }) {
-		return bad("it isn't a valid name")
-	}
-	if h == "" || len(h) > 253 {
-		return bad("it isn't a valid name")
-	}
-	if numeric(h) {
-		return bad("a numeric host must be an IPv4 address in four dotted parts")
-	}
-	for _, l := range strings.Split(h, ".") {
-		if l == "" || len(l) > 63 || strings.Trim(l, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
-			return bad("it isn't a valid name")
-		}
-	}
-	return h, nil
 }
 
 // onThisComputer reports whether a reaches this computer: a loopback or
@@ -616,43 +487,57 @@ const minText = 200
 // Fetch gets rawURL and turns it into readable text (SPEC 3.7), under the
 // project rules r.
 func (c *Client) Fetch(ctx context.Context, rawURL string, r Rules) (Page, error) {
+	f, err := c.page(ctx, rawURL, r)
+	if err != nil {
+		return Page{}, err
+	}
+	p := Page{URL: f.url.String(), MIME: f.mime, Truncated: f.truncated}
+	if f.kind == plain {
+		p.Text = string(f.text)
+		return p, nil
+	}
+	p.Title, p.Text, err = readable(f.text, f.url)
+	if err != nil {
+		return Page{}, err
+	}
+	p.NeedsJavaScript = almostNoText(p.Text)
+	return p, nil
+}
+
+// fetched is a page or a text as it came, in UTF-8.
+type fetched struct {
+	url       *url.URL // after redirects
+	mime      string
+	kind      textKind // plain or htmlPage
+	text      []byte
+	truncated bool
+}
+
+// page gets rawURL's text under the rules r. A type that isn't text is
+// ErrNotPage.
+func (c *Client) page(ctx context.Context, rawURL string, r Rules) (fetched, error) {
 	h := http.Header{"Accept": {"text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"}}
 	resp, err := c.call(ctx, rawURL, h, nil, r)
 	if err != nil {
-		return Page{}, err
+		return fetched{}, err
 	}
-	final, err := url.Parse(resp.URL)
-	if err != nil {
-		return Page{}, err
+	f := fetched{truncated: resp.Truncated}
+	if f.url, err = url.Parse(resp.URL); err != nil {
+		return fetched{}, err
 	}
-	body := resp.Body
-	p := Page{URL: resp.URL, Truncated: resp.Truncated}
 	ct := resp.ContentType
 	if ct == "" {
-		ct = http.DetectContentType(body)
+		ct = http.DetectContentType(resp.Body)
 	}
-	p.MIME, _, _ = mime.ParseMediaType(ct)
-	if p.MIME == "" {
-		p.MIME = "application/octet-stream"
+	f.mime, _, _ = mime.ParseMediaType(ct)
+	if f.mime == "" {
+		f.mime = "application/octet-stream"
 	}
-	kind := kindOf(p.MIME)
-	if kind == notText {
-		return Page{}, fmt.Errorf("%w: %s is %s", ErrNotPage, p.URL, p.MIME)
+	if f.kind = kindOf(f.mime); f.kind == notText {
+		return fetched{}, fmt.Errorf("%w: %s is %s", ErrNotPage, resp.URL, f.mime)
 	}
-	text, err := decode(body, ct)
-	if err != nil {
-		return Page{}, err
-	}
-	if kind == plain {
-		p.Text = string(text)
-		return p, nil
-	}
-	p.Title, p.Text, err = readable(text, final)
-	if err != nil {
-		return Page{}, err
-	}
-	p.NeedsJavaScript = len([]rune(strings.TrimSpace(p.Text))) < minText
-	return p, nil
+	f.text, err = decode(resp.Body, ct)
+	return f, err
 }
 
 type textKind int
@@ -692,4 +577,13 @@ func decode(body []byte, contentType string) ([]byte, error) {
 		return nil, fmt.Errorf("web: decoding the page: %w", err)
 	}
 	return bytes.ToValidUTF8(text, []byte(string(utf8.RuneError))), nil
+}
+
+// PrivateName reports whether host, as Host spells it, is a private
+// address or a name for this computer, known without a lookup.
+func PrivateName(host string) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return blocked(a) != ""
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
 }

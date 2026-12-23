@@ -230,7 +230,8 @@ var inputControls = map[string][]string{
 
 // RunForm checks a run_pipeline form's fields against the pipeline's
 // declared inputs (step 3): each field is an input, with a control of its
-// type, and each input without a default has a field.
+// type, and each input without a default has a field. It lists the hosts the
+// form writes out for them (formHosts).
 func (c *Check) RunForm(rel string, f *Form, id string) {
 	p, ok := c.Pipeline(rel, id)
 	if !ok {
@@ -268,6 +269,7 @@ func (c *Check) RunForm(rel string, f *Form, id string) {
 		c.Errorf(StepReferences, "/fields", "the pipeline %s needs %s, which %s no default: add a field for %s", p.ID, strings.Join(need, ", "),
 			plural(len(need), "has", "have"), plural(len(need), "it", "each"))
 	}
+	c.formHosts(f, c.r.saved(store.KindPipeline, id).cfg.YAML)
 }
 
 // ViewRef returns the saved view id, at rel (step 3).

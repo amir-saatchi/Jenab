@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -324,6 +325,25 @@ func TestReadFeedTruncated(t *testing.T) {
 	}
 }
 
+// A feed over 5 MB says so, not that a redirect went wrong (P4-06 review
+// round 1, B2).
+func TestReadFeedTooLarge(t *testing.T) {
+	env := testEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "<rss><channel>"+strings.Repeat("<item/>", web.MaxBody/7+1000))
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	env.PrivateHosts = func(h string) bool { return h == "long.test" }
+	rf := newReadFeed(web.NewClient(web.Options{Resolver: resolver{"long.test": "127.0.0.1"}}), time.Now)
+	feed := "http://long.test:" + port + "/feed"
+	_, err := Run(context.Background(), rf, Call{ID: "c1", Args: json.RawMessage(`{"url": "` + feed + `"}`), Env: env})
+	var te *Error
+	if !errors.As(err, &te) || !strings.Contains(te.Msg, feed+": the response is larger than 5 MB") || strings.Contains(te.Msg, "redirect") {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestReadFeedPreflight(t *testing.T) {
 	env := testEnv(t)
 	c := web.NewClient(web.Options{Resolver: resolver{"news.example.com": "203.0.113.7", "nas.test": "192.168.1.5"}})
@@ -353,12 +373,12 @@ func TestParseSince(t *testing.T) {
 		"2026-12-01": time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
 		"all":        {},
 	} {
-		if got, err := parseSince(s, now); err != nil || !got.Equal(want) {
+		if got, err := web.ParseSince(s, now); err != nil || !got.Equal(want) {
 			t.Errorf("%q: %v, %v", s, got, err)
 		}
 	}
 	for _, s := range []string{"7", "d", "0d", "-1d", "7m", "yesterday", "99999d"} {
-		if _, err := parseSince(s, now); err == nil {
+		if _, err := web.ParseSince(s, now); err == nil {
 			t.Errorf("%q was taken", s)
 		}
 	}

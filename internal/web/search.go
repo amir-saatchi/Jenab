@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/amir-saatchi/jenab/internal/secret"
+	"github.com/amir-saatchi/jenab/internal/webcheck"
 )
 
 // Search sources (6.5, SPIKE-020).
@@ -46,8 +47,8 @@ const (
 // Limits on a search.
 const (
 	DefaultSearchLimit = 10
-	MaxSearchLimit     = 20
 	maxQuery           = 400 // characters
+	maxHNID            = 32  // an item's id, a number; it goes into its link and its snippet
 )
 
 // Sources are the search services' addresses. Tests point them at local
@@ -226,7 +227,7 @@ func (c *Client) getJSON(ctx context.Context, rawURL string, h http.Header, body
 		return err
 	}
 	if resp.Truncated {
-		return fmt.Errorf("web: %s's answer is larger than %d MB", what, MaxBody>>20)
+		return &TooLargeError{Max: MaxBody, What: what + "'s answer"}
 	}
 	if err := json.Unmarshal(resp.Body, v); err != nil {
 		return &FormatError{What: what, Err: err}
@@ -405,6 +406,9 @@ func (c *Client) hn(ctx context.Context, q SearchReq, r Rules) (Searched, error)
 	}
 	var s Searched
 	for _, h := range d.Hits {
+		if len(h.ObjectID) > maxHNID {
+			continue
+		}
 		item := "https://news.ycombinator.com/item?id=" + url.QueryEscape(h.ObjectID)
 		u := resultURL(h.URL)
 		if u == "" {
@@ -516,7 +520,7 @@ func resultURL(s string) string {
 }
 
 // outsideURL is u, parsed from an escapeRaw text, as resultURL gives it:
-// "" unless http or https with a host; the host in ASCII (punycode), the
+// "" unless http or https with a host and at most maxLinkURL bytes; the host in ASCII (punycode), the
 // name host approval uses too; without user info, which a link has no use
 // for and could carry words.
 func outsideURL(u *url.URL) string {
@@ -526,7 +530,7 @@ func outsideURL(u *url.URL) string {
 	v := *u
 	v.User = nil
 	if h := v.Hostname(); strings.ContainsFunc(h, func(r rune) bool { return r > unicode.MaxASCII }) {
-		a, ok := asciiHost(h)
+		a, ok := webcheck.ASCIIHost(h)
 		if !ok {
 			return ""
 		}
@@ -538,7 +542,10 @@ func outsideURL(u *url.URL) string {
 	if escapeRaw(v.Host) != v.Host {
 		return "" // url.Parse lets quotes and angle brackets into a host
 	}
-	return v.String()
+	if s := v.String(); len(s) <= maxLinkURL {
+		return s
+	}
+	return ""
 }
 
 // escapeRaw percent-encodes what a URL can't hold as it is: spaces,

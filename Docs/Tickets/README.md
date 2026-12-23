@@ -145,6 +145,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-088](TASK-088-match-columns.md) | Match columns: no duplicate items on re-runs (2.2, 8.1) | Task | Done | 3 |
 | [TASK-089](TASK-089-answer-time-limit.md) | The schema agent's hang on qwen4, and a time limit per answer (3.8) | Task | Done | 4 |
 | [TASK-090](TASK-090-step-schema.md) | Every migration step field in `apply_migration`'s schema (8.2) | Task | Done | 4 |
+| [TASK-092](TASK-092-page-worker.md) | Read web pages in a process of their own, with a time and a memory limit (3.7) | Task | Open | 4 |
 
 ## Phase 1
 
@@ -225,7 +226,7 @@ Phase 4 is pipelines and scheduling (PROPOSAL 9, SPEC 6). Expressions (P4-01) co
 | [P4-03](P4-03-pipeline-runner.md) | The pipeline runner and the run log | P4-02 | Done |
 | [P4-04](P4-04-data-steps.md) | Database, transform, bucket and app steps, and Revert run | P4-03 | Done |
 | [P4-05](P4-05-web-search-and-feeds.md) | Web search and feeds | – | Done |
-| [P4-06](P4-06-network-steps.md) | Network steps and host rules in pipelines | P4-03, P4-05 | Open |
+| [P4-06](P4-06-network-steps.md) | Network steps and host rules in pipelines | P4-03, P4-05 | Done |
 | [P4-07](P4-07-connections.md) | API connections | P4-06 | Open |
 | [P4-08](P4-08-llm-steps.md) | LLM steps | P4-03 | Done |
 | [P4-09](P4-09-pipeline-tools.md) | Agent tools for runs: dry runs, runs and finish notices | P4-04, P4-06, P4-08 | Open |

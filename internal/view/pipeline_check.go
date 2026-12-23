@@ -77,6 +77,7 @@ func (r *run) pipeline(v any) *Pipeline {
 	r.trigger(m)
 	inputs := r.pipelineInputs(m)
 	r.pipelineSteps(m, out, inputs)
+	r.writtenHosts(out)
 	return out
 }
 

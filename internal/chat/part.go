@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -204,9 +205,13 @@ type Notice struct {
 // Approval is an approval card (SPEC 8.8). Kind and Target name what is
 // approved, as _jenab_approvals stores it: a host, a script's hash.
 type Approval struct {
-	ID      id.Approval      `json:"id"`
-	Kind    string           `json:"kind"` // host, migration, starlark, connection, mcp, command, memory
-	Target  string           `json:"target"`
+	ID     id.Approval `json:"id"`
+	Kind   string      `json:"kind"` // host, migration, starlark, connection, mcp, command, memory
+	Target string      `json:"target"`
+	// Targets are all of them when one card asks for several, as for the
+	// hosts of a pipeline (8.8); Target is the first. The answer covers
+	// each, and each gets its own row in _jenab_approvals.
+	Targets []string         `json:"targets,omitempty"`
 	Ask     string           `json:"ask"`           // what is asked
 	Why     string           `json:"why,omitempty"` // one line from the agent
 	Risk    string           `json:"risk"`
@@ -225,6 +230,27 @@ type Approval struct {
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
 	// Stopped: Stop or the project's close ended the wait, without an answer.
 	Stopped bool `json:"stopped,omitempty"`
+}
+
+// AskTargets is how many targets a card's Ask names. With more it gives
+// their number, and whatever shows the approval lists them (Listed).
+const AskTargets = 8
+
+// Listed are the targets to show beside Ask, as it doesn't name them; nil
+// when it does.
+func (a *Approval) Listed() []string {
+	if len(a.Targets) > AskTargets {
+		return a.Targets
+	}
+	return nil
+}
+
+// All are the targets the card asks for: Targets, or Target alone.
+func (a *Approval) All() []string {
+	if len(a.Targets) > 0 {
+		return a.Targets
+	}
+	return []string{a.Target}
 }
 
 // ApprovalOption is one button of an approval card.
@@ -395,6 +421,9 @@ func (p Part) Validate() error {
 func (a *Approval) validate() error {
 	if a.ID == "" || a.Kind == "" || a.Target == "" || a.Ask == "" {
 		return invalid("approval without an ID, kind, target or ask")
+	}
+	if len(a.Targets) > 0 && (a.Targets[0] != a.Target || slices.Contains(a.Targets, "")) {
+		return invalid("approval %s: its targets don't start with its target, or one is empty", a.ID)
 	}
 	if len(a.Options) < 2 {
 		return invalid("approval %s has %d options, needs at least 2", a.ID, len(a.Options))

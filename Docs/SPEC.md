@@ -546,7 +546,7 @@ These sizes were checked with the benchmark (P2-13) and kept: other values chang
 - **A Word file is untrusted input:** it is never unpacked to disk; reading stops at 2,000 parts, 50 MB unpacked, or a part that unpacks to more than 100 times its packed size (at least 1 MB). A password-protected, old (.doc), damaged or fake file gets an error that says which.
 - **Readable text** (SPIKE-015), used by `fetch_page` and `html.extract`:
   1. **Charset:** Go decodes the page to UTF-8 first, taking the charset from the BOM, then the HTTP header, then `<meta>` (`x/net/html/charset`), as browsers do. Bytes that aren't valid become U+FFFD. The libraries guess charsets and turned every raw windows-1256 page into garbage.
-  2. **Size:** the body is capped at 5 MB before parsing (6.6).
+  2. **Size:** the body is capped at 5 MB before parsing (6.6). Before the readability library runs, Go also bounds what makes it work for the product of two sizes: attributes per element, the text of a `<noscript>`, the title times the headings, and the addresses written out for relative links. A page address over 2 KB without its query isn't used for them. The parser and some of the library's passes stay unbounded until TASK-092 (P4-06).
   3. **Main content:** `codeberg.org/readeck/go-readability/v2` finds the main content. `data:` URLs are removed from it: an image becomes its alt text, a link its text. One inlined screenshot was 680 KB of base64.
   4. **Markdown:** `html-to-markdown/v2` turns that content into Markdown, so tables and links stay readable. It runs with newlines in cells kept and spans mirrored; its defaults skip such tables. A table over the bounds (250,000 cells counting spans, 1,000 columns, 50,000 cells covered by spans or 2 MB of text copied into them) becomes plain paragraphs, since the converter pads every row and copies spanned cells: one `rowspan=999999` cell asked for 7 GB.
   5. **Title:** the title readability finds (from the page's metadata, such as `og:title` and `<title>`), normalized to NFC, with the ZWNJ kept, on one line, at most 300 characters.
@@ -1291,6 +1291,7 @@ Steps run in order. (`depends_on` for parallel branches is planned for a later v
 - The step's output is `each`, a list of `{ item, ...outputs }` in item order, plus `count`. Later steps read it as `steps.<id>.each`, e.g. `steps.pages.each[0].text`. They never use `item` for it.
 - To turn `each` into rows, use `transform.map` over `steps.<id>.each`. To merge lists made per item, use `flatten` (6.4).
 - `if` is checked once per item, before the step runs for that item. A skipped item has no entry in `each`.
+- The outputs kept are bounded to about 100 MB. Past it the step fails and keeps the items before (P4-06).
 
 ### 6.4 Expressions
 
@@ -1353,7 +1354,13 @@ Per-item expressions (`transform.map` fields and `transform.filter` conditions) 
 | `feed.read` | `urls` (RSS or Atom feeds), `match` (optional keywords: keeps items whose title or summary contains one, ignoring case; an empty list keeps all), `since` (default `7d`), `limit` (default 50) | `items[]` — `{ title, url, summary, published, feed }`, newest first |
 | `html.extract` | `url` or `html`, `mode` (`readable` / `selector`), `selector` | `title`, `text` (Markdown in `readable` mode), `links[]`, `status`. `readable` follows 3.7; an invalid `selector` is a validation error (CSS parsed with cascadia) |
 
-`http.download` saves the response into the bucket under `key` (which may contain expressions, e.g. `images/btc/${{ today() }}.png`). Allowed MIME types are set in `config.yaml`.
+`http.download` saves the response into the bucket under `key` (which may contain expressions, e.g. `images/btc/${{ today() }}.png`).
+
+**Details of the network steps** (P4-06):
+- **`http.get`:** `headers` has lower-case names and leaves out `Set-Cookie`. A body that isn't text gives `body` and `json` null.
+- **`http.download`:** the type is read from the file's bytes, never taken from the server, and must be in `downloads.allowed_mime` of `config.yaml`, a list of types or `type/*`. The default is PNG, JPEG, GIF, WebP, BMP, ICO, PDF, plain text, CSV, TSV, Markdown, XML, JSON, ZIP and DOCX; HTML, SVG, programs and unknown types are refused. `max_size` is 100 MB at most. A file identical to the key's current version adds no version.
+- **`html.extract`:** `status` is `ok`, `needs_javascript` (readable mode) or `no_match` (selector mode).
+- **`feed.read`:** at most 50 feeds. A feed that fails fails the step. `since` takes `h`, `d`, `w` (up to 3660), `m` (months) and `y` (years, up to 9999).
 
 **Search sources** (SPIKE-020). Jenab never scrapes search result pages. There is no keyless general web search: none that is allowed worked.
 - **`web`:** the search provider set up by the user.
@@ -1489,6 +1496,13 @@ The agent writes pipelines after reading untrusted web content, and pipelines ru
   - This is checked at validation and again at runtime, including on redirects.
 - LLM and search provider keys are used by the providers themselves and never appear in pipelines.
 - **Host approval:** every literal host in a pipeline must be approved for the project once, in an approval card (8.8), or by the Auto level when the turn hasn't read untrusted content. A connection's host is approved when the connection is made. Approvals are stored in `_jenab_approvals`. Requests whose host comes from an expression (e.g. URLs from search results) are allowed, but cannot carry secrets or custom headers. A URL's host is written out whole or comes whole from one expression; a host written out in part (`https://api.com${{ x }}`, `https://${{ x }}.example.com`) is refused. Ports are 1–65535, and spaces and control characters are refused (P4-02). `fetch_page` doesn't follow a redirect to a host not approved for the project; it returns the target, and the model fetches that URL itself, which asks.
+  - **Written-out hosts** (P4-06): a pipeline's literal hosts are those of its URL fields. Once one URL's host comes from an expression, the URLs written out in expressions, `for_each` lists, input defaults and step fields that a later step can read count too, since they may become that host. A scheme or host built from written-out pieces is refused.
+  - **In a run**, each written-out host must still be approved, before the first step and at each request. So an undo, or an approval taken back, stops the run before it writes anything.
+  - **Forms:** the hosts in a form's defaults and options count the same way when its pipeline takes a URL's host from an expression. `save_view` asks for them, and a submit is refused while one isn't approved. A file field can't give a URL's host. What the user types needs no approval.
+  - **Migrations** can't bring in a host that isn't approved, through a pipeline or a form, judged on the state after all updates. A form keeps the hosts it had only while it runs the same pipeline.
+  - **Custom headers** stay on the origin: a redirect to another host or port drops them.
+  - **Redirects in a run** (decided 2026-12-23): a request to a written-out host is redirected only to the same host or an approved one, whatever hosts the chain passes. A request whose host only comes from data, such as a search result, may be redirected to any public host; a host the pipeline writes out and a private-network exception need their approval there too. Every hop has the checks of a first request.
+  - **Not covered:** a bare host name in a form that reaches a URL through a list or a step isn't asked about. The user sees it in the form, private addresses stay blocked, and the request carries no headers.
   - **Search and feeds** (P4-05): `web_search` asks no host card for its own hosts, which the model can't choose: Wikipedia's wikis, `hn.algolia.com` and the provider from *Settings → Search*. `read_feed` asks for each feed's host, as `fetch_page` does. Both follow the redirect rule above and the private-network rule below, so a SearXNG on the local network asks once in a chat. The test search in Settings may reach a private address, since the user typed it, and follows no redirect.
 - **Private network** (TASK-036): requests that would reach loopback, private (RFC 1918), link-local or unique-local addresses ask first. The check is on the resolved address, after DNS and on every redirect, and an answer holds only for the addresses it named, so a name that later resolves elsewhere asks again.
   - **In a chat:** the turn waits on an approval card (8.8): *Allow once*, *Allow in this project* or *Deny*. *Allow in this project* adds the host to the project's private-network exceptions. It asks at every approval level; Auto never allows it by itself.
@@ -2207,6 +2221,7 @@ Two chat parts ask the user something and make the turn wait: the **approval car
 | A *Refresh memory* batch at Strict (3.5) | Save, Deny | Each section, before and after |
 
 - **Content:** what is asked, why (one line from the agent) and the risk. Details expand. On host and private-network cards, the reason is the agent's text before the call, or "The agent gave no reason" when it wrote none.
+- **Several hosts** (P4-06): a pipeline, or a form that runs one, asks for all its new hosts in one card. The answer counts for each, with one record per host. The card shows every host without a click; the record and the Auto chip keep the list. *Deny* saves nothing.
 - **Options:** each one grants *Once*, *Always* or *Deny*. *Always* appears only where the rules allow it, and the project isn't asked again. *Deny* can carry a short note, which goes back to the agent with the result.
 - **Waiting:**
   - The turn waits. No transaction is held while waiting (7.4), and other chats, pipelines and forms keep working.
@@ -2449,6 +2464,7 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - While it is off, the app creates no pipe, the bridge still lists its tools, and a call says how to turn the setting on. A settings file that can't be read counts as off, as it does for the app.
   - While it is on, the app retries its pipe with backoff (250 ms up to 10 s) if it can't create it, and *Settings* shows why.
   - Opening a closed project for a client doesn't change the recent-projects list or the activity feed.
+  - A form that needs a host not approved yet is refused before its card; it is saved in a chat, which asks (6.7).
 - **The pipe (Windows):**
   - Name: `\\.\pipe\jenab-mcp-<hash of the user's SID and the data root>`, so a scratch data root never meets the user's.
   - Security: owned by the current user, with a DACL for that user only and a medium label that blocks reads and writes from lower integrity (`O:<user>D:P(A;;GA;;;<user>)S:(ML;;NRNW;;;ME)`). Remote clients are rejected, and the first instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`.
@@ -2728,7 +2744,7 @@ Every view and pipeline passes these checks, in order:
    - An `image` or `file` column must come straight from an object-reference column, in every arm of a compound `SELECT`.
 6. **Expression check** — every expression compiles with the allowed functions; type errors are reported where types are known.
 7. **Trigger check** — cron expressions parse, and time zones are valid IANA names. Until the scheduler's parser (P4-10), a schedule is a strict 5-field cron or one of the lower-case `@` macros, with no surrounding space.
-8. **Network check** — literal hosts are listed for approval; `api.get` paths stay on the connection's host; only `http` and `https` URLs.
+8. **Network check** — literal hosts (6.7) are listed, and those not approved yet are asked for in one card before the save; an invalid config asks for nothing; `api.get` paths stay on the connection's host; only `http` and `https` URLs.
 9. **Optional dry run** — see 6.8.
 
 All errors are returned together, each with its path, so the LLM can fix everything in one attempt. At most 50 errors are listed, then "and N more errors; fix these first"; warnings are capped at 50 apart (P3-02).

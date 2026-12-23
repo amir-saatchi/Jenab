@@ -65,9 +65,11 @@ func (d *dependent) Update(t *store.DependentTx, _ id.Source, u store.DependentU
 	fail := func(path, msg string) error {
 		return &store.MigrationError{Problems: []store.Problem{{Path: path, Msg: msg}}}
 	}
-	if cur, err := t.Config(store.KindView, u.ID); err != nil {
+	cur, err := t.Config(store.KindView, u.ID)
+	if err != nil {
 		return err
-	} else if cur == nil {
+	}
+	if cur == nil {
 		msg := fmt.Sprintf("there is no view %s to update; a migration only updates saved views and pipelines", u.ID)
 		if p, err := t.Config(store.KindPage, u.ID); err != nil {
 			return err
@@ -109,6 +111,9 @@ func (d *dependent) Update(t *store.DependentTx, _ id.Source, u store.DependentU
 	if len(probs) > 0 {
 		return &store.MigrationError{Problems: probs}
 	}
+	// The hosts it makes its pipeline call are checked after all updates
+	// (formHostProblem), as the pipeline may change with it.
+	keepSaved(t, *cur)
 	_, err = t.SaveConfig(store.ConfigSave{Kind: store.KindView, ID: pv.ID, Type: pv.Type, Title: pv.Title, YAML: src})
 	return err
 }
@@ -254,6 +259,15 @@ func (d *dependent) Check(t *store.DependentTx, targets []string) ([]store.Probl
 			}
 			for _, g := range gone {
 				issues = append(issues, fmt.Sprintf("uses %s, which the migration renamed or dropped", g))
+			}
+		}
+		if t.AfterSteps() {
+			msg, err := formHostProblem(t, v, *c)
+			if err != nil {
+				return nil, err
+			}
+			if msg != "" {
+				issues = append(issues, msg)
 			}
 		}
 		for _, is := range issues {

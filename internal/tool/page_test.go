@@ -151,6 +151,34 @@ func TestFetchPageErrors(t *testing.T) {
 	}
 }
 
+// In a chat a redirect to another host is never followed, public or not
+// and whatever its URL came from: the tool gives the model the target. Only
+// a pipeline run's data may go on by itself (P4-06).
+func TestChatRedirectsStop(t *testing.T) {
+	env := testEnv(t)
+	const target = "https://public.example/review"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target, http.StatusFound) }))
+	t.Cleanup(srv.Close)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	env.PrivateHosts = func(h string) bool { return h == "site.test" }
+	// public.example doesn't resolve: a tool that went on would fail otherwise.
+	c := web.NewClient(web.Options{Resolver: resolver{"site.test": "127.0.0.1"}, Sources: web.Sources{HN: "http://site.test:" + port}})
+	site := `{"url": "http://site.test:` + port + `/x"}`
+	for name, args := range map[string]string{"fetch_page": site, "read_feed": site, "web_search": `{"query": "x", "source": "hn"}`} {
+		msg := toolErr(t, Deps{Web: c}, env, name, args)
+		want := "redirects to " + target + ", on a host not approved"
+		switch name {
+		case "read_feed":
+			want = target
+		case "web_search":
+			want = "public.example"
+		}
+		if !strings.Contains(msg, want) || !strings.Contains(msg, "not approved for this project") {
+			t.Errorf("%s: %s", name, msg)
+		}
+	}
+}
+
 // A redirect to another host needs that host's approval too (8.8).
 func TestFetchPageRedirectHost(t *testing.T) {
 	env := testEnv(t)

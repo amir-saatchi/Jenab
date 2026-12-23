@@ -91,7 +91,7 @@ func (t *fetchPage) run(ctx context.Context, env *Env, a fetchPageArgs) (Result,
 			return Result{}, err
 		}
 		var re *web.RedirectError
-		if errors.As(err, &re) && errors.Is(err, errNotApproved) {
+		if errors.As(err, &re) && errors.Is(err, ErrNotApproved) {
 			return Result{}, &Error{Msg: "could not fetch " + a.URL + ": it redirects to " + re.URL +
 				", on a host not approved for this project; call fetch_page with that URL to ask for it", Err: err}
 		}
@@ -243,13 +243,21 @@ func StorePage(ctx context.Context, env *Env, p web.Page) (Result, error) {
 	return Result{Text: preview(label, key, p.Text, env.PreviewTokens), Ref: key}, nil
 }
 
-// errNotApproved is a redirect to a host the project hasn't approved.
-var errNotApproved = errors.New("the host is not approved for this project")
+// ErrNotApproved is a redirect to a host the project hasn't approved.
+var ErrNotApproved = errors.New("the host is not approved for this project")
 
-// approvedRedirect lets a fetch follow a redirect only to the host the
-// call was approved for (Preflight) or to one approved for the project, so
-// a redirect can't skip the host's approval (8.8).
+// approvedRedirect is ApprovedRedirect for a call's project.
 func approvedRedirect(env *Env, raw string) web.RedirectCheck {
+	if env == nil || env.Project == nil {
+		return ApprovedRedirect(nil, raw)
+	}
+	return ApprovedRedirect(env.Project.DB, raw)
+}
+
+// ApprovedRedirect lets a request for raw follow a redirect only to raw's
+// host, which was approved before it, or to one approved for the project
+// db, so a redirect can't skip the host's approval (8.8).
+func ApprovedRedirect(db *store.ProjectDB, raw string) web.RedirectCheck {
 	ok := map[string]bool{}
 	if u, err := url.Parse(raw); err == nil {
 		ok[Host(u)] = true
@@ -257,17 +265,32 @@ func approvedRedirect(env *Env, raw string) web.RedirectCheck {
 	return func(ctx context.Context, to *url.URL) error {
 		h := Host(to)
 		if !ok[h] {
-			if env == nil || env.Project == nil {
-				return errNotApproved
+			if db == nil {
+				return ErrNotApproved
 			}
-			yes, err := env.Project.DB.Approved(ctx, "host", h)
+			yes, err := db.Approved(ctx, "host", h)
 			if err != nil {
 				return err
 			}
 			if !yes {
-				return errNotApproved
+				return ErrNotApproved
 			}
 			ok[h] = true
+		}
+		return nil
+	}
+}
+
+// PublicRedirect is the rule for a pipeline run's request for raw whose
+// host came from data, which needed no approval (6.7). It may follow a
+// redirect to any public host, except that one to a host for which ask is
+// true needs its approval, as in ApprovedRedirect. A private address that
+// isn't an exception is blocked when the client connects.
+func PublicRedirect(db *store.ProjectDB, raw string, ask web.HostCheck) web.RedirectCheck {
+	approved := ApprovedRedirect(db, raw)
+	return func(ctx context.Context, to *url.URL) error {
+		if ask(Host(to)) {
+			return approved(ctx, to)
 		}
 		return nil
 	}

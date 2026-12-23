@@ -33,6 +33,10 @@ type StepType struct {
 	// Literal are the with fields that must be written out, without an
 	// expression: a table, the SQL, a connection.
 	Literal []string
+	// Aside are the with fields whose text no later step can read, as it is
+	// only sent, shown or matched, and the URL fields, whose hosts Check
+	// lists: a URL in them needs no approval (6.7).
+	Aside []string
 	// Later, when set, says the step is not in this version: validation
 	// refuses it with this text.
 	Later string
@@ -194,6 +198,7 @@ func builtinSteps() []StepType {
 			Schema: withSchema([]string{"url"}, `"url": `+def("nonEmpty")+`, "query": `+def("params")+`, "headers": `+def("headers")+
 				`, "fail_on_status": `+def("bool")),
 			Outputs: httpOutputs,
+			Aside:   []string{"url", "query", "headers"},
 			Check:   checkHTTPGet,
 		},
 		{
@@ -202,6 +207,7 @@ func builtinSteps() []StepType {
 				`, "headers": `+def("headers")+`, "fail_on_status": `+def("bool")),
 			Outputs: httpOutputs,
 			Literal: []string{"connection"},
+			Aside:   []string{"path", "query", "headers"},
 			Check:   checkAPIGet,
 		},
 		{
@@ -210,6 +216,7 @@ func builtinSteps() []StepType {
 				`, "key": `+def("nonEmpty")+`, "headers": `+def("headers")+`, "max_size": `+def("size")),
 			Outputs: []string{"key", "size", "mime"},
 			Literal: []string{"connection"},
+			Aside:   []string{"url", "path", "headers"},
 			Check:   checkDownload,
 		},
 		{
@@ -218,6 +225,7 @@ func builtinSteps() []StepType {
 				`, "freshness": {"enum": ["day", "week", "month", "any"]}, "source": {"enum": ["web", "news", "wikipedia", "hn"]}`),
 			Outputs: []string{"results"},
 			Literal: []string{"freshness", "source"},
+			Aside:   []string{"query"},
 			Check:   checkWebSearch,
 		},
 		{
@@ -225,6 +233,7 @@ func builtinSteps() []StepType {
 			Schema: withSchema([]string{"urls"}, `"urls": {"anyOf": [{"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}, `+def("expr")+`]}`+
 				`, "match": `+def("textList")+`, "since": `+def("since")+`, "limit": `+def("count")),
 			Outputs: []string{"items"},
+			Aside:   []string{"urls", "match"},
 			Check:   checkFeedRead,
 		},
 		{
@@ -233,6 +242,7 @@ func builtinSteps() []StepType {
 				`, "selector": `+def("nonEmpty")),
 			Outputs: []string{"title", "text", "links", "status"},
 			Literal: []string{"mode"},
+			Aside:   []string{"url", "selector"},
 			Check:   checkHTMLExtract,
 		},
 
@@ -241,6 +251,7 @@ func builtinSteps() []StepType {
 			Name:    "json.extract",
 			Schema:  withSchema([]string{"input", "path"}, `"input": `+def("any")+`, "path": `+def("nonEmpty")),
 			Outputs: []string{"value"},
+			Aside:   []string{"path"},
 			Check:   checkJSONExtract,
 		},
 		{
@@ -254,6 +265,7 @@ func builtinSteps() []StepType {
 			Schema:  withSchema([]string{"items", "condition"}, `"items": `+def("list")+`, "condition": `+def("bool")),
 			Outputs: []string{"items"},
 			PerItem: []string{"condition"},
+			Aside:   []string{"condition"},
 		},
 
 		// Database
@@ -297,6 +309,7 @@ func builtinSteps() []StepType {
 				`, "max_input_tokens": {"anyOf": [{"type": "integer", "minimum": 100, "maximum": 200000}, `+def("expr")+`]}`),
 			Outputs: []string{"items", "indexes"},
 			Literal: []string{"add", "model"},
+			Aside:   []string{"instruction", "add"},
 			Check:   checkLLMSelect,
 		},
 		{
@@ -306,6 +319,7 @@ func builtinSteps() []StepType {
 				`, "max_input_tokens": {"anyOf": [{"type": "integer", "minimum": 100, "maximum": 200000}, `+def("expr")+`]}`),
 			Outputs: []string{"data"},
 			Literal: []string{"output", "model"},
+			Aside:   []string{"instruction", "output"},
 			Check:   checkLLMExtract,
 		},
 		{
@@ -319,6 +333,7 @@ func builtinSteps() []StepType {
 			Name:    "bucket.put",
 			Schema:  withSchema([]string{"key", "content"}, `"key": `+def("nonEmpty")+`, "content": `+def("any")+`, "mime": `+def("nonEmpty")),
 			Outputs: []string{"key", "size"},
+			Aside:   []string{"content", "mime"},
 			Check:   checkBucketPut,
 		},
 		{
@@ -334,6 +349,7 @@ func builtinSteps() []StepType {
 			Schema:  withSchema([]string{"title", "message"}, `"title": `+def("nonEmpty")+`, "message": `+def("nonEmpty")+`, "level": {"enum": ["info", "warning"]}`),
 			Outputs: []string{},
 			Literal: []string{"level"},
+			Aside:   []string{"title", "message"},
 		},
 
 		// Escape hatch

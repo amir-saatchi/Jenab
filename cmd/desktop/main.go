@@ -45,6 +45,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/native/state"
 	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/pipeline/llmstep"
+	"github.com/amir-saatchi/jenab/internal/pipeline/netstep"
 	"github.com/amir-saatchi/jenab/internal/power"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
@@ -265,6 +266,18 @@ func run() (err error) {
 	if err := llmstep.Register(view.Steps, models); err != nil {
 		return err
 	}
+	// One web client for fetch_page, web_search, read_feed, the network
+	// steps and Settings → Search's test. web_search's form and the check
+	// of web.search's source follow the search provider set up now (SPEC
+	// 6.5).
+	webClient := web.NewClient(web.Options{})
+	search := app.SearchFor(live.Get, secrets)
+	view.SetSearchProvider(func() bool { return search.Kind() != "" })
+	// The network steps (SPEC 6.5, 6.7, P4-06).
+	if err := netstep.Register(view.Steps, netstep.Deps{Web: webClient, Search: search,
+		Allows: func(mime string) bool { return live.Get().Downloads.Allows(mime) }}); err != nil {
+		return err
+	}
 	live.OnChange(func(s config.Settings) { runs.SetMaxParallel(s.Scheduler.MaxParallelRuns) })
 	// Scheduled pipelines (SPEC 6.2, P4-10): registered from every
 	// project's _jenab_pipelines without opening them, checked every minute
@@ -275,11 +288,7 @@ func run() (err error) {
 	projectEvents.Set(sched)
 	alerts.Flags = sched
 	tools := tool.NewRegistry()
-	// One web client for fetch_page, web_search, read_feed and Settings →
-	// Search's test. web_search's form follows the search provider set up
-	// now (SPEC 6.5).
-	webClient := web.NewClient(web.Options{})
-	tools.Add(tool.Builtin(tool.Deps{Web: webClient, Search: app.SearchFor(live.Get, secrets)})...)
+	tools.Add(tool.Builtin(tool.Deps{Web: webClient, Search: search})...)
 	tools.Add(agent.Tools()...)
 	var chatReset func(id.Project, id.Chat)
 	if runtime.GOOS == "windows" { // desktop control is Windows-only in v1 (SPEC 8.10)

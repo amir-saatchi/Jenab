@@ -68,9 +68,16 @@ type Result struct {
 	// MoreErrors and MoreWarnings count the issues left out of Issues:
 	// it holds at most MaxIssues of each kind.
 	MoreErrors, MoreWarnings int
-	// Hosts are the literal hosts a pipeline calls, sorted, for approval
-	// (SPEC 6.7, step 8); none for a view or a page.
+	// Hosts are the literal hosts a pipeline calls, or can call when a
+	// URL's host comes from an expression, sorted, for approval (SPEC 6.7,
+	// step 8). For a form they are the ones it writes out for the inputs of
+	// the pipeline it runs; none for another view or a page.
 	Hosts []string
+	// Names are the hosts a pipeline writes without a URL, as a.example,
+	// when it puts one behind a scheme, as https://${{ … }}, in a URL or
+	// in a step's data: a run needs the approval of one that a URL gets
+	// from an expression.
+	Names []string
 }
 
 // MaxIssues is the most errors, and apart from them the most warnings, a

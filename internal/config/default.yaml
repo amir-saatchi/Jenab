@@ -47,6 +47,27 @@ search:
   provider: ""                        # optional: tavily (its key stays in the keychain) or searxng; set in Settings → Search
   url: ""                             # the SearXNG instance you run, for provider searxng
 
+downloads:
+  # The types a pipeline's http.download keeps, such as image/png or image/*. The
+  # type is found in the file's bytes, whatever the server calls it. Web pages
+  # (text/html), SVG and programs are left out.
+  allowed_mime:
+    - image/png
+    - image/jpeg
+    - image/gif
+    - image/webp
+    - image/bmp
+    - image/x-icon
+    - application/pdf
+    - text/plain
+    - text/csv
+    - text/tab-separated-values
+    - text/markdown
+    - text/xml
+    - application/json
+    - application/zip                 # also Excel and PowerPoint files
+    - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+
 dev_tools: false                      # the turn inspector, runtime panel and debug logging
 desktop_control: false                # let agents use a window of another app you pick (Windows)
 mcp: "off"                            # other apps on this computer, such as Claude Code, over MCP: off, read (read only) or change (read and change)

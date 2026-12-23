@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -32,8 +33,9 @@ type Settings struct {
 	UI         UISettings        `yaml:"ui" json:"ui"`
 	Updates    UpdateSettings    `yaml:"updates" json:"updates"`
 	// Search is the optional search provider (SPEC 6.5).
-	Search   SearchSettings `yaml:"search" json:"search"`
-	DevTools bool           `yaml:"dev_tools" json:"dev_tools"`
+	Search    SearchSettings   `yaml:"search" json:"search"`
+	Downloads DownloadSettings `yaml:"downloads" json:"downloads"`
+	DevTools  bool             `yaml:"dev_tools" json:"dev_tools"`
 	// DesktopControl is "Let agents use other apps' windows" (SPEC 8.10).
 	DesktopControl bool `yaml:"desktop_control" json:"desktop_control"`
 	// MCP is "Other apps (MCP)" (SPEC 8.12): off, read (read only) or
@@ -143,6 +145,26 @@ type SearchSettings struct {
 	Provider string `yaml:"provider" json:"provider"` // "", tavily or searxng
 	URL      string `yaml:"url" json:"url"`           // the SearXNG instance, for searxng
 }
+
+// DownloadSettings are the pipeline step http.download's (SPEC 6.5).
+type DownloadSettings struct {
+	// AllowedMIME are the types it keeps, as type/subtype or type/*,
+	// compared with the type found in the file's bytes.
+	AllowedMIME []string `yaml:"allowed_mime" json:"allowed_mime"`
+}
+
+// Allows reports whether the type mt, without its parameters, is one it
+// keeps.
+func (d DownloadSettings) Allows(mt string) bool {
+	mt = strings.ToLower(mt)
+	major, _, _ := strings.Cut(mt, "/")
+	return slices.ContainsFunc(d.AllowedMIME, func(p string) bool {
+		p = strings.ToLower(p)
+		return p == mt || p == major+"/*"
+	})
+}
+
+var mimePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*/(\*|[A-Za-z0-9][A-Za-z0-9.+_-]*)$`)
 
 // The search providers (SPEC 6.5).
 const (
@@ -517,6 +539,14 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 	oneOf("ui.theme", &s.UI.Theme, d.UI.Theme, "light", "dark", "system")
 	oneOf("updates.mode", &s.Updates.Mode, d.Updates.Mode, "automatic", "notify", "off")
 	oneOf("updates.channel", &s.Updates.Channel, d.Updates.Channel, "stable", "beta")
+	s.Downloads.AllowedMIME = slices.DeleteFunc(slices.Clone(s.Downloads.AllowedMIME), func(p string) bool {
+		if mimePattern.MatchString(p) {
+			return false
+		}
+		probs = append(probs, Problem{Path: "downloads.allowed_mime", Line: lineOf(root, "downloads.allowed_mime"),
+			Msg: fmt.Sprintf("%q is not a type such as image/png or image/*; it is left out", p)})
+		return true
+	})
 	oneOf("search.provider", &s.Search.Provider, d.Search.Provider, "", SearchTavily, SearchSearXNG)
 	switch sr := &s.Search; {
 	case sr.Provider == SearchSearXNG && strings.Contains(sr.URL, "@"):

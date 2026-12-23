@@ -45,9 +45,23 @@ func (s *Screen) approvalCard(c *kit.Context, t *state.Thread, msg id.Message, i
 		case a.Answer == "":
 			icon, tone = kit.IconCircleSlash, kit.Neutral
 		}
-		kit.Record(c, icon, tone, func() {
-			kit.Muted(c, a.Ask+" ·")
-			kit.Text(c, logic.RecordText(a, logic.CardTime(localTime(a.AnsweredAt), func(t time.Time) string { return kit.Clock(c, t) })))
+		record := func() {
+			kit.Record(c, icon, tone, func() {
+				kit.Muted(c, a.Ask+" ·")
+				kit.Text(c, logic.RecordText(a, logic.CardTime(localTime(a.AnsweredAt), func(t time.Time) string { return kit.Clock(c, t) })))
+			})
+		}
+		targets := a.Listed()
+		if targets == nil {
+			record()
+			return
+		}
+		kit.Column(c).Gap(6).AlignItems(kit.Stretch).Children(func() {
+			record()
+			label := logic.TargetsLabel(a)
+			kit.Disclosure(c, label, s.flag(logic.CardKey(string(msg), index)+":targets"), false, func() { kit.Text(c, label) }, func() {
+				kit.Panel(c, func() { targetList(c, label, targets) })
+			})
 		})
 		return
 	}
@@ -82,6 +96,9 @@ func (s *Screen) approvalCard(c *kit.Context, t *state.Thread, msg id.Message, i
 				kit.Muted(c, a.Risk).MaxLines(4)
 			}
 		})
+		if targets := a.Listed(); targets != nil {
+			targetList(c, logic.TargetsLabel(a), targets)
+		}
 		if a.Kind == "memory" {
 			if len(a.Edits) > 0 {
 				for _, e := range a.Edits {
@@ -147,6 +164,16 @@ func (s *Screen) approvalCard(c *kit.Context, t *state.Thread, msg id.Message, i
 				}
 			}
 		})
+	})
+}
+
+// targetList shows each target of a card that asks for many, side by side
+// as far as they fit.
+func targetList(c *kit.Context, label string, targets []string) {
+	kit.Row(c).Gap(12).Wrap().Role(kit.RoleList).Label(label).Children(func() {
+		for _, t := range targets {
+			kit.Mono(c, t).Key(t).Shrink(1)
+		}
 	})
 }
 

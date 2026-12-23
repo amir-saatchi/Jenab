@@ -196,6 +196,29 @@ steps:
 	}
 }
 
+// The items of a for_each keep only so much output together; past it the
+// step fails and keeps the items before.
+func TestForEachOutputLimit(t *testing.T) {
+	old := maxEachSize
+	maxEachSize = 100 << 10
+	defer func() { maxEachSize = old }()
+	e := newEnv(t, opts{})
+	e.save(`version: 1
+id: p
+trigger: {manual: true}
+steps:
+  - id: each
+    use: test.echo
+    for_each: "${{ [1, 2, 3, 4] }}"
+    with: {value: "` + strings.Repeat("x", 40<<10) + `"}
+`)
+	row, steps := e.wait(e.start("p", TriggerManual, nil))
+	if row.Status != store.RunFailed || !strings.Contains(row.Error, "item 3: the outputs of the items so far are over") ||
+		len(steps) != 1 || steps[0].Items == nil || *steps[0].Items != 2 {
+		t.Errorf("run %s, steps %+v", row.Error, steps)
+	}
+}
+
 // The first retry's wait is capped too: a backoff of 2h waits an hour.
 func TestBackoffCap(t *testing.T) {
 	e := newEnv(t, opts{})

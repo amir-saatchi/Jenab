@@ -45,6 +45,7 @@ rows:
 func TestSavePipeline(t *testing.T) {
 	ctx := context.Background()
 	ct := newConfigTurn(t)
+	ct.approveHosts(t, chat.GrantAlways, "api.example.com")
 
 	msg := ct.fail(t, "save_pipeline", cfg(badPipeline))
 	contains(t, msg, "Not saved: 3 errors:", "colour", "trigger.schedule", "btc_price")
@@ -108,6 +109,7 @@ func TestSavePipeline(t *testing.T) {
 // breaks (review item 5).
 func TestSavePipelineChecksUsers(t *testing.T) {
 	ct := newConfigTurn(t)
+	ct.approveHosts(t, chat.GrantAlways, "api.example.com")
 	withInput := func(def string) string {
 		return strings.Replace(pipelineYAML, "steps:\n", "inputs:\n  coin: { type: string"+def+" }\nsteps:\n", 1)
 	}

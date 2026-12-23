@@ -93,16 +93,41 @@ func (s *FormService) used(p id.Project, v *view.View, values map[string]viewwri
 // valid is an error with its own message, as the page has nothing to
 // write with.
 func (s *FormService) view(ctx context.Context, proj *project.Project, vid string) (*view.View, error) {
-	v, err := loadView(ctx, proj.DB, vid)
+	v, _, err := s.viewConfig(ctx, proj, vid)
+	return v, err
+}
+
+// viewConfig is view with the config that the view was read from.
+func (s *FormService) viewConfig(ctx context.Context, proj *project.Project, vid string) (*view.View, store.Config, error) {
+	v, c, err := loadViewConfig(ctx, proj.DB, vid)
 	var nv noView
 	var inv *view.InvalidError
 	switch {
 	case errors.As(err, &nv):
-		return nil, &UIError{Kind: KindNotFound, Message: nv.Error(), Details: nv.Error(), Cause: store.ErrNotFound}
+		return nil, c, &UIError{Kind: KindNotFound, Message: nv.Error(), Details: nv.Error(), Cause: store.ErrNotFound}
 	case errors.As(err, &inv):
-		return nil, &UIError{Kind: KindInvalid, Message: inv.Error(), Details: inv.Error()}
+		return nil, c, &UIError{Kind: KindInvalid, Message: inv.Error(), Details: inv.Error()}
 	}
-	return v, err
+	return v, c, err
+}
+
+// unapproved is why the form v, read from c, can't run its pipeline: a
+// host it writes out for it isn't approved for the project (6.7), as after
+// an undo, or an approval taken back. The save asked for these hosts, and
+// the run can't tell them from what the user typed, which needs none.
+func (s *FormService) unapproved(ctx context.Context, proj *project.Project, v *view.View, c store.Config) (string, error) {
+	if f, ok := v.Spec.(*view.Form); !ok || f == nil || f.Submit.Action != "run_pipeline" {
+		return "", nil
+	}
+	_, res, err := view.ForProject(proj.DB).View(ctx, []byte(c.YAML))
+	if err != nil {
+		return "", err
+	}
+	hosts, err := proj.DB.Unapproved(ctx, "host", res.Hosts)
+	if err != nil || len(hosts) == 0 {
+		return "", err
+	}
+	return fmt.Sprintf("The form %s makes its pipeline call %s, not approved for this project. Ask the agent to save the form again: you can allow it then.", v.ID, strings.Join(hosts, ", ")), nil
 }
 
 // request turns a request the view can't take into an invalid one.
@@ -134,18 +159,22 @@ func (s *FormService) Open(ctx context.Context, p id.Project, fid string, key an
 // their fields; the error is for the rest.
 //
 // A file field takes only a key Upload handed out for it in this app
-// run, or on an update the row's own. When the submit fails, the files
+// run, or on an update the row's own. A form that runs a pipeline is
+// refused, before anything starts, while a host it writes out isn't
+// approved (unapproved). When the submit fails, the files
 // uploaded for it go to the bucket's trash, as form:<fid>, and
 // Submitted.Removed names their fields; files uploaded for a form that is
 // never submitted stay.
 func (s *FormService) Submit(ctx context.Context, p id.Project, fid string, key any, values map[string]viewwrite.Value) (sub viewwrite.Submitted, err error) {
 	defer s.guard("form.submit", &err)
 	err = open(ctx, s.projects, p, func(proj *project.Project) error {
-		v, err := s.view(ctx, proj, fid)
+		v, c, err := s.viewConfig(ctx, proj, fid)
 		if err != nil {
 			return err
 		}
-		sub, err = s.writer(proj).Submit(ctx, v, key, values)
+		if sub.Problem, err = s.unapproved(ctx, proj, v, c); err == nil && sub.OK() {
+			sub, err = s.writer(proj).Submit(ctx, v, key, values)
+		}
 		used := s.used(proj.ID, v, values)
 		if err == nil && sub.OK() {
 			return nil

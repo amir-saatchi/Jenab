@@ -479,3 +479,64 @@ func TestADeletedChatsStateGoes(t *testing.T) {
 		t.Errorf("the deleted chat still keeps %d things", got)
 	}
 }
+
+// A card that asks for many hosts shows each of them without a click, and
+// its record and the Auto level's chip keep them all a click away.
+func TestAnApprovalCardListsManyHosts(t *testing.T) {
+	hosts := make([]string, 50)
+	for i := range hosts {
+		hosts[i] = fmt.Sprintf("feeds%02d.example.com", i)
+	}
+	hosts[7] = strings.Repeat("a-long-label-of-a-host.", 10) + "example.com" // 241 characters
+	ap := jc.Approval{ID: "ap1", Kind: "host", Target: hosts[0], Targets: hosts, Ask: "Allow requests to 50 hosts for this project?",
+		Risk: "low", Options: []jc.ApprovalOption{{Label: "Allow for this project", Grant: jc.GrantAlways}, {Label: "Deny", Grant: jc.GrantDeny}}}
+	all := func(t *testing.T, x *fixture, width float32) {
+		t.Helper()
+		if !kit.HasRole(x.tt, "list", "50 hosts") {
+			t.Error("the hosts aren't a list for a screen reader")
+		}
+		last := float32(0)
+		for _, h := range hosts {
+			r, ok := x.tt.Find(h)
+			if !ok {
+				t.Errorf("%s isn't shown", h)
+				continue
+			}
+			if r.X < 0 || r.X+r.W > width || r.W <= 0 || r.H <= 0 || r.Y < last {
+				t.Errorf("%s is at %+v", h, r)
+			}
+			last = r.Y
+		}
+	}
+	both(t, func(t *testing.T, dark bool) {
+		waiting := answer(1, jc.Part{Kind: jc.PartApproval, Approval: &ap})
+		waiting.ID = "card1"
+		x := open(t, dark, statetest.Text(1, jc.RoleUser, "Read the feeds"), waiting)
+		x.status(jc.Status{State: jc.StateWaiting, Waiting: &jc.Waiting{Message: "card1", Index: 0, Kind: jc.PartApproval, Text: ap.Ask}})
+		for _, w := range []int{1100, 520} {
+			x.tt.SetSize(w, 2400)
+			x.draw()
+			shows(t, x.tt, ap.Ask, "Allow for this project", "Deny")
+			all(t, x, float32(w))
+			shot(t, x, fmt.Sprintf("hosts-card-%d", w))
+		}
+
+		at := time.Date(2026, 11, 16, 10, 14, 0, 0, time.UTC)
+		for _, by := range []id.Source{id.SourceUser, id.SourceAuto} {
+			done := ap
+			done.Answer, done.By, done.AnsweredAt = jc.GrantAlways, by, &at
+			x := open(t, dark, statetest.Text(1, jc.RoleUser, "Read the feeds"), answer(1, jc.Part{Kind: jc.PartApproval, Approval: &done}))
+			x.tt.SetSize(1100, 2400)
+			x.draw()
+			if _, ok := x.tt.Find(hosts[0]); ok {
+				t.Error("the record is unfolded from the start")
+			}
+			if err := x.tt.Click("50 hosts"); err != nil {
+				t.Fatal(err)
+			}
+			x.draw()
+			all(t, x, 1100)
+			shot(t, x, fmt.Sprintf("hosts-record-%s", by))
+		}
+	})
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -111,7 +112,16 @@ type run struct {
 	res   Result
 	err   error // the first failure of the project; the check goes on without it
 
-	hosts map[string]bool // a pipeline's literal hosts (step 8)
+	hosts map[string]bool // Result.Hosts (step 8)
+	bare  map[string]bool // Result.Names; true for one that follows an expression
+	// hostExpr says the host of some URL comes from an expression, and
+	// bareExpr that some text, a URL or not, is https://${{ … }}.
+	hostExpr, bareExpr bool
+	hostInputs         map[string]bool // the inputs that give the host of https://${{ … }}
+	// What may become a URL's host: the inputs its expression reads, a list
+	// or a step it reads (hostStep), and the inputs that those may read.
+	hostRefs, readInputs map[string]bool
+	hostStep             bool
 
 	schemaPaths []string // where the schemas found errors; Go's issues under them are dropped
 
@@ -146,9 +156,16 @@ func (v *Validator) newRun(ctx context.Context, kind store.ConfigKind) *run {
 	if cat == nil {
 		cat = Steps
 	}
-	return &run{ctx: ctx, reg: reg, env: v.Env, cat: cat, conns: v.Conns, srch: v.SearchProvider, model: v.Model, kind: kind,
+	r := &run{ctx: ctx, reg: reg, env: v.Env, cat: cat, conns: v.Conns, srch: v.SearchProvider, model: v.Model}
+	return r.other(kind)
+}
+
+// other is a new check, of another config, against the same project.
+func (r *run) other(kind store.ConfigKind) *run {
+	return &run{ctx: r.ctx, reg: r.reg, env: r.env, cat: r.cat, conns: r.conns, srch: r.srch, model: r.model, kind: kind,
 		configs: map[string]*saved{}, ids: map[store.ConfigKind][]string{},
-		tables: map[string]*store.Table{}, queries: map[string]*prepared{}, hosts: map[string]bool{}}
+		tables: map[string]*store.Table{}, queries: map[string]*prepared{}, hosts: map[string]bool{}, bare: map[string]bool{}, hostInputs: map[string]bool{},
+		hostRefs: map[string]bool{}, readInputs: map[string]bool{}}
 }
 
 func (r *run) load(src []byte) (*doc, bool) {
@@ -190,11 +207,8 @@ func (r *run) result() Result {
 	for k := range out.Issues {
 		out.Issues[k].schema = false
 	}
-	out.Hosts = nil
-	for h := range r.hosts {
-		out.Hosts = append(out.Hosts, h)
-	}
-	slices.Sort(out.Hosts)
+	out.Hosts = slices.Sorted(maps.Keys(r.hosts))
+	out.Names = slices.Sorted(maps.Keys(r.bare))
 	return out
 }
 

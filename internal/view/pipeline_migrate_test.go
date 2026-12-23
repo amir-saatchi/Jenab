@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -131,6 +132,194 @@ func TestMigrationRewritesPipeline(t *testing.T) {
 	}
 	if c := pipelineConfig(t, p, "daily_btc"); c.Revision != 2 {
 		t.Errorf("revision %d after a migration that doesn't reach it", c.Revision)
+	}
+}
+
+// A migration asks for no hosts, so an update can't bring in one that is
+// neither in the pipeline nor approved.
+func TestMigrationBringsNoHost(t *testing.T) {
+	ctx := context.Background()
+	p := pipelineProject(t)
+	src := id.SourceOf("message", "m1")
+	yaml := strings.Replace(renamed(dailyBTC), "steps:\n", "steps:\n  - {id: extra, use: http.get, with: {url: \"https://new.example/x\"}}\n", 1)
+	up := migration(renameReason, update(DependentPipeline, "daily_btc", yaml))
+	_, err := p.Migrate(ctx, src, up, store.MigrateOptions{})
+	if ps := problems(t, err); len(ps) != 1 || !strings.Contains(ps[0], "would call new.example, not approved") || !strings.Contains(ps[0], "save_pipeline") {
+		t.Errorf("problems %q", ps)
+	}
+	if c := pipelineConfig(t, p, "daily_btc"); c.Revision != 1 || !slices.Contains(columns(t, p, "btc_news"), "reason") {
+		t.Fatalf("the refused migration changed something: revision %d", c.Revision)
+	}
+	if err := p.RecordApproval(ctx, store.Approval{ID: "a1", Kind: "host", Target: "new.example", Answer: chat.GrantAlways, Source: id.SourceUser}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Migrate(ctx, src, up, store.MigrateOptions{}); err != nil {
+		t.Error(err)
+	}
+}
+
+// Nor can a migration bring one in through a form that runs a pipeline: the
+// form keeps the hosts it has, also when an approval was taken back.
+func TestMigrationBringsNoFormHost(t *testing.T) {
+	ctx := context.Background()
+	src := id.SourceOf("message", "m1")
+	fetch := func(url string) string {
+		return strings.Replace(pl("  u: { type: string }\n", "  - { id: g, use: http.get, with: { url: \""+url+"\" } }\n"), "id: p\n", "id: fetch\n", 1)
+	}
+	const open, fixed = "${{ inputs.u }}", "https://b.example/${{ inputs.u }}"
+	form := func(host string) string {
+		return "version: 1\nid: run_it\ntitle: Run\ntype: form\nfields:\n  - { field: u, control: select, options: { query: \"SELECT 'https://" + host + "/' || reason FROM btc_news\" } }\n" +
+			"submit: { action: run_pipeline, pipeline: fetch }\n"
+	}
+	// The same for a second pipeline, other.
+	other := func(url string) string { return strings.Replace(fetch(url), "id: fetch\n", "id: other\n", 1) }
+	moved := func(host string) store.DependentUpdate {
+		return update(DependentForm, "run_it", strings.Replace(renamed(form(host)), "pipeline: fetch", "pipeline: other", 1))
+	}
+	// b.example and a.example were approved, and a.example no longer is.
+	start := func(t *testing.T, url string) *store.ProjectDB {
+		p := pipelineProject(t)
+		save(t, p, store.KindPipeline, "fetch", "", fetch(url))
+		save(t, p, store.KindPipeline, "other", "", other(url))
+		save(t, p, store.KindView, "run_it", "form", form("a.example"))
+		answer(t, p, "b.example", chat.GrantAlways)
+		answer(t, p, "a.example", chat.GrantAlways)
+		answer(t, p, "a.example", chat.GrantDeny)
+		return p
+	}
+	btc := update(DependentPipeline, "daily_btc", renamed(dailyBTC))
+	for _, c := range []struct {
+		name, url string
+		updates   []store.DependentUpdate
+		want      []string // of the one problem; none when it applies
+	}{
+		{"its host stays", open, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("a.example")))}, nil},
+		{"a new host", open, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("new.example")))},
+			[]string{"view:run_it: ", "the form run_it would make its pipeline call new.example, not approved", "keep the form's addresses", "save_view"}},
+		{"a new host, sent as a view", open, []store.DependentUpdate{update(DependentView, "run_it", renamed(form("new.example")))},
+			[]string{"view:run_it: ", "new.example", "save_view"}},
+		{"a new host that is approved", open, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("b.example")))}, nil},
+		{"no URL's host is from the input", fixed, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("new.example")))}, nil},
+		{"the pipeline starts to take it", fixed, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("a.example"))), update(DependentPipeline, "fetch", fetch(open))},
+			[]string{"view:run_it: ", "the form run_it would make its pipeline call a.example, not approved", "and the URLs of the pipeline fetch", "save_pipeline"}},
+		{"the pipeline starts to take it first", fixed, []store.DependentUpdate{update(DependentPipeline, "fetch", fetch(open)), update(DependentForm, "run_it", renamed(form("a.example")))},
+			[]string{"view:run_it: ", "a.example", "and the URLs of the pipeline fetch", "save_pipeline"}},
+		{"the pipeline starts to take an approved one", fixed, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("b.example"))), update(DependentPipeline, "fetch", fetch(open))}, nil},
+		{"the pipeline starts to take an approved one first", fixed, []store.DependentUpdate{update(DependentPipeline, "fetch", fetch(open)), update(DependentForm, "run_it", renamed(form("b.example")))}, nil},
+		{"the pipeline stops taking the new one", open, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("new.example"))), update(DependentPipeline, "fetch", fetch(fixed))}, nil},
+		{"the pipeline stops taking it first", open, []store.DependentUpdate{update(DependentPipeline, "fetch", fetch(fixed)), update(DependentForm, "run_it", renamed(form("new.example")))}, nil},
+		{"a new host, twice", open, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("new.example"))), update(DependentForm, "run_it", renamed(form("new.example"))+"# again\n")},
+			[]string{"view:run_it: ", "new.example"}},
+		{"a new host, and the pipeline changes too", open, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("new.example"))), update(DependentPipeline, "fetch", fetch(open+"?x=1"))},
+			[]string{"new.example", "run_it"}},
+		{"the pipeline changes first, and a new host", open, []store.DependentUpdate{update(DependentPipeline, "fetch", fetch(open+"?x=1")), update(DependentForm, "run_it", renamed(form("new.example")))},
+			[]string{"new.example", "run_it"}},
+		{"moved to a pipeline that starts to take it", fixed, []store.DependentUpdate{moved("a.example"), update(DependentPipeline, "other", other(open))},
+			[]string{"view:run_it: ", "a.example, not approved", "keep the form's addresses and pipeline and the URLs of the pipeline other", "save_pipeline"}},
+		{"moved to a pipeline that takes it", open, []store.DependentUpdate{moved("a.example")},
+			[]string{"view:run_it: ", "a.example, not approved", "keep the form's addresses and pipeline as they are", "save_view"}},
+		{"moved to a pipeline that takes it and changes", open, []store.DependentUpdate{moved("a.example"), update(DependentPipeline, "other", other(open+"?x=1"))},
+			[]string{"view:run_it: ", "a.example, not approved"}},
+		{"moved to a pipeline that takes it and changed first", open, []store.DependentUpdate{update(DependentPipeline, "other", other(open+"?x=1")), moved("a.example")},
+			[]string{"view:run_it: ", "a.example, not approved"}},
+		{"moved, with an approved host", open, []store.DependentUpdate{moved("b.example")}, nil},
+		{"moved to a pipeline that takes none", fixed, []store.DependentUpdate{moved("a.example")}, nil},
+		{"moved and back", open, []store.DependentUpdate{moved("a.example"), update(DependentForm, "run_it", renamed(form("a.example")))}, nil},
+		{"the pipeline took it before", open, []store.DependentUpdate{update(DependentForm, "run_it", renamed(form("a.example"))), update(DependentPipeline, "fetch", fetch(open+"?x=1"))}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := start(t, c.url)
+			_, err := p.Migrate(ctx, src, migration(renameReason, append([]store.DependentUpdate{btc}, c.updates...)...), store.MigrateOptions{})
+			got, cerr := p.Config(ctx, store.KindView, "run_it")
+			if cerr != nil {
+				t.Fatal(cerr)
+			}
+			if c.want == nil {
+				if err != nil || got.Revision < 2 {
+					t.Errorf("revision %d, %v", got.Revision, err)
+				}
+				return
+			}
+			ps := problems(t, err)
+			if len(ps) != 1 {
+				t.Fatalf("problems %q", ps)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(ps[0], w) {
+					t.Errorf("problem %q lacks %q", ps[0], w)
+				}
+			}
+			if got.Revision != 1 || !slices.Contains(columns(t, p, "btc_news"), "reason") {
+				t.Errorf("the refused migration changed something: revision %d", got.Revision)
+			}
+		})
+	}
+}
+
+// A migration that updates only the pipeline is checked with the forms as
+// they are saved.
+func TestMigrationOfPipelineAlone(t *testing.T) {
+	ctx := context.Background()
+	fetch := func(url string) string {
+		return strings.Replace(pl("  u: { type: string }\n", "  - { id: g, use: http.get, with: { url: \""+url+"\" } }\n"), "id: p\n", "id: fetch\n", 1)
+	}
+	const open, fixed = "${{ inputs.u }}", "https://b.example/${{ inputs.u }}"
+	for _, c := range []struct{ name, from, to, want string }{
+		{"starts to take it", fixed, open, "pipeline:fetch: the pipeline would call a.example (from the form run_a and the form run_b), not approved for this project, and a migration can't ask for it; keep its URLs as they are here and change them with save_pipeline, which asks the user"},
+		{"took it before", open, open + "?x=1", ""},
+		{"stops taking it", open, fixed, ""},
+	} {
+		p := pipelineProject(t)
+		save(t, p, store.KindPipeline, "fetch", "", fetch(c.from))
+		for _, f := range []string{"run_a", "run_b"} {
+			save(t, p, store.KindView, f, "form", "version: 1\nid: "+f+"\ntitle: Run\ntype: form\nfields:\n  - { field: u, control: text, default: \"https://a.example/\" }\nsubmit: { action: run_pipeline, pipeline: fetch }\n")
+		}
+		answer(t, p, "b.example", chat.GrantAlways)
+		_, err := p.Migrate(ctx, id.SourceOf("message", "m1"), migration(renameReason, update(DependentPipeline, "daily_btc", renamed(dailyBTC)), update(DependentPipeline, "fetch", fetch(c.to))), store.MigrateOptions{})
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		if ps := problems(t, err); !slices.Equal(ps, []string{c.want}) {
+			t.Errorf("%s: problems %q", c.name, ps)
+		}
+	}
+}
+
+// A host the pipeline called before stays its own when another form gives
+// it now, though the form that gave it changed.
+func TestMigrationKeepsAPipelinesHost(t *testing.T) {
+	ctx := context.Background()
+	fetch := func(url string) string {
+		return strings.Replace(pl("  u: { type: string, default: \"\" }\n  v: { type: string, default: \"\" }\n", "  - { id: g, use: http.get, with: { url: \""+url+"\" } }\n"), "id: p\n", "id: fetch\n", 1)
+	}
+	form := func(id, field, host string) string {
+		return "version: 1\nid: " + id + "\ntitle: Run\ntype: form\nfields:\n  - { field: " + field + ", control: text, default: " + host + " }\nsubmit: { action: run_pipeline, pipeline: fetch }\n"
+	}
+	p := pipelineProject(t)
+	save(t, p, store.KindPipeline, "fetch", "", fetch("https://${{ inputs.u }}/"))
+	save(t, p, store.KindView, "run_u", "form", form("run_u", "u", "a.example"))
+	save(t, p, store.KindView, "run_v", "form", form("run_v", "v", "a.example"))
+	answer(t, p, "b.example", chat.GrantAlways)
+	if _, err := p.Migrate(ctx, id.SourceOf("message", "m1"), migration(renameReason, update(DependentPipeline, "daily_btc", renamed(dailyBTC)),
+		update(DependentForm, "run_u", form("run_u", "u", "b.example")), update(DependentPipeline, "fetch", fetch("https://${{ inputs.v }}/"))), store.MigrateOptions{}); err != nil {
+		t.Error(err)
+	}
+}
+
+func save(t *testing.T, p *store.ProjectDB, kind store.ConfigKind, cid, typ, yaml string) {
+	t.Helper()
+	if _, err := p.SaveConfig(context.Background(), store.ConfigSave{Kind: kind, ID: cid, Type: typ, Title: cid, YAML: yaml, Source: id.SourceUser}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func answer(t *testing.T, p *store.ProjectDB, host string, g chat.Grant) {
+	t.Helper()
+	if err := p.RecordApproval(context.Background(), store.Approval{ID: id.Approval(host + " " + string(g)), Kind: "host", Target: host, Answer: g, Source: id.SourceUser}); err != nil {
+		t.Fatal(err)
 	}
 }
 

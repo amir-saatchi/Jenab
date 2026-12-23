@@ -105,8 +105,8 @@
       ]
     },
     "since": {
-      "description": "How far back: a number and m, h, d or w, as 7d",
-      "anyOf": [{ "type": "string", "pattern": "^[1-9][0-9]*[mhdw]$" }, { "$ref": "#/$defs/expr" }]
+      "description": "How far back: a number and h (hours), d (days), w (weeks), m (months) or y (years), as 7d",
+      "anyOf": [{ "type": "string", "pattern": "^[1-9][0-9]*[hdwmy]$" }, { "$ref": "#/$defs/expr" }]
     },
     "size": {
       "description": "Bytes, or a number and KB or MB, as 10MB",

@@ -150,6 +150,9 @@ func (m *md) part(p chat.Part, results map[string]*chat.ToolResult) {
 		}
 	case chat.PartApproval:
 		m.line("Approval: " + m.inline(p.Approval.Ask) + " → " + m.approvalAnswer(p.Approval))
+		if ts := p.Approval.Listed(); ts != nil {
+			m.line("Asked for: " + oneLine(m.s.Redact(strings.Join(ts, ", ")))) // all of them: not cut
+		}
 	case chat.PartQuestion:
 		m.question(p.Question)
 	}

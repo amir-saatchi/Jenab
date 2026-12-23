@@ -14,48 +14,55 @@ import (
 // a default, or takes away one a form gives, breaks them (step 3). It
 // gives a line for each issue the new pipeline brings to one of them,
 // naming it; none when they all still work. The issues they have with
-// the saved pipeline, or without it, aren't counted.
-func (v *Validator) PipelineUsers(ctx context.Context, src string) ([]string, error) {
+// the saved pipeline, or without it, aren't counted. hosts are the ones
+// that the forms among them write out for its inputs (Result.Hosts), each
+// with those forms' IDs: a form saved before the pipeline used the input
+// in a URL wasn't asked about them.
+func (v *Validator) PipelineUsers(ctx context.Context, src string) (issues []string, hosts map[string][]string, err error) {
 	p, _ := ParsePipeline([]byte(src))
 	if p == nil || p.ID == "" || v.Env == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var all []store.Config
 	for _, k := range []store.ConfigKind{store.KindView, store.KindPage} {
 		ids, err := v.Env.IDs(ctx, k)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, cid := range ids {
 			c, ok, err := v.Env.Config(ctx, k, cid)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			// Only a config whose text names the pipeline can run it, so
-			// only those are parsed. IDs are compared in NFC, as stored.
-			if ok && strings.Contains(store.NormConfigID(c.YAML), p.ID) {
+			// only those are parsed, and ones with a backslash, which may
+			// name it with an escape. IDs are compared in NFC, as stored.
+			if ok && (strings.Contains(store.NormConfigID(c.YAML), p.ID) || strings.Contains(c.YAML, `\`)) {
 				all = append(all, c)
 			}
 		}
 	}
 	u := UsersOf(v.Reg, all, store.KindPipeline, p.ID)
 	if !u.Any() {
-		return nil, nil
+		return nil, nil, nil
 	}
+	hosts = map[string][]string{}
 	with := *v
 	with.Env = pipelineEnv{Env: v.Env, cfg: store.Config{Kind: store.KindPipeline, ID: p.ID, Type: string(store.KindPipeline), Title: p.Description, YAML: src}}
-	var out []string
 	for _, c := range all {
 		if !slices.Contains(u.Views, c.ID) && !slices.Contains(u.Pages, c.ID) {
 			continue
 		}
-		before, err := userIssues(ctx, v, c)
+		before, _, err := userIssues(ctx, v, c)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		after, err := userIssues(ctx, &with, c)
+		after, hs, err := userIssues(ctx, &with, c)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		for _, h := range hs {
+			hosts[h] = append(hosts[h], c.ID)
 		}
 		what := string(c.Kind)
 		if c.Type == "form" {
@@ -63,30 +70,29 @@ func (v *Validator) PipelineUsers(ctx context.Context, src string) ([]string, er
 		}
 		for _, is := range after {
 			if !slices.Contains(before, is) {
-				out = append(out, fmt.Sprintf("warning: the %s %s runs it and fails with it: %s", what, c.ID, is))
+				issues = append(issues, fmt.Sprintf("warning: the %s %s runs it and fails with it: %s", what, c.ID, is))
 			}
 		}
 	}
-	return out, nil
+	return issues, hosts, nil
 }
 
-// userIssues are the errors of the saved view or page c, as text.
-func userIssues(ctx context.Context, v *Validator, c store.Config) ([]string, error) {
+// userIssues are the errors of the saved view or page c, as text, and its
+// hosts.
+func userIssues(ctx context.Context, v *Validator, c store.Config) (issues, hosts []string, err error) {
 	var res Result
-	var err error
 	if c.Kind == store.KindPage {
 		_, res, err = v.Page(ctx, []byte(c.YAML))
 	} else {
 		_, res, err = v.View(ctx, []byte(c.YAML))
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []string
 	for _, is := range res.Errors() {
-		out = append(out, is.String())
+		issues = append(issues, is.String())
 	}
-	return out, nil
+	return issues, res.Hosts, nil
 }
 
 // pipelineEnv is an Env with the pipeline cfg saved, over what Env has.

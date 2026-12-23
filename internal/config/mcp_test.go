@@ -218,7 +218,7 @@ func TestOlderBuildReadsTheNewFile(t *testing.T) {
 	if !strings.Contains(string(raw), "mcp_off: # projects (by ID) kept from other apps") {
 		t.Errorf("mcp_off's comment went:\n%s", raw)
 	}
-	if strings.Join(paths, "; ") != "search: unknown setting, ignored; mcp: unknown setting, ignored; mcp_ask: unknown setting, ignored; mcp_off: unknown setting, ignored" ||
+	if strings.Join(paths, "; ") != "search: unknown setting, ignored; downloads: unknown setting, ignored; mcp: unknown setting, ignored; mcp_ask: unknown setting, ignored; mcp_off: unknown setting, ignored" ||
 		old.MCPServer || len(old.MCPWrites) != 0 {
 		t.Errorf("%v, %+v", paths, old)
 	}

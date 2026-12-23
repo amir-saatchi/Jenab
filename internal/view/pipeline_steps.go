@@ -5,18 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"mime"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/amir-saatchi/jenab/internal/bucket"
 	"github.com/amir-saatchi/jenab/internal/expr"
 	"github.com/amir-saatchi/jenab/internal/sqlguard"
 	"github.com/amir-saatchi/jenab/internal/sqlworker"
 	"github.com/amir-saatchi/jenab/internal/store"
+	"github.com/amir-saatchi/jenab/internal/webcheck"
 )
 
 // The checks of each catalog step, beyond its schema: its URLs and hosts
@@ -32,38 +35,54 @@ func (c *StepCheck) URL(rel string, s string, headers bool) {
 	if s == "" {
 		return
 	}
+	if _, ok := expr.Literals(s); !ok {
+		return // the expression check reports it
+	}
+	h, err := HostOf(s)
+	switch {
+	case err != nil:
+		c.Errorf(StepNetwork, rel, "%s", err)
+	case h != "":
+		c.r.hosts[h] = true
+	default:
+		c.hostExprs(rel, s)
+	}
+	if err == nil && h == "" && headers {
+		c.Errorf(StepNetwork, rel, "the URL's host comes from an expression, so the request can't send headers: a request to a host that isn't written out can't carry custom headers")
+	}
+}
+
+// HostOf is the host of a URL as a pipeline writes it, in webcheck.Host's
+// spelling, or "" when the host comes whole from an expression. An error
+// is a URL no step may use. A run reads the host from it as validation
+// does, so the two agree on which hosts need approval.
+func HostOf(s string) (string, error) {
 	if strings.TrimSpace(s) != s {
-		c.Errorf(StepNetwork, rel, "the URL has spaces or line breaks before or after it; take them out")
-		return
+		return "", errors.New("the URL has spaces or line breaks before or after it; take them out")
 	}
 	// The text around the expressions, found as a Template finds them.
 	pieces, ok := expr.Literals(s)
 	if !ok {
-		return // the expression check reports it
+		return "", errors.New("an expression in the URL isn't closed")
 	}
 	if strings.ContainsFunc(strings.Join(pieces, ""), func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		c.Errorf(StepNetwork, rel, "a URL can't have spaces, line breaks or control characters; write a space as %%20")
-		return
+		return "", errors.New("a URL can't have spaces, line breaks or control characters; write a space as %20")
 	}
 	lit, dynamic := pieces[0], len(pieces) > 1
 	scheme, rest, ok := strings.Cut(lit, "://")
 	if !ok {
-		if !dynamic || lit != "" {
-			c.Errorf(StepNetwork, rel, "a URL starts with https:// or http://")
-		} else if headers {
-			c.Errorf(StepNetwork, rel, "the whole URL comes from an expression, so the request can't send headers: a request to a host that isn't written out can't carry custom headers")
+		if dynamic && lit == "" {
+			return "", afterExpr(pieces[1])
 		}
-		return
+		return "", errors.New("a URL starts with https:// or http://")
 	}
 	if scheme = strings.ToLower(scheme); scheme != "http" && scheme != "https" {
-		c.Errorf(StepNetwork, rel, "only http and https URLs are allowed, not %s", scheme)
-		return
+		return "", fmt.Errorf("only http and https URLs are allowed, not %s", scheme)
 	}
 	end := strings.IndexAny(rest, "/?#")
 	if end < 0 && dynamic {
 		if rest != "" {
-			c.Errorf(StepNetwork, rel, "the host %s is written out in part and goes on in an expression; write the whole host out, then the expression, as https://api.example.com/${{ … }}, or give the whole host as one expression", rest)
-			return
+			return "", fmt.Errorf("the host %s is written out in part and goes on in an expression; write the whole host out, then the expression, as https://api.example.com/${{ … }}, or give the whole host as one expression", rest)
 		}
 		// The host starts with an expression, so all of it comes from
 		// expressions: no host text may follow them, save a port.
@@ -73,17 +92,13 @@ func (c *StepCheck) URL(rel string, s string, headers bool) {
 				text = after[:i]
 			}
 			if text != "" && !portText.MatchString(text) {
-				c.Errorf(StepNetwork, rel, "the host starts with an expression and goes on with %s; a host is written out whole or comes whole from one expression, as https://${{ … }}/path", text)
-				return
+				return "", fmt.Errorf("the host starts with an expression and goes on with %s; a host is written out whole or comes whole from one expression, as https://${{ … }}/path", text)
 			}
 			if text != after {
 				break
 			}
 		}
-		if headers {
-			c.Errorf(StepNetwork, rel, "the URL's host comes from an expression, so the request can't send headers: a request to a host that isn't written out can't carry custom headers")
-		}
-		return
+		return "", nil
 	}
 	if end < 0 {
 		end = len(rest)
@@ -91,19 +106,19 @@ func (c *StepCheck) URL(rel string, s string, headers bool) {
 	u, err := url.Parse(scheme + "://" + rest[:end])
 	switch {
 	case err != nil || u.Hostname() == "":
-		c.Errorf(StepNetwork, rel, "the URL has no host")
-		return
+		return "", errors.New("the URL has no host")
 	case u.User != nil:
-		c.Errorf(StepNetwork, rel, "a URL can't carry a user name or password; an API with a key goes through a connection")
-		return
+		return "", errors.New("a URL can't carry a user name or password; an API with a key goes through a connection")
 	}
 	if p := u.Port(); p != "" {
 		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			c.Errorf(StepNetwork, rel, "%s is not a port: a port is 1 to 65535", p)
-			return
+			return "", fmt.Errorf("%s is not a port: a port is 1 to 65535", p)
 		}
 	}
-	c.r.hosts[strings.ToLower(u.Hostname())] = true
+	if _, err := webcheck.CheckURL(u.String()); err != nil {
+		return "", errors.New(strings.TrimPrefix(err.Error(), "web: "))
+	}
+	return webcheck.Host(u), nil
 }
 
 // portText is a port after a host: ":8080".
@@ -169,10 +184,26 @@ func (c *StepCheck) key(rel, field string) {
 	}
 }
 
+// headers checks the names of the step's headers, and their values where
+// they are written out.
+func (c *StepCheck) headers() {
+	hs, _ := c.With["headers"].(map[string]any)
+	for _, k := range slices.Sorted(maps.Keys(hs)) {
+		v, _ := hs[k].(string)
+		if hasExpr(v) {
+			v = ""
+		}
+		if err := webcheck.CheckHeader(k, v); err != nil {
+			c.Errorf(StepNetwork, "/headers/"+escape(k), "%s", strings.TrimPrefix(err.Error(), "web: "))
+		}
+	}
+}
+
 func checkHTTPGet(c *StepCheck) {
 	if s, _, ok := c.Text("url"); ok {
 		c.URL("/url", s, c.Has("headers"))
 	}
+	c.headers()
 }
 
 func checkAPIGet(c *StepCheck) {
@@ -208,7 +239,58 @@ func checkDownload(c *StepCheck) {
 		c.Path("/path", p)
 	}
 	c.key("/key", "key")
+	c.headers()
+	if v, given := c.With["max_size"]; given {
+		if s, _ := v.(string); !hasExpr(s) {
+			if _, err := DownloadSize(v); err != nil {
+				c.Errorf(StepSteps, "/max_size", "%s", err)
+			}
+		}
+	}
 }
+
+// DefaultMaxSize is http.download's max_size (SPEC 6.5).
+const DefaultMaxSize = 50 << 20
+
+// DownloadSize reads http.download's max_size, a number of bytes or text such
+// as 10MB; nil is the default.
+func DownloadSize(v any) (int64, error) {
+	n := int64(0)
+	switch v := v.(type) {
+	case nil:
+		return DefaultMaxSize, nil
+	case int:
+		n = int64(v)
+	case int64:
+		n = v
+	case float64:
+		if v != math.Trunc(v) || math.Abs(v) > 1<<53 {
+			return 0, fmt.Errorf("%v is not a whole number of bytes", v)
+		}
+		n = int64(v)
+	case string:
+		m := sizeText.FindStringSubmatch(v)
+		if m == nil {
+			return 0, fmt.Errorf("%q is not a size; give bytes, or a number and KB or MB, as 10MB", v)
+		}
+		x, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || x > store.MaxUpload {
+			x = store.MaxUpload // times the unit, over the limit below
+		}
+		n = x << map[string]int{"": 0, "KB": 10, "MB": 20}[m[2]]
+	default:
+		return 0, errors.New("is not a size; give bytes, or a number and KB or MB, as 10MB")
+	}
+	switch {
+	case n < 1:
+		return 0, fmt.Errorf("%d is not a size: it must be at least 1", n)
+	case n > store.MaxUpload:
+		return 0, fmt.Errorf("is over %d MB, the largest file the project's files hold", store.MaxUpload>>20)
+	}
+	return n, nil
+}
+
+var sizeText = regexp.MustCompile(`^([0-9]{1,18})\s?(KB|MB)?$`)
 
 func checkWebSearch(c *StepCheck) {
 	src, _ := c.With["source"].(string)
@@ -222,10 +304,49 @@ func checkWebSearch(c *StepCheck) {
 		}
 		c.Errorf(StepSteps, at, "the web source needs a search provider, and none is set up; use source wikipedia or hn, or read feeds with feed.read")
 	}
+	if f, _ := c.With["freshness"].(string); src == "wikipedia" && f != "" && f != "any" {
+		c.Warnf(StepSteps, "/freshness", "wikipedia gives no dates, so freshness is ignored")
+	}
+	c.atMost("limit", webcheck.MaxSearchLimit, "results")
 }
+
+// atMost warns when the written-out number field is over what the step
+// gives at most.
+func (c *StepCheck) atMost(field string, most int, what string) {
+	if n, ok := asInt(c.With[field]); ok && n > int64(most) {
+		c.Warnf(StepSteps, "/"+field, "the step gives at most %d %s", most, what)
+	}
+}
+
+func asInt(v any) (int64, bool) {
+	switch v := v.(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), v == math.Trunc(v) && math.Abs(v) <= 1<<53
+	}
+	return 0, false
+}
+
+// MaxFeeds is how many feeds one feed.read reads.
+const MaxFeeds = 50
 
 func checkFeedRead(c *StepCheck) {
 	urls, _ := c.With["urls"].([]any)
+	if s, ok := c.With["urls"].(string); ok && expr.Whole(s) {
+		c.URL("/urls", strings.TrimSpace(s), false)
+	}
+	if len(urls) > MaxFeeds {
+		c.Errorf(StepSteps, "/urls", "has %d feeds; one step reads at most %d", len(urls), MaxFeeds)
+	}
+	c.atMost("limit", webcheck.MaxFeedLimit, "items")
+	if s, lit, ok := c.Text("since"); ok && lit {
+		if _, err := webcheck.ParseSpan(s, time.Now()); err != nil {
+			c.Errorf(StepSteps, "/since", "%s", strings.TrimPrefix(err.Error(), "since "))
+		}
+	}
 	for i, u := range urls {
 		if s, ok := u.(string); ok {
 			c.URL(Ptr("urls", i), s, false)
@@ -250,7 +371,11 @@ func checkHTMLExtract(c *StepCheck) {
 	case mode != "selector" && hasSel:
 		c.Warnf(StepSteps, "/selector", "only selector mode uses a selector; add mode: selector")
 	}
-	// TODO(P4-06): parse a written-out selector with cascadia.
+	if sel, lit, ok := c.Text("selector"); ok && lit && sel != "" {
+		if _, err := webcheck.ParseSelector(sel); err != nil {
+			c.Errorf(StepSteps, "/selector", "%s", strings.TrimPrefix(err.Error(), "web: "))
+		}
+	}
 	if s, _, ok := c.Text("url"); ok {
 		c.URL("/url", s, false)
 	}

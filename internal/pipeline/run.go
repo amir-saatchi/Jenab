@@ -99,6 +99,8 @@ type run struct {
 	schema     int // the schema version the steps were last checked against
 	redact     func(string) string
 	runTimeout time.Duration
+	// hosts and names are Input.Hosts and Input.Names.
+	hosts, names []string
 
 	ctx         context.Context
 	cancel      context.CancelCauseFunc
@@ -301,6 +303,22 @@ func (ru *run) execute() {
 		ru.recordOnce(status, msg)
 		return
 	}
+	ru.hosts, ru.names = res.Hosts, res.Names
+	// Every host the pipeline writes out is still approved, before a step
+	// has written anything (6.7): an approval can be taken back, and an
+	// undo can bring back a config whose hosts were never asked for.
+	if hosts, err := db.Unapproved(ru.ctx, "host", res.Hosts); err != nil || len(hosts) > 0 {
+		status, msg := store.RunFailed, "the pipeline calls "+strings.Join(hosts, ", ")+
+			", not approved for this project; a run can't ask for it: save the pipeline again in a chat to ask"
+		switch {
+		case ru.ctx.Err() != nil:
+			status, msg = ru.endOf(context.Cause(ru.ctx))
+		case err != nil:
+			msg = "the pipeline's hosts can't be checked: " + err.Error()
+		}
+		ru.recordOnce(status, msg)
+		return
+	}
 	rec, done := ru.record()
 	err = db.StartRun(rec, ru.row(store.RunRunning, "", time.Time{}))
 	done()
@@ -487,7 +505,7 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 		}
 		w, _ := v.(map[string]any)
 		in := Input{Project: ru.proj, DB: ru.db, Run: ru.id, Pipeline: ru.pl.ID, Step: st.ID, Use: st.Use,
-			Source: id.SourceOf("run", string(ru.id)), Priority: limit.Background, With: w, PerItem: per, Env: env,
+			Source: id.SourceOf("run", string(ru.id)), Priority: limit.Background, With: w, Written: st.With, Hosts: ru.hosts, Names: ru.names, PerItem: per, Env: env,
 			Item: item, HasItem: hasItem, ItemIndex: index, Redact: ru.redact, Now: r.clock.Now, Log: r.d.Log}
 		out, attempts, tokens, err := ru.tries(ctx, i, st, rt, in, stepLimit)
 		res.attempts += attempts
@@ -545,6 +563,7 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 			Preview: strings.Join(previews, "\n")}
 		return res
 	}
+	size := 0 // of the items' outputs, about
 	for n, item := range list {
 		if ctx.Err() != nil {
 			return done(store.RunFailed, context.Cause(ctx))
@@ -567,6 +586,9 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 		if err != nil {
 			return itemErr(err)
 		}
+		if size += sizeOf(out.Values); size > maxEachSize {
+			return itemErr(fmt.Errorf("the outputs of the items so far are over %d MB, the most a for_each keeps; use fewer items", maxEachSize>>20))
+		}
 		entry := make(map[string]any, len(out.Values)+1)
 		maps.Copy(entry, out.Values)
 		entry["item"] = item
@@ -579,6 +601,40 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 		}
 	}
 	return done(store.RunSuccess, nil)
+}
+
+// maxEachSize is the most memory the items of one for_each may keep in
+// their outputs, about: an http.get can give 5 MB for each item.
+var maxEachSize = 100 << 20
+
+// sizeOf is about how many bytes of memory the JSON-like v takes, beside
+// the interface that holds it: rather more than less. Measured with Go
+// 1.27 on 64 bits, a map[string]any takes 48 bytes when empty, 336 with 1
+// to 8 entries, and then 41 to 92 for each entry, their keys' text not
+// counted. A slice that grew has room for up to twice its values.
+func sizeOf(v any) int {
+	n := 8
+	switch v := v.(type) {
+	case string:
+		n += 16 + len(v)
+	case []any:
+		n += 24 + 32*len(v)
+		for _, x := range v {
+			n += sizeOf(x)
+		}
+	case map[string]any:
+		n += 48
+		switch {
+		case len(v) > 8:
+			n += 92 * len(v)
+		case len(v) > 0:
+			n += 288
+		}
+		for k, x := range v {
+			n += 8 + len(k) + sizeOf(x)
+		}
+	}
+	return n
 }
 
 // evalIf evaluates an if: it must give true or false.
@@ -651,7 +707,7 @@ func (ru *run) tries(ctx context.Context, i int, st *view.PipelineStep, rt Step,
 			r.d.Log.Info("pipeline: a migration landed before a step's write; checking again", "run", ru.id, "step", st.ID)
 			continue
 		}
-		if isPermanent(err) || used >= retries {
+		if IsPermanent(err) || used >= retries {
 			return out, a, tokens, err
 		}
 		wait := min(backoff, maxBackoff)

@@ -507,7 +507,7 @@ func (ins *resumes) runDBInsert(ctx context.Context, in *Input, many bool) (Outp
 			// is not kept: the chunk may have committed as the stop came,
 			// and a retry from from could write it twice; the retry starts
 			// at the first row, and skip or update find the rows there.
-			if from > 0 && !isPermanent(err) && ctx.Err() == nil {
+			if from > 0 && !IsPermanent(err) && ctx.Err() == nil {
 				keep(from)
 			}
 			return Output{}, err

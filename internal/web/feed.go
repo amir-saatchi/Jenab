@@ -23,9 +23,7 @@ import (
 
 // Feed defaults (6.5).
 const (
-	DefaultFeedSince = 7 * 24 * time.Hour
 	DefaultFeedLimit = 50
-	MaxFeedLimit     = 200
 	// maxFeedDepth is how deep a feed may nest elements. Real feeds, with
 	// the HTML inside them, stay well under it; the decoder keeps every
 	// open element, so a deep one would cost memory in proportion (P4-05
@@ -52,7 +50,7 @@ type Feed struct {
 // FeedItem is one item of a feed.
 type FeedItem struct {
 	Title     string
-	URL       string // "" when the item has no http or https link
+	URL       string // "" when the item has no http or https link, or one too long
 	Summary   string
 	Published time.Time // zero when the item has no date that reads
 	Feed      string    // the feed's title, or its host when it has none
@@ -70,7 +68,7 @@ func (c *Client) Feed(ctx context.Context, rawURL string, r Rules) (Feed, error)
 		return Feed{}, err
 	}
 	if resp.Truncated {
-		return Feed{}, fmt.Errorf("web: the feed %s is larger than %d MB", resp.URL, MaxBody>>20)
+		return Feed{}, &TooLargeError{Max: MaxBody}
 	}
 	base, err := url.Parse(resp.URL)
 	if err != nil {
@@ -102,16 +100,17 @@ func ParseFeed(body []byte, contentType string, base *url.URL) (Feed, error) {
 		return Feed{}, fmt.Errorf("%w (%v)", ErrNotFeed, err)
 	}
 	f := Feed{URL: base.String(), Truncated: tokens.full}
+	links := linkBase(base)
 	switch strings.ToLower(d.XMLName.Local) {
 	case "rss", "rdf":
 		f.Title = cleanText(d.Channel.Title.text(), maxResultTitle)
 		for _, it := range append(d.Channel.Items, d.Items...) {
-			f.Items = append(f.Items, it.item(base))
+			f.Items = append(f.Items, it.item(links))
 		}
 	case "feed":
 		f.Title = cleanText(d.Title.text(), maxResultTitle)
 		for _, e := range d.Entries {
-			f.Items = append(f.Items, e.item(base))
+			f.Items = append(f.Items, e.item(links))
 		}
 	default:
 		return Feed{}, fmt.Errorf("%w (the document is <%s>)", ErrNotFeed, d.XMLName.Local)
@@ -484,7 +483,7 @@ func (e xmlEntry) item(base *url.URL) FeedItem {
 }
 
 // absolute is link resolved against base, or "" unless it is http or
-// https.
+// https and at most maxLinkURL bytes.
 func absolute(base *url.URL, link string) string {
 	link = strings.TrimSpace(link)
 	if link == "" {

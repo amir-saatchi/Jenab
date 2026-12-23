@@ -113,8 +113,14 @@ func (r *runner) approve(ctx context.Context, n tool.Needs) (asks, autos []chat.
 	for _, a := range n.Approvals {
 		ok := false
 		if !fresh[a.Kind] {
-			if ok, err = r.p.DB.Approved(ctx, a.Kind, a.Target); err != nil {
-				return nil, nil, err
+			// A card for several targets is given once all of them are.
+			for _, t := range a.All() {
+				if ok, err = r.p.DB.Approved(ctx, a.Kind, t); err != nil {
+					return nil, nil, err
+				}
+				if !ok {
+					break
+				}
 			}
 		}
 		switch d := levelDecision(level, a.Kind, untrusted); {
@@ -235,12 +241,20 @@ func (r *runner) autoApprove(ctx context.Context, tm *toolMsg, a chat.Approval) 
 	return a, err
 }
 
-// record stores an answered approval in _jenab_approvals.
+// record stores an answered approval in _jenab_approvals: a row for each
+// of its targets, the first with the card's ID.
 func (r *runner) record(ctx context.Context, a chat.Approval) error {
 	wctx, cancel := writing(ctx)
 	defer cancel()
-	return r.p.DB.RecordApproval(wctx, store.Approval{ID: a.ID, Kind: a.Kind, Target: a.Target, Answer: a.Answer,
-		Note: a.Note, Source: a.By, CreatedAt: *a.AnsweredAt})
+	rows := make([]store.Approval, 0, len(a.All()))
+	for i, t := range a.All() {
+		row := store.Approval{ID: a.ID, Kind: a.Kind, Target: t, Answer: a.Answer, Note: a.Note, Source: a.By, CreatedAt: *a.AnsweredAt}
+		if i > 0 {
+			row.ID = id.Approval(id.New())
+		}
+		rows = append(rows, row)
+	}
+	return r.p.DB.RecordApprovals(wctx, rows)
 }
 
 // denied is the result of a call the user denied.
