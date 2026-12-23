@@ -264,7 +264,7 @@ const (
 	rateScan       = 500 * time.Nanosecond
 )
 
-// Step ops (SPEC 8.2) and the fields each takes.
+// Step ops (SPEC 8.2) and the fields each takes. StepSchema declares them.
 var opFields = map[string][]string{
 	"create_table":    {"table", "columns", "primary_key", "unique", "foreign_keys", "match_on"},
 	"add_column":      {"table", "column", "value"},
@@ -281,6 +281,12 @@ var opFields = map[string][]string{
 	"drop_table":      {"table"},
 	"set_match_on":    {"table", "match_on"},
 }
+
+// The fields of a column and of a foreign key in a step.
+var (
+	columnFields     = []string{"name", "type", "not_null", "default", "check"}
+	foreignKeyFields = []string{"columns", "table", "to", "on_delete", "on_update"}
+)
 
 var opNames = []string{"create_table", "add_column", "rename_table", "rename_column", "create_index", "drop_index",
 	"annotate_column", "insert_rows", "copy_data", "rebuild_table", "widen_table", "drop_column", "drop_table", "set_match_on"}
@@ -736,7 +742,7 @@ func (p *parser) tableDef(o obj) *tableDef {
 		if !ok {
 			continue
 		}
-		fo.only("columns", "table", "to", "on_delete", "on_update")
+		fo.only(foreignKeyFields...)
 		f := foreignKeyDef{cols: fo.names("columns", true), table: fo.str("table", true), to: fo.names("to", false)}
 		if reservedName(f.table) {
 			// A cascade from Jenab's own tables would change rows without
@@ -772,7 +778,7 @@ func (p *parser) columnDef(path string, raw json.RawMessage) *columnDef {
 	if !ok {
 		return nil
 	}
-	o.only("name", "type", "not_null", "default", "check")
+	o.only(columnFields...)
 	c := &columnDef{name: o.str("name", true), notNull: o.flag("not_null")}
 	p.checkName(o.at("name"), c.name)
 	typ := o.str("type", true)

@@ -79,6 +79,11 @@ type Spec struct {
 	// desktop save (8.11): it needs no further request, and the work
 	// would be lost otherwise.
 	AtLimit bool
+	// Check is what a call's arguments are checked against, when that
+	// isn't Schema; empty is Schema. It takes everything Schema does and
+	// more, for a tool that reports what is wrong by path itself, such as
+	// apply_migration. Only Run uses it: the model sees Schema.
+	Check json.RawMessage
 }
 
 // IsOn reports whether the tool is turned on now (Spec.On).
@@ -436,7 +441,11 @@ func (t *funcTool[A]) Run(ctx context.Context, call Call) (Result, error) {
 }
 
 func compile(s Spec) *jsonschema.Schema {
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(s.Schema))
+	raw := s.Schema
+	if len(s.Check) > 0 {
+		raw = s.Check
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
 		panic(fmt.Sprintf("tool %s: schema: %v", s.Name, err))
 	}

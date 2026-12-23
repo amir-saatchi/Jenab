@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -264,6 +265,42 @@ type applyArgs struct {
 	Updates []store.DependentUpdate `json:"updates"`
 }
 
+// applySchema is apply_migration's schema with step as the schema of a
+// step, without spaces, which would count as tokens in an estimate.
+func applySchema(step string) json.RawMessage {
+	var b bytes.Buffer
+	err := json.Compact(&b, []byte(`{
+	"type": "object",
+	"properties": {
+		"plan": {"type": "string", "minLength": 1, "description": "One or two sentences for the user: what changes and why."},
+		"steps": {
+			"type": "array", "minItems": 1,
+			"items": `+step+`
+		},
+		"updates": {
+			"type": "array",
+			"description": "The views, forms and pipelines that use what the steps rename or drop, each with its whole new config. Each is checked against the schema after the steps.",
+			"items": {
+				"type": "object",
+				"properties": {
+					"kind": {"type": "string", "description": "view, for views and forms; pipeline, for pipelines"},
+					"id": {"type": "string", "description": "The dependent's id, unchanged."},
+					"config": {"description": "The whole new YAML as a string: the config read_config shows, with your changes."}
+				},
+				"required": ["kind", "id", "config"],
+				"additionalProperties": false
+			}
+		}
+	},
+	"required": ["plan", "steps"],
+	"additionalProperties": false
+	}`))
+	if err != nil {
+		panic(fmt.Sprintf("agent: apply_migration's schema: %v", err))
+	}
+	return b.Bytes()
+}
+
 // applyTool is the schema agent's apply_migration.
 func (sc *schemaChange) applyTool() tool.Tool {
 	return tool.Func(tool.Spec{
@@ -271,36 +308,10 @@ func (sc *schemaChange) applyTool() tool.Tool {
 		Description: "Try a migration, ask the user when it needs their approval, and apply it, all or nothing. " +
 			"Steps are JSON objects with an op, as the migrations skill shows. " +
 			"Returns the applied steps with their SQL, the user's denial, or the problems by path with the tries left; after a failed try nothing changed.",
-		Schema: json.RawMessage(`{
-			"type": "object",
-			"properties": {
-				"plan": {"type": "string", "minLength": 1, "description": "One or two sentences for the user: what changes and why."},
-				"steps": {
-					"type": "array", "minItems": 1,
-					"items": {
-						"type": "object",
-						"properties": {"op": {"type": "string", "enum": ["create_table", "add_column", "rename_table", "rename_column", "create_index", "drop_index", "annotate_column", "insert_rows", "copy_data", "rebuild_table", "widen_table", "drop_column", "drop_table", "set_match_on"]}},
-						"required": ["op"]
-					}
-				},
-				"updates": {
-					"type": "array",
-					"description": "The views, forms and pipelines that use what the steps rename or drop, each with its whole new config. Each is checked against the schema after the steps.",
-					"items": {
-						"type": "object",
-						"properties": {
-							"kind": {"type": "string", "description": "view, for views and forms; pipeline, for pipelines"},
-							"id": {"type": "string", "description": "The dependent's id, unchanged."},
-							"config": {"description": "The whole new YAML as a string: the config read_config shows, with your changes."}
-						},
-						"required": ["kind", "id", "config"],
-						"additionalProperties": false
-					}
-				}
-			},
-			"required": ["plan", "steps"],
-			"additionalProperties": false
-		}`),
+		Schema: applySchema(string(store.StepSchema)),
+		// The store checks the steps: it reports every problem by path,
+		// and a failed check counts as a try.
+		Check:   applySchema(`{"type": "object", "properties": {"op": ` + store.StepOpSchema + `}, "required": ["op"]}`),
 		Effects: tool.ReadsDB | tool.WritesDB | tool.Schema | tool.AsksUser,
 		Areas:   tool.Tables,
 	}, sc.apply)

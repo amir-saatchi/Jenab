@@ -647,7 +647,7 @@ type Tool interface {
     Spec() Spec
     Run(ctx context.Context, call Call) (Result, error)
 }
-type Spec struct { Name, Description string; Schema json.RawMessage; Effects Effects; Timeout time.Duration; Mother bool } // Timeout 0 is 1 min; Mother: Mother chat only
+type Spec struct { Name, Description string; Schema json.RawMessage; Effects Effects; Timeout time.Duration; Mother bool; Check json.RawMessage } // Timeout 0 is 1 min; Mother: Mother chat only; Check: what arguments are checked against when looser than Schema, only apply_migration (TASK-090)
 // Spec.Variant names the form of a tool whose schema follows a setting (web_search). Frozen(t) keeps the form a cut offered until the next one.
 type Effects uint // ReadsDB, WritesDB, Network, Bucket, Workspace, Memory, Schema, AsksUser, Untrusted, NoUndo
 // Untrusted: the result is outside data (web pages, files, MCP results); after one, the turn is marked (8.5, 8.7).

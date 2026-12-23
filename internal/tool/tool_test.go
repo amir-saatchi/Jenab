@@ -194,6 +194,33 @@ func TestFuncArgs(t *testing.T) {
 	}
 }
 
+// A tool's calls are checked against Check if it has one, and against
+// Schema if not; Spec, which the model's tool list is made from, gives
+// Schema either way.
+func TestFuncCheck(t *testing.T) {
+	const shown = `{"type": "object", "properties": {"name": {"type": "string", "enum": ["a"]}}, "required": ["name"]}`
+	for _, tc := range []struct {
+		check string
+		takes bool
+	}{
+		{"", false},
+		{`{"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}`, true},
+	} {
+		tl := Func(Spec{Name: "check", Schema: json.RawMessage(shown), Check: json.RawMessage(tc.check)},
+			func(_ context.Context, _ *Env, a struct{ Name string }) (Result, error) {
+				return Result{Text: a.Name}, nil
+			})
+		if got := string(tl.Spec().Schema); got != shown {
+			t.Errorf("check %q: the tool shows %s", tc.check, got)
+		}
+		for args, ok := range map[string]bool{`{"name": "a"}`: true, `{"name": "b"}`: tc.takes, `{}`: false} {
+			if _, err := Run(context.Background(), tl, Call{Args: json.RawMessage(args)}); (err == nil) != ok {
+				t.Errorf("check %q: %s: %v", tc.check, args, err)
+			}
+		}
+	}
+}
+
 func TestFuncBadSchema(t *testing.T) {
 	defer func() {
 		if recover() == nil {

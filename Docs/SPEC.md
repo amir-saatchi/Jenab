@@ -1715,7 +1715,7 @@ This design assumes one machine and one folder per project. Multi-machine or tea
 
 Large results follow the preview-and-ref rules in 3.7.
 
-Every tool here is a native tool with its full schema. SPIKE-028 tried a short index with the details on request for the rarer ones: tasks stayed level, tokens were mixed, and argument mistakes went up. Only MCP tools use an index (8.7). Some tools are offered only once the project has what they work on (3.1).
+Every tool here is a native tool with its full schema. SPIKE-028 tried a short index with the details on request for the rarer ones: tasks stayed level, tokens were mixed, and argument mistakes went up. Only MCP tools use an index (8.7). Some tools are offered only once the project has what they work on (3.1). A tool's schema declares every field with a fixed name, since some APIs may drop or ignore what isn't declared (TASK-090). Maps keyed by the user's own names, such as a row by its columns, are the exception.
 
 **Data**
 
@@ -1822,7 +1822,7 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 
 | `op` | Fields | Destructive |
 |---|---|---|
-| `create_table` | `table`, `columns` (name, type, `not_null`, `default`, `check`), `primary_key`, `unique` (a list of column lists), `foreign_keys` | no |
+| `create_table` | `table`, `columns` (name, type, `not_null`, `default`, `check`), `primary_key`, `unique` (a list of column lists), `foreign_keys`, `match_on` (the match columns, 2.2) | no |
 | `add_column` | `table`, `column`, `value` (the old rows' value as SQL; required when the table has rows and the column has no default, `NULL` for none) | no |
 | `widen_table` | `table`, `column`, `value`, `to` (optional): the new NOT NULL column goes first in the primary key and in each unique set, old rows get `value`, and every other column, check, foreign key and index is kept | no, but it changes a key |
 | `rename_table` | `from`, `to` | no |
@@ -1832,9 +1832,12 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 | `annotate_column` | `table`, `column`, `kind` (e.g. `object_ref`) | no |
 | `insert_rows` | `table`, `rows` (seed data, at most 50 rows) | no |
 | `copy_data` | `into`, `columns`, `from` (one read-only query, checked by the SQL guard, 2.2) | no |
-| `rebuild_table` | `table`, the new definition as in `create_table`, and a column mapping | yes, if columns or rows are dropped |
+| `rebuild_table` | `table`, the new definition as in `create_table`, and `mapping` (new column names and their SQL on the old row) | yes, if columns or rows are dropped |
+| `set_match_on` | `table`, `match_on` (an empty list removes the match columns, 2.2) | no |
 | `drop_column` | `table`, `column` | yes |
 | `drop_table` | `table` | yes |
+
+`apply_migration`'s schema declares every field of every step as one flat object, with only `op` required, since every provider gets the same schema (TASK-090). Go checks a call against a looser schema, where a step needs only its `op`, and then checks the steps itself, so its errors keep their paths and count as tries.
 
 Dependent updates (views, pipelines, forms) are sent in the same request as full configs and validated as in section 10.
 
