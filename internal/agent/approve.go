@@ -108,7 +108,7 @@ func (r *runner) approve(ctx context.Context, n tool.Needs) (asks, autos []chat.
 		return nil, nil, err
 	}
 	r.cs.mu.Lock()
-	untrusted := r.cs.untrusted
+	untrusted := r.cs.untrusted || r.cs.savedRows
 	r.cs.mu.Unlock()
 	for _, a := range n.Approvals {
 		ok := false
@@ -136,11 +136,12 @@ func (r *runner) approve(ctx context.Context, n tool.Needs) (asks, autos []chat.
 
 // memoryMark reports whether a turn that read outside data is in the
 // window: from the read until the cut that drops the turn, past the
-// user's next message. A memory edit's chip then says so (3.3).
+// user's next message. A memory edit's chip then says so (3.3), and a
+// table the agent writes to is marked (callCtx).
 func (r *runner) memoryMark() bool {
 	r.cs.mu.Lock()
 	defer r.cs.mu.Unlock()
-	return r.cs.untrusted || r.cs.outside > 0 && r.cs.outside >= r.cs.win.start
+	return r.cs.untrusted || r.cs.savedRows || r.cs.outside > 0 && r.cs.outside >= r.cs.win.start
 }
 
 // readOutside marks outside data in the results of turn n (8.8, 3.3).
@@ -149,6 +150,26 @@ func (r *runner) readOutside(n int) {
 	r.cs.untrusted = true
 	r.cs.outside = max(r.cs.outside, n)
 	r.cs.mu.Unlock()
+}
+
+// readRows marks saved rows with outside data in the results of turn n
+// (TASK-093). Approvals and memory chips treat them as readOutside does;
+// docking a page doesn't look at them.
+func (r *runner) readRows(n int) {
+	r.cs.mu.Lock()
+	r.cs.savedRows = true
+	r.cs.outside = max(r.cs.outside, n)
+	r.cs.mu.Unlock()
+}
+
+// callCtx is ctx for one tool call. The Reads tell whether the call read
+// saved rows with outside data. While outside data is in the window, what
+// the call writes may come from it, so it marks the tables it writes.
+func (r *runner) callCtx(ctx context.Context) (context.Context, *store.Reads) {
+	if r.memoryMark() {
+		ctx = store.WithOutside(ctx)
+	}
+	return store.WatchReads(ctx)
 }
 
 // approveNow is Env.Approve: an approval a call finds it needs while it

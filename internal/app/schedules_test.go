@@ -174,12 +174,14 @@ func TestRunAlerts(t *testing.T) {
 	base := pipeline.Alert{Project: "p1", ProjectName: "Prices", Run: "r1", Pipeline: "daily", Trigger: pipeline.TriggerSchedule, At: at}
 	with := func(f func(*pipeline.Alert)) pipeline.Alert { a := base; f(&a); return a }
 
-	ra.RunAlert(with(func(a *pipeline.Alert) { a.State, a.Error, a.Failures = store.RunFailed, "step fetch failed", 3 }))
+	ra.RunAlert(with(func(a *pipeline.Alert) {
+		a.State, a.Error, a.Outside, a.Failures = store.RunFailed, "step fetch failed", true, 3
+	}))
 	if len(notes) != 1 || notes[0].Project != "p1" || notes[0].Pipeline != "daily" || notes[0].Chat != "" ||
 		notes[0].Title != "Prices: daily failed" || !strings.Contains(notes[0].Body, "step fetch failed") {
 		t.Fatalf("notifications %+v", notes)
 	}
-	if fs["daily"] != 3 || len(m.ns) != 1 || m.ns[0].Flag != store.FlagAfter || m.ns[0].State != "failed" || m.ns[0].Failures != 3 {
+	if fs["daily"] != 3 || len(m.ns) != 1 || m.ns[0].Flag != store.FlagAfter || m.ns[0].State != "failed" || !m.ns[0].Outside || m.ns[0].Failures != 3 {
 		t.Fatalf("flags %v, notices %+v", fs, m.ns)
 	}
 	// A scheduled success with no flag before: Mother only.

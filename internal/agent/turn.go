@@ -528,7 +528,16 @@ func (r *runner) runTools(ctx context.Context, t *turn, resp *response, calls []
 		parts := []chat.Part{{Kind: chat.PartToolResult, ToolResult: &chat.ToolResult{CallID: c.ID, Text: "not run: the turn reached its request limit", IsError: true}}}
 		if !last || r.atLimit(c.Name) {
 			var bad bool
-			parts, bad = r.runTool(ctx, t, tm, resp.id, i, c)
+			cctx, reads := r.callCtx(ctx)
+			parts, bad = r.runTool(cctx, t, tm, resp.id, i, c)
+			if reads.Outside() {
+				r.readRows(t.n)
+				for _, p := range parts {
+					if p.ToolResult != nil {
+						p.ToolResult.Outside = true
+					}
+				}
+			}
 			allBad = allBad && bad
 		}
 		for _, part := range parts {

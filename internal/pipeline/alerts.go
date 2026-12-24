@@ -43,6 +43,7 @@ type Alert struct {
 	State       store.RunStatus // failed, partial or success
 	At          time.Time       // when it ended
 	Error       string          // what went wrong, redacted; "" for a success
+	Outside     bool            // Error can quote data from outside the project
 	// Failures is how many times in a row the pipeline's scheduled runs
 	// failed, this run included (store.FailureStreak); 0 after a success.
 	Failures int
@@ -162,7 +163,7 @@ func (r *Runner) alert(ctx context.Context, proj *project.Project, db *store.Pro
 		return
 	}
 	a := Alert{Project: proj.ID, ProjectName: proj.Name, Run: st.Run, Pipeline: st.Pipeline, Trigger: st.Trigger,
-		State: s, At: st.FinishedAt, Error: st.Error}
+		State: s, At: st.FinishedAt, Error: st.Error, Outside: st.Outside && st.Error != ""}
 	if a.At.IsZero() {
 		a.At = r.clock.Now()
 	}

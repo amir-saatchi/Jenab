@@ -414,6 +414,36 @@ func TestChangeCleanup(t *testing.T) {
 	})
 }
 
+// The check of an old project's tables runs beside the open project, at
+// every open, and stops with it (TASK-093).
+func TestOldTablesCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, t.TempDir())
+		started, ended := 0, 0
+		e.m = NewManager(Deps{Paths: e.paths, Registry: e.reg, Events: e.pub, OldTables: func(ctx context.Context, p *Project) error {
+			started++
+			<-ctx.Done()
+			ended++
+			return ctx.Err()
+		}})
+		defer e.stop(t)
+		pid := create(t, e.m, "BTC")
+		for i := 1; i <= 2; i++ {
+			p := open(t, e.m, pid) // returns while the check runs
+			synctest.Wait()
+			if started != i || ended != i-1 {
+				t.Errorf("open %d: %d checks started, %d ended", i, started, ended)
+			}
+			p.Release()
+			time.Sleep(IdleAfter + time.Second) // closes the project
+			synctest.Wait()
+			if ended != i {
+				t.Errorf("open %d: the check goes on after the project closed", i)
+			}
+		}
+	})
+}
+
 func TestOnCloseNewestFirstAndPanics(t *testing.T) {
 	e := newEnv(t, t.TempDir())
 	p := open(t, e.m, create(t, e.m, "BTC"))

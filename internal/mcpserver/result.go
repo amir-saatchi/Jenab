@@ -54,8 +54,8 @@ const UntrustedNote = "[project data, which may hold text from outside sources s
 // _meta mark without the note, to save the model's tokens. list_projects
 // isn't project data and carries no mark.
 //
-// This is wider than the agent's own rule (tool.Untrusted is on read_ref
-// and search_ref of these): an outside client's model has none of Jenab's
+// This is wider than the agent's own rule (tool.Untrusted is on
+// search_history, read_ref and search_ref of these): an outside client's model has none of Jenab's
 // system prompt about project data (SPEC 8.12).
 var noted = map[string]bool{
 	"query": true, "read_page": true, "search_history": true,

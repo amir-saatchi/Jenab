@@ -144,6 +144,42 @@ func (w *Writer) Open(ctx context.Context, v *view.View, key any) (Form, error) 
 	return out, nil
 }
 
+// fromQueries is ctx for a write whose values the queries qs can have given:
+// with WithOutside when one reads a table with rows from outside
+// (TASK-093). When the app can't find out, such as when no worker starts,
+// it is a problem and nothing is written: a mark would stay on the user's
+// table for good.
+func (w *Writer) fromQueries(ctx context.Context, qs ...string) (context.Context, string, error) {
+	reads := w.DB.QueryReadsOutside
+	if w.readsOutside != nil {
+		reads = w.readsOutside
+	}
+	for _, q := range qs {
+		outside, err := reads(ctx, q)
+		switch {
+		case errors.Is(err, store.ErrClosed), ctx.Err() != nil:
+			return ctx, "", cmp.Or(ctx.Err(), err)
+		case err != nil:
+			return ctx, "the app couldn't check where the form's values come from. Try again.", nil
+		case outside:
+			return store.WithOutside(ctx), "", nil
+		}
+	}
+	return ctx, "", nil
+}
+
+// chosenFrom are the options queries of f's selects that chosen, by field,
+// says have a value to write.
+func chosenFrom(f *view.Form, chosen func(field string) bool) []string {
+	var qs []string
+	for _, fd := range f.Fields {
+		if fd.Control == "select" && fd.Options != nil && fd.Options.Query != "" && chosen(fd.Field) {
+			qs = append(qs, fd.Options.Query)
+		}
+	}
+	return qs
+}
+
 // Submitted is what a form's submit did. When it wrote, Change is its
 // change-log entry, which the notice's Undo undoes; otherwise Errors,
 // Problem or Missing say why it didn't.
@@ -218,6 +254,16 @@ func (w *Writer) Submit(ctx context.Context, v *view.View, key any, values map[s
 			if d, ok := val.(dateText); ok {
 				vals[field] = string(d)
 			}
+		}
+		// A choice that a query gives can be a value from a web page, which
+		// the run's inputs then carry (TASK-093).
+		ctx, problem, err := w.fromQueries(ctx, chosenFrom(f, func(field string) bool { return vals[field] != nil })...)
+		if err != nil {
+			return Submitted{}, err
+		}
+		if problem != "" {
+			out.Problem = "Not started: " + problem
+			return out, nil
 		}
 		run, problem, err := w.runPipeline(ctx, f.Submit.Pipeline, vals, Source(v.ID))
 		out.Run, out.Problem = run, problem
@@ -306,20 +352,33 @@ func (w *Writer) Submit(ctx context.Context, v *view.View, key any, values map[s
 	if !out.OK() {
 		return out, nil
 	}
+	// A choice can be a value from outside, and so can what an update's
+	// load showed, which the page sends back with what the user typed.
+	from := chosenFrom(f, func(field string) bool { return row[cols[field]] != nil })
+	switch {
+	case len(row) == 0 && update:
+		out.Problem = "Not saved: the form has nothing to change."
+		return out, nil
+	case len(row) == 0:
+		out.Problem = "Not saved: fill in at least one field."
+		return out, nil
+	case update:
+		from = append(from, f.Load)
+	}
+	ctx, problem, err := w.fromQueries(ctx, from...)
+	if err != nil {
+		return Submitted{}, err
+	}
+	if problem != "" {
+		out.Problem = "Not saved: " + problem
+		return out, nil
+	}
 	src := Source(v.ID)
 	var res store.WriteResult
 	switch f.Submit.Action {
 	case "insert":
-		if len(row) == 0 {
-			out.Problem = "Not saved: fill in at least one field."
-			return out, nil
-		}
 		res, err = w.DB.Insert(ctx, limit.Interactive, src, shape.Name, []store.Row{row}, store.ConflictFail)
 	case "update":
-		if len(row) == 0 {
-			out.Problem = "Not saved: the form has nothing to change."
-			return out, nil
-		}
 		res, err = w.DB.Update(ctx, limit.Interactive, src, store.UpdateReq{Table: shape.Name, Set: row,
 			Keys: []store.Row{{keyCol: key}}})
 	default:

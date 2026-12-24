@@ -314,7 +314,11 @@ func (sr *subRun) runTools(ctx context.Context, msg id.Message, calls []chat.Too
 	for i, c := range calls {
 		out, bad := chat.ToolResult{CallID: c.ID, Text: "not run: the run reached its request limit", IsError: true}, false
 		if !last {
-			out, bad = sr.runTool(ctx, msg, i, c)
+			cctx, reads := sr.r.callCtx(ctx)
+			out, bad = sr.runTool(cctx, msg, i, c)
+			if out.Outside = reads.Outside(); out.Outside {
+				sr.r.readRows(sr.t.n) // the parent's call gets it as well (store.WatchReads)
+			}
 		}
 		allBad = allBad && bad
 		tm.Parts = append(tm.Parts, chat.Part{Kind: chat.PartToolResult, ToolResult: &out})

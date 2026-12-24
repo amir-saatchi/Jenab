@@ -103,6 +103,10 @@ type Request struct {
 	// Source is who started it: message:<id>, form:<view>, user or app.
 	// "" is app for a scheduled run and user otherwise.
 	Source id.Source
+	// Outside says the inputs may hold values from outside the project, as
+	// a row of a table with such values (store.WithOutside): what the run
+	// writes counts as such from its first step.
+	Outside bool
 }
 
 var (
@@ -352,6 +356,7 @@ func (r *Runner) prepare(ctx context.Context, proj *project.Project, req Request
 	ru := &run{r: r, id: rid, proj: proj, db: proj.DB, cfg: cfg, pl: pl, loc: loc, trigger: req.Trigger, src: req.Source,
 		inputs: inputs, schema: schema, redact: redact, state: stateQueued, queuedAt: now, done: make(chan struct{})}
 	ru.runTimeout = durationOr(pl.Timeout, view.DefaultPipelineTimeout)
+	ru.outside.Store(req.Outside)
 	return ru, nil
 }
 
@@ -552,6 +557,9 @@ type Status struct {
 	FinishedAt time.Time   `json:"finished_at,omitzero"`
 	Error      string      `json:"error,omitempty"`
 	Tokens     store.Usage `json:"tokens"`
+	// Outside: the run had values from outside the project, which Error can
+	// quote. Only a run's end has it, for its alert; the run log doesn't.
+	Outside bool `json:"-"`
 }
 
 // Done reports whether the run has ended.

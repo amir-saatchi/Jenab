@@ -6,6 +6,7 @@ import (
 
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/pipeline"
+	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/viewwrite"
 )
 
@@ -20,7 +21,8 @@ func (f FormPipelines) Run(ctx context.Context, p id.Project, pl string, inputs 
 	if src.Kind() == "form" {
 		t = pipeline.TriggerForm
 	}
-	rid, err := f.Runner.Start(ctx, pipeline.Request{Project: p, Pipeline: pl, Trigger: t, Inputs: inputs, Source: src})
+	rid, err := f.Runner.Start(ctx, pipeline.Request{Project: p, Pipeline: pl, Trigger: t, Inputs: inputs, Source: src,
+		Outside: store.Outside(ctx)})
 	if re, ok := errors.AsType[*pipeline.RunningError](err); ok {
 		return "", &viewwrite.RunningError{Pipeline: re.Pipeline, Run: re.Run, Since: re.Since}
 	}

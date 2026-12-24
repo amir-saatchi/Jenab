@@ -762,6 +762,15 @@ func TestMCPWriteKinds(t *testing.T) {
 	if r := result(t, res); !r.IsError || !strings.Contains(r.Text(), "nothing was written") {
 		t.Errorf("a taken link: %v %s", r.IsError, r.Text())
 	}
+	// Rows from another app count as from outside the project (TASK-093).
+	p, err := e.pm.OpenQuietly(context.Background(), pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts, pending, err := p.DB.OutsideTables(context.Background()); err != nil || pending || !slices.Equal(ts, []string{"news"}) {
+		t.Errorf("tables with rows from outside: %v, %v, %v", ts, pending, err)
+	}
+	p.Release()
 	// A table always asks, even after Always.
 	res = callAsync(e, "claude-code", "insert", `{"table":"news","rows":[{"title":"C","link":"https://example.test/c"}]}`)
 	card = nextCard(t, e)

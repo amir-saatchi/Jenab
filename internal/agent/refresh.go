@@ -297,8 +297,8 @@ type refreshPlan struct {
 	turns  int
 	chunks []chunk
 	// untrusted: the reviewed turns, or the turn given as context, hold
-	// results of tools that read untrusted content (8.8), so the chip says
-	// so.
+	// results of tools that read untrusted content (8.8), or saved rows
+	// from it, so the chip says so.
 	untrusted bool
 }
 
@@ -392,7 +392,8 @@ func (o *Orchestrator) planRefresh(ctx context.Context, proj *project.Project, c
 		return pl, ErrNothingToRefresh
 	}
 	pl.turns = len(turns)
-	pl.untrusted = o.untrustedTurn(shown) > 0
+	web, rows := outsideTurns(o.d.Tools, shown)
+	pl.untrusted = web > 0 || rows > 0
 	saved := map[id.Message]store.ReviewChunk{}
 	for _, k := range st.Chunks {
 		saved[k.First] = k

@@ -714,7 +714,7 @@ func TestRefreshUntrustedSaves(t *testing.T) {
 		h.fp.Push(mapReply(mapItem("decision", "project", "Weekly")), mergeReply(edit("project", "decisions", "Mine.\nWeekly."), ""))
 		h.refresh(c.ID, false)
 		h.wait()
-		const both = "From a chat that read web pages, files or MCP results; changed a section you wrote"
+		const both = "From a chat that read web pages, files, MCP results or saved web data; changed a section you wrote"
 		if chips := refreshChips(h.messages(c.ID)); len(chips) != 1 || chips[0].Note != both {
 			t.Errorf("chips %+v", chips)
 		}

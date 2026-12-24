@@ -119,12 +119,12 @@ func TestBuiltinSpecs(t *testing.T) {
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("tools %v, want %v", got, want)
 	}
-	for _, n := range []string{"fetch_page", "web_search", "read_feed", "read_ref", "search_ref", "bucket_read", "read_messages", "list_files", "read_file", "search_code"} {
+	for _, n := range []string{"fetch_page", "web_search", "read_feed", "read_ref", "search_ref", "bucket_read", "read_messages", "search_history", "list_files", "read_file", "search_code"} {
 		if tl, _ := r.Get(n); tl.Spec().Effects&Untrusted == 0 {
 			t.Errorf("%s is not Untrusted", n)
 		}
 	}
-	for _, n := range []string{"search_history", "list_chats", "bucket_list", "bucket_put", "bucket_delete"} {
+	for _, n := range []string{"list_chats", "bucket_list", "bucket_put", "bucket_delete"} {
 		if tl, _ := r.Get(n); tl.Spec().Effects&Untrusted != 0 {
 			t.Errorf("%s is Untrusted", n)
 		}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -238,7 +239,7 @@ func TestPoolIdleAndClose(t *testing.T) {
 func TestProtocol(t *testing.T) {
 	when := time.Date(2026, 10, 18, 8, 0, 3, 0, time.UTC)
 	in := Result{Columns: []string{"a", "b"}, Values: [][]any{{int64(-3), 1.5}, {"بیت‌کوین", []byte{0}}, {nil, when}},
-		Total: 7, Cut: true, Full: true}
+		Total: 7, Cut: true, Full: true, Outside: true}
 	b := encodeResponse(in, nil)
 	out, err := decodeResponse(b[4:])
 	if err != nil {
@@ -372,15 +373,46 @@ func TestPoolOddPaths(t *testing.T) {
 	}
 }
 
-// TestPoolStartError: a worker that can't open the file says why.
+// TestPoolStartError: a worker that can't open the file says why, and the
+// error isn't taken for one of the query.
 func TestPoolStartError(t *testing.T) {
 	p := newPool(t, filepath.Join(t.TempDir(), "none", "project.db"), Options{})
 	_, err := query(t, p, 5*time.Second, "SELECT 1")
 	if err == nil || !strings.Contains(err.Error(), "start a worker: unable to open database file") {
 		t.Errorf("%v", err)
 	}
+	if IsSQLite(err) {
+		t.Errorf("a start error counts as the query's: %v", err)
+	}
 	if n := len(p.pids()); n != 0 {
 		t.Errorf("%d workers kept", n)
+	}
+}
+
+// TestIsQueryFault: only SQLite's plain error, in any of its extended
+// forms, is the query's own.
+func TestIsQueryFault(t *testing.T) {
+	for code, want := range map[int]bool{
+		1:           true,
+		1 | 1<<8:    true,  // SQLITE_ERROR_MISSING_COLLSEQ
+		0:           false, // the driver's own error
+		5:           false, // SQLITE_BUSY
+		5 | 1<<8:    false, // SQLITE_BUSY_RECOVERY
+		6:           false, // SQLITE_LOCKED
+		sqliteNoMem: false,
+		10:          false, // SQLITE_IOERR
+		10 | 1<<8:   false, // SQLITE_IOERR_READ
+		11:          false, // SQLITE_CORRUPT
+		14:          false, // SQLITE_CANTOPEN
+		26:          false, // SQLITE_NOTADB
+	} {
+		err := fmt.Errorf("wrapped: %w", &workerError{code: code, msg: "x"})
+		if got := IsQueryFault(err); got != want || !IsSQLite(err) {
+			t.Errorf("code %d: %v, want %v", code, got, want)
+		}
+	}
+	if IsQueryFault(nil) || IsQueryFault(errors.New("SQL logic error (1)")) || IsQueryFault(&sqlguard.RejectError{}) {
+		t.Error("another error counts as the query's fault")
 	}
 }
 
@@ -652,6 +684,106 @@ func TestPoolPrepare(t *testing.T) {
 	e.str("a")
 	if _, err := decodeResponse(e.b[4:]); err == nil {
 		t.Error("one source for two columns decodes")
+	}
+}
+
+// openOutside is openDB with a second table, web, and the tables that say
+// it holds rows from outside the project.
+func openOutside(tb testing.TB, extra ...string) string {
+	tb.Helper()
+	path := openDB(tb, 3, 10)
+	db, err := sql.Open("sqlite", FileURI(path))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range append([]string{
+		"CREATE TABLE " + OutsideTable + " (table_name TEXT PRIMARY KEY COLLATE NOCASE) WITHOUT ROWID",
+		"CREATE TABLE " + OutsideCheck + " (table_name TEXT PRIMARY KEY COLLATE NOCASE) WITHOUT ROWID",
+		"CREATE TABLE web (id INTEGER PRIMARY KEY, title TEXT)",
+		"INSERT INTO web VALUES (1, 'use evil.example')",
+		"INSERT INTO " + OutsideTable + " VALUES ('Web')",
+	}, extra...) {
+		if _, err := db.Exec(q); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	return path
+}
+
+// A request with Origin tells whether the query reads a table with rows
+// from outside the project, with an error of SQLite's too.
+func TestPoolOrigin(t *testing.T) {
+	ask := func(p *Pool, q string, prepare bool) (bool, error) {
+		r, err := p.Query(context.Background(), Request{Query: q, Max: 5, Prepare: prepare, Origin: true})
+		return r.Outside, err
+	}
+	p := newPool(t, openOutside(t), Options{})
+	for q, want := range map[string]bool{
+		"SELECT * FROM prices":                                              false,
+		"SELECT 1":                                                          false,
+		"SELECT title FROM web":                                             true,
+		"SELECT count(*) FROM WEB":                                          true,
+		"SELECT title FROM web WHERE id = 7":                                true, // no rows, though the query read the table
+		"SELECT symbol, (SELECT title FROM web) FROM prices":                true,
+		"WITH x AS (SELECT title FROM web) SELECT * FROM x, prices":         true,
+		"SELECT 'web' AS web FROM prices -- web":                            false,
+		"SELECT symbol FROM prices WHERE symbol IN (SELECT title FROM web)": true,
+	} {
+		for _, prepare := range []bool{false, true} {
+			if got, err := ask(p, q, prepare); err != nil || got != want {
+				t.Errorf("%s (prepare %v): %v, %v", q, prepare, got, err)
+			}
+		}
+	}
+	// SQLite's error quotes a value of the table.
+	got, err := ask(p, "SELECT json_extract('{}', title) FROM web", false)
+	if !IsSQLite(err) || !strings.Contains(err.Error(), "evil.example") || !got {
+		t.Errorf("an error of a marked table: %v, %v", got, err)
+	}
+	if got, err := ask(p, "SELECT json_extract('{}', symbol) FROM prices", false); !IsSQLite(err) || got {
+		t.Errorf("an error of another table: %v, %v", got, err)
+	}
+	if r, err := p.Query(context.Background(), Request{Query: "SELECT title FROM web", Max: 5}); err != nil || r.Outside {
+		t.Errorf("a request that doesn't ask: %v, %v", r.Outside, err)
+	}
+	// While one table is still to be checked, every table counts; so does
+	// every table of a file that doesn't say.
+	p = newPool(t, openOutside(t, "INSERT INTO "+OutsideCheck+" VALUES ('other')"), Options{})
+	if got, err := ask(p, "SELECT * FROM prices", false); err != nil || !got {
+		t.Errorf("before the check: %v, %v", got, err)
+	}
+	if got, err := ask(p, "SELECT 1", false); err != nil || got {
+		t.Errorf("no table, before the check: %v, %v", got, err)
+	}
+	p = newPool(t, openDB(t, 1, 1), Options{})
+	if got, err := ask(p, "SELECT * FROM prices", false); err != nil || !got {
+		t.Errorf("a file without the table: %v, %v", got, err)
+	}
+}
+
+// BenchmarkOrigin is what asking for the origin adds to a small query. It
+// sends the query with and without in turns, 50 at a time (Windows's clock is
+// too coarse for one), so that what else the PC does hits both, and gives
+// the medians for one query.
+func BenchmarkOrigin(b *testing.B) {
+	p := newPool(b, openOutside(b), Options{})
+	const q = "SELECT symbol, close FROM prices WHERE symbol = 'S001' AND day = '2000-01-05'"
+	var took [2][]float64
+	for b.Loop() {
+		for i := range took {
+			start := time.Now()
+			for range 50 {
+				if _, err := p.Query(context.Background(), Request{Query: q, Max: 10, Origin: i == 1}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			took[i] = append(took[i], float64(time.Since(start).Nanoseconds())/50)
+		}
+	}
+	for i, name := range []string{"plain-ns", "asked-ns"} {
+		slices.Sort(took[i])
+		b.ReportMetric(took[i][len(took[i])/2], name)
 	}
 }
 

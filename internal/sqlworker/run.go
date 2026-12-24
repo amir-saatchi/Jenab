@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
@@ -47,6 +48,9 @@ type Request struct {
 	// Timeout, if set, is the query's deadline, counted from Pool.Query
 	// without the time a worker takes to start (Pool.Query).
 	Timeout time.Duration
+	// Origin asks whether the query reads rows from outside the project
+	// (Result.Outside), which takes one more lookup. Views don't ask.
+	Origin bool
 	// TimeoutOnSlot counts Timeout from when the query gets a free
 	// worker's slot, not from Pool.Query: the wait for one is bounded
 	// only by the context. A view's 2 s is its own query's (SPEC 5.7),
@@ -68,6 +72,40 @@ type Result struct {
 	// Sources, for a Prepare request, are the table columns that Columns
 	// come straight from, one for each; "" for an expression.
 	Sources []Source
+	// Outside, for a request with Origin, reports that the query reads a
+	// table with rows from outside the project (OutsideTable), such as a
+	// web page's text. It is set with an error of SQLite's too, since one
+	// can quote what the query read.
+	Outside bool
+}
+
+// OutsideTable is the internal table of project.db that names the tables
+// holding rows from outside the project, in its column table_name, which
+// ignores case; the store keeps it (TASK-093). While OutsideCheck has a
+// row, it isn't known for every table yet, so each counts as outside.
+const (
+	OutsideTable = "_jenab_outside"
+	OutsideCheck = "_jenab_outside_check"
+)
+
+// Outside reports whether one of tables holds rows from outside the
+// project, as q's file has it. Without tables, such as for SELECT 1, it is
+// false; when it can't be told, such as in a file without OutsideTable, it
+// is true.
+func Outside(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, tables []string) bool {
+	if len(tables) == 0 {
+		return false
+	}
+	args := make([]any, len(tables))
+	for i, t := range tables {
+		args[i] = t
+	}
+	var out bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+OutsideCheck+") OR EXISTS (SELECT 1 FROM "+OutsideTable+
+		" WHERE table_name IN (?"+strings.Repeat(", ?", len(tables)-1)+"))", args...).Scan(&out)
+	return err != nil || out
 }
 
 // Source is the table column a result column comes straight from.
@@ -78,7 +116,6 @@ type Source struct{ Table, Column string }
 // the same schema. A worker runs each query with it; it is exported for
 // benchmarks that compare the worker with running in the app.
 func Run(ctx context.Context, c *sql.Conn, g *sqlguard.Guard, req Request) (Result, error) {
-	n := max(req.Max, 1)
 	// Layer 1, before SQLite sees any of the text.
 	probe, err := sqlguard.Probe(req.Query)
 	if err != nil {
@@ -97,9 +134,18 @@ func Run(ctx context.Context, c *sql.Conn, g *sqlguard.Guard, req Request) (Resu
 			c.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	if err := g.Explain(ctx, c, req.Query); err != nil { // layer 2
+	tables, err := g.Explain(ctx, c, req.Query) // layer 2
+	if err != nil {
 		return Result{}, err
 	}
+	outside := req.Origin && Outside(ctx, c, tables)
+	res, err := answer(ctx, c, probe, req)
+	res.Outside = outside
+	return res, err
+}
+
+// answer runs req, which passed layers 1 and 2, or only prepares it.
+func answer(ctx context.Context, c *sql.Conn, probe string, req Request) (Result, error) {
 	if req.Prepare {
 		cols, err := sqlguard.Columns(c, req.Query)
 		if err != nil {
@@ -116,7 +162,7 @@ func Run(ctx context.Context, c *sql.Conn, g *sqlguard.Guard, req Request) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	stmt, err := sqlguard.Wrap(req.Query, cols, n, CountCap)
+	stmt, err := sqlguard.Wrap(req.Query, cols, max(req.Max, 1), CountCap)
 	if err != nil {
 		return Result{}, err
 	}
@@ -199,6 +245,9 @@ func errorCode(err error) int {
 	}
 	return 0
 }
+
+// sqliteError is SQLITE_ERROR, the code of an error in the query itself.
+const sqliteError = 1
 
 // sqliteNoMem is SQLITE_NOMEM: an allocation failed, here at the
 // worker's memory cap.

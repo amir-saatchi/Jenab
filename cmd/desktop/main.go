@@ -212,7 +212,9 @@ func run() (err error) {
 	// The scheduler hears of pipeline saves, deletes and pauses through the
 	// projects' events (P4-10); it is set once the runner exists.
 	projectEvents := &pipeline.SchedulerEvents{Publisher: pub}
+	tools := tool.NewRegistry()
 	projects := project.NewManager(project.Deps{Paths: paths, Registry: registry, Log: log, Events: projectEvents,
+		OldTables: agent.OldTables(tools),
 		Level: func() project.Level {
 			l, err := project.ParseLevel(live.Get().Approvals.DefaultLevel)
 			if err != nil {
@@ -289,7 +291,6 @@ func run() (err error) {
 		Paused: settings.Scheduler.Paused, Resumed: settings.Scheduler.ResumedAt, Scheduled: alerts.Scheduled, Log: log})
 	projectEvents.Set(sched)
 	alerts.Flags = sched
-	tools := tool.NewRegistry()
 	tools.Add(tool.Builtin(tool.Deps{Web: webClient, Search: search})...)
 	tools.Add(agent.Tools()...)
 	var chatReset func(id.Project, id.Chat)

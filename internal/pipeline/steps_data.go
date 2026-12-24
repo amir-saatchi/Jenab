@@ -41,16 +41,17 @@ type DataSteps struct {
 func RegisterDataSteps(cat *view.Catalog, d DataSteps) error {
 	ins := &resumes{m: map[string]resume{}}
 	steps := map[string]Step{
-		"json.extract":     {Run: runJSONExtract},
-		"transform.map":    {Run: runTransformMap},
-		"transform.filter": {Run: runTransformFilter},
-		"db.query":         {Run: runDBQuery},
-		"db.insert":        {Run: func(ctx context.Context, in *Input) (Output, error) { return ins.runDBInsert(ctx, in, false) }, Writes: true},
-		"db.insert_many":   {Run: func(ctx context.Context, in *Input) (Output, error) { return ins.runDBInsert(ctx, in, true) }, Writes: true},
-		"db.update":        {Run: runDBUpdate, Writes: true},
-		"bucket.put":       {Run: runBucketPut},
-		"bucket.list":      {Run: runBucketList},
-		"app.notify":       {Run: d.runNotify},
+		"json.extract":     {Run: runJSONExtract, Inside: true},
+		"transform.map":    {Run: runTransformMap, Inside: true},
+		"transform.filter": {Run: runTransformFilter, Inside: true},
+		"db.query":         {Run: runDBQuery, Inside: true},
+		"db.insert":        {Run: func(ctx context.Context, in *Input) (Output, error) { return ins.runDBInsert(ctx, in, false) }, Writes: true, Inside: true},
+		"db.insert_many":   {Run: func(ctx context.Context, in *Input) (Output, error) { return ins.runDBInsert(ctx, in, true) }, Writes: true, Inside: true},
+		"db.update":        {Run: runDBUpdate, Writes: true, Inside: true},
+		"bucket.put":       {Run: runBucketPut, Inside: true},
+		// The names of files can come from anywhere, so not Inside.
+		"bucket.list": {Run: runBucketList},
+		"app.notify":  {Run: d.runNotify, Inside: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(steps)) {
 		if err := Register(cat, name, steps[name]); err != nil {
@@ -540,6 +541,10 @@ func (ins *resumes) runDBInsert(ctx context.Context, in *Input, many bool) (Outp
 		// A row skipped because an earlier row of the step took its unique
 		// values has no id: there is none to give (null).
 		vals["id"] = rowID(total.Keys[0])
+		if total.Inserted == 0 {
+			// The id is the one of the row there.
+			in.DB.NoteRead(ctx, table)
+		}
 	}
 	pv := insertPreview(total, dups, cut)
 	if start > 0 {

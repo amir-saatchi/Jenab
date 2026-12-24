@@ -711,8 +711,8 @@ func TestUntrustedTurn(t *testing.T) {
 		"an earlier turn":      {join([]chat.Message{user(1, "a")}, called(1, "c1", "outside"), []chat.Message{user(2, "b")}, called(2, "c2", "echo")), 1},
 		"the newest of two":    {join([]chat.Message{user(1, "a")}, called(1, "c1", "outside"), []chat.Message{user(2, "b")}, called(2, "c2", "outside")), 2},
 	} {
-		if got := h.o.untrustedTurn(tc.ms); got != tc.want {
-			t.Errorf("%s: %d, want %d", name, got, tc.want)
+		if got, rows := outsideTurns(h.o.d.Tools, tc.ms); got != tc.want || rows != 0 {
+			t.Errorf("%s: %d, want %d; rows %d", name, got, tc.want, rows)
 		}
 	}
 }

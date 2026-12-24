@@ -791,6 +791,7 @@ func (r *runner) step(ctx context.Context, t *turn, last bool) (more bool, err e
 func (r *runner) runTool(ctx context.Context, t *turn, tm *toolMsg, msg id.Message, n int, c chat.ToolCall) []chat.Part
     // preflight, approvals, private hosts, then the tool: recover, error mapping, cancelled on Stop;
     // after an Untrusted tool the chat is marked untrusted until the user's next message
+    // rows from a table with data from outside set a mark of their own (savedRows): it asks for a new host, but a page still docks (TASK-093)
 type toolMsg struct { … } // an answer's tool message: its results and the cards and forms they wait for
 func (r *runner) approve(ctx context.Context, n tool.Needs) (asks, autos []chat.Approval, err error)
     // 8.8 levels and the untrusted mark, in one place: approvals already given are dropped; autos are recorded with source auto

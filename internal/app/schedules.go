@@ -222,7 +222,7 @@ func (r *RunAlerts) RunAlert(a pipeline.Alert) {
 	scheduled := a.Trigger == pipeline.TriggerSchedule || a.Trigger == pipeline.TriggerCatchUp
 	if r.Mother != nil && (scheduled || a.Cleared()) {
 		r.Mother.RunEnded(a.Project, agent.RunNotice{Pipeline: a.Pipeline, Run: a.Run, Trigger: string(a.Trigger),
-			State: string(a.State), At: a.At, Error: a.Error, Failures: a.Failures, Before: a.Before, Flag: store.FlagAfter,
+			State: string(a.State), At: a.At, Error: a.Error, Outside: a.Outside, Failures: a.Failures, Before: a.Before, Flag: store.FlagAfter,
 			Repeats: a.Repeats, Since: a.Since})
 	}
 	// A failure the user ran by hand shows where they ran it; a success

@@ -472,7 +472,7 @@ func TestExplain(t *testing.T) {
 		if tc.vtab {
 			vtabs = json
 		}
-		err := program(ctx, c, tc.q, nil, tables, vtabs)
+		_, err := program(ctx, c, tc.q, nil, tables, vtabs)
 		var re *RejectError
 		switch {
 		case tc.want == "" && err != nil:
@@ -561,6 +561,36 @@ func TestOneStatement(t *testing.T) {
 	}
 }
 
+// TestExplainTables: Explain gives the tables a query reads, however it
+// reaches them, and only those.
+func TestExplainTables(t *testing.T) {
+	_, c := openTest(t)
+	for q, want := range map[string]string{
+		"SELECT 1":                                       "",
+		"SELECT * FROM data":                             "data",
+		"SELECT * FROM DATA":                             "data",
+		"SELECT count(*) FROM data":                      "data",
+		"SELECT name FROM data WHERE name = 'n1'":        "data", // the index alone
+		"SELECT 'child' AS \"child\" FROM data -- child": "data",
+		"SELECT d.name, c.note FROM data d JOIN child c ON c.parent_id = d.id":             "child data",
+		"WITH x AS (SELECT note FROM child) SELECT * FROM x":                               "child",
+		"SELECT name FROM data WHERE id IN (SELECT parent_id FROM child)":                  "child data",
+		"SELECT name, (SELECT max(note) FROM child) FROM data":                             "child data",
+		"SELECT name FROM data UNION ALL SELECT note FROM child":                           "child data",
+		"SELECT d.name FROM data d WHERE EXISTS (SELECT 1 FROM child WHERE note > d.name)": "child data",
+		"SELECT j.value FROM data d, json_each(d.tags) j":                                  "data",
+	} {
+		got, err := New().Explain(context.Background(), c, q)
+		slices.Sort(got)
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("%s: %v, %v; want %s", q, got, err, want)
+		}
+	}
+	if got, err := New().Explain(context.Background(), c, "SELECT nope FROM data"); err == nil || got != nil {
+		t.Errorf("an error gives %v, %v", got, err)
+	}
+}
+
 const oneOnly = "only one read query is allowed; SQLite reads this as a write or as more than one statement"
 
 // TestExplainSchemaChange: a table made after the map was read is found,
@@ -569,19 +599,19 @@ func TestExplainSchemaChange(t *testing.T) {
 	db, c := openTest(t)
 	g := New()
 	ctx := context.Background()
-	if err := g.Explain(ctx, c, "SELECT * FROM data"); err != nil {
+	if _, err := g.Explain(ctx, c, "SELECT * FROM data"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec("CREATE TABLE fresh(id INTEGER PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Explain(ctx, c, "SELECT * FROM fresh"); err != nil {
+	if _, err := g.Explain(ctx, c, "SELECT * FROM fresh"); err != nil {
 		t.Errorf("new table: %v", err)
 	}
-	if err := g.Explain(ctx, c, "SELECT * FROM data WHERE id = :id AND name = ?"); err != nil {
+	if _, err := g.Explain(ctx, c, "SELECT * FROM data WHERE id = :id AND name = ?"); err != nil {
 		t.Errorf("parameters: %v", err)
 	}
-	if err := g.Explain(ctx, c, "SELECT * FROM _jenab_meta"); err == nil || !strings.Contains(err.Error(), "line 1:15") {
+	if _, err := g.Explain(ctx, c, "SELECT * FROM _jenab_meta"); err == nil || !strings.Contains(err.Error(), "line 1:15") {
 		t.Errorf("Explain runs layer 1 first: %v", err)
 	}
 }
@@ -616,7 +646,7 @@ func BenchmarkExplain(b *testing.B) {
 	g := New()
 	ctx := context.Background()
 	for b.Loop() {
-		if err := g.Explain(ctx, c, benchQuery); err != nil {
+		if _, err := g.Explain(ctx, c, benchQuery); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -691,7 +721,7 @@ func TestColumns(t *testing.T) {
 	ctx := context.Background()
 	q := "SELECT d.name, d.val * 2 AS twice, x.note, 1 AS one FROM (SELECT * FROM data) d JOIN child x ON x.parent_id = d.id WHERE d.id = :id"
 	g := New()
-	if err := g.Explain(ctx, c, q); err != nil {
+	if _, err := g.Explain(ctx, c, q); err != nil {
 		t.Fatal(err)
 	}
 	cols, err := Columns(c, q)
@@ -720,7 +750,7 @@ func TestColumnsCompound(t *testing.T) {
 		"SELECT name FROM data WHERE id IN (SELECT id FROM data UNION SELECT parent_id FROM child)": "[{name  }]",
 		"VALUES (1) UNION SELECT id FROM data":                                                      "[{column1  }]",
 	} {
-		if err := New().Explain(ctx, c, q); err != nil {
+		if _, err := New().Explain(ctx, c, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 		cols, err := Columns(c, q)

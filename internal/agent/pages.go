@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -210,9 +212,9 @@ type shownChat struct {
 
 // autoDock is Env.DockPage for the chat's own turn: open_page may dock its
 // page at once when the chat is the one shown with no file of the
-// user's docked, the turn read no outside data (the mark approvals use,
-// 8.8), and no call of the turn docked one yet. Otherwise its chip opens
-// it (SPEC 5.9).
+// user's docked, the turn read no page, file or MCP result (8.8; saved rows
+// from outside don't count here), and no call of the turn docked one yet.
+// Otherwise its chip opens it (SPEC 5.9).
 func (r *runner) autoDock(t *turn) bool {
 	r.o.mu.Lock()
 	s := r.o.shown
@@ -248,6 +250,67 @@ func (o *Orchestrator) takePage(k key) (PageView, bool) {
 	return v, ok
 }
 
+// pickedTimeout is how long pickedOutside waits for a query worker: the
+// user's message waits with it.
+const pickedTimeout = 2 * time.Second
+
+// pickedOutside reports whether a value of v's filters can be from outside
+// the project (TASK-093): one picked from a query's options when the query
+// reads a table with such rows. What the user typed, one of a fixed list
+// and the page's own default aren't. When the app can't tell, as when the
+// page is gone or no worker is free, it is: that marks the turn, as reading
+// such rows does, and not the table the options are from.
+func (r *runner) pickedOutside(ctx context.Context, v PageView) bool {
+	given := map[string]string{} // the values that say something, by parameter
+	for _, f := range v.Filters {
+		if f.Value != nil && f.Value != "" {
+			given[f.Param] = filterValue(f.Value)
+		}
+	}
+	if len(given) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, pickedTimeout)
+	defer cancel()
+	page, err := savedPage(ctx, r.p.DB, v.Page)
+	if err != nil || page == nil {
+		return true
+	}
+	for _, f := range page.Filters {
+		val, ok := given[f.Param]
+		delete(given, f.Param)
+		if !ok || !fromQuery(f) || f.Default != nil && filterValue(f.Default) == val {
+			continue
+		}
+		if outside, err := r.p.DB.QueryReadsOutside(ctx, f.Options.Query); outside || err != nil {
+			return true
+		}
+	}
+	return len(given) > 0 // a filter the page no longer has
+}
+
+// fromQuery reports whether f is a select whose options a query gives.
+func fromQuery(f view.Filter) bool {
+	return f.Control == "select" && f.Options != nil && f.Options.Query != ""
+}
+
+// savedPage is the page as saved, nil for one that is gone or can't be
+// read.
+func savedPage(ctx context.Context, db *store.ProjectDB, page string) (*view.Page, error) {
+	c, err := db.Config(ctx, store.KindPage, page)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p, err := view.ParsePage(view.Default, []byte(c.YAML))
+	if err != nil {
+		return nil, nil
+	}
+	return p, nil
+}
+
 // pageNotice writes the chat's page notice waiting into turn t, as a
 // user message, as the memory-changed notices are. It is best effort.
 func (r *runner) pageNotice(ctx context.Context, t *turn) {
@@ -259,7 +322,7 @@ func (r *runner) pageNotice(ctx context.Context, t *turn) {
 	if text == "" {
 		return
 	}
-	n := chat.Notice{Kind: chat.NoticePageOpened, Text: text, Target: "page:" + v.Page}
+	n := chat.Notice{Kind: chat.NoticePageOpened, Text: text, Target: "page:" + v.Page, Outside: r.pickedOutside(ctx, v)}
 	m := chat.Message{Chat: t.ch.ID, Turn: t.n, Role: chat.RoleUser, Parts: []chat.Part{{Kind: chat.PartNotice, Notice: &n}}}
 	if _, err := r.o.write(ctx, r.cs, r.p, m); err != nil {
 		r.o.d.Log.Error("agent: writing the page notice", "project", r.cs.key.p, "chat", r.cs.key.c, "err", err)

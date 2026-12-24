@@ -225,6 +225,7 @@ func (r *runner) request(ctx context.Context, t *turn, last bool) (provider.Requ
 			t.seen = m.ID
 		}
 	}
+	r.readNotices(ctx, t, ms)
 	if len(changes) > 0 && len(ms) > 0 {
 		w.notes = append(w.notes, winNote{after: ms[len(ms)-1].ID, msg: chat.Message{Chat: t.ch.ID, Turn: t.n, Role: chat.RoleUser, Parts: changes}})
 	}

@@ -30,6 +30,7 @@ type RunNotice struct {
 	State    string // failed, partial or success
 	At       time.Time
 	Error    string
+	Outside  bool // Error can quote data from outside the project
 	// Failures is the pipeline's scheduled failures in a row after this
 	// run; Before, before it. Flag is the count that flags it.
 	Failures, Before, Flag int
@@ -285,7 +286,8 @@ func (o *Orchestrator) runNoticeNow(ctx context.Context, p id.Project, n RunNoti
 	if err := o.load(ctx, cs, proj); err != nil {
 		return m.ID, err
 	}
-	return m.ID, o.writeRuns(ctx, cs, proj, runMessage(m.ID, max(cs.turn, 1), []RunNotice{n}))
+	msg := runMessage(m.ID, max(cs.turn, 1), []RunNotice{n})
+	return m.ID, o.writeRuns(ctx, cs, proj, msg)
 }
 
 // writeRuns writes a message of run notices; runWriteFails, a test's,
@@ -299,6 +301,48 @@ func (o *Orchestrator) writeRuns(ctx context.Context, cs *chatState, proj *proje
 	_, err := o.write(ctx, cs, proj, m)
 	return err
 }
+
+// readNotices marks turn t as readRows does when its request, built from
+// ms, is the first to carry a notice with outside data (8.8). A run notice
+// written between turns is in the turn before, which didn't read it, and so
+// can a page notice be whose request failed. So t gets a mark of its own,
+// as from history cards: it outlives a restart, and a card that shows t
+// counts too. What was read is told from the messages alone, so a failed
+// request, Retry, a rewind and Clear need nothing else.
+func (r *runner) readNotices(ctx context.Context, t *turn, ms []chat.Message) {
+	n := unreadNotice(ms)
+	if n == 0 {
+		return
+	}
+	r.readRows(t.n)
+	if n == t.n || slices.ContainsFunc(ms, func(m chat.Message) bool { return m.Turn == t.n && slices.ContainsFunc(m.Parts, cardMark) }) {
+		return
+	}
+	mark := chat.Notice{Kind: chat.NoticeCardOutside, Target: cardRows, Text: fmt.Sprintf("[turn %d read a notice with outside data from before it]", t.n)}
+	if err := r.writeNotice(ctx, t, mark); err != nil {
+		r.o.d.Log.Warn("agent: the mark of a notice with outside data", "project", r.cs.key.p, "chat", r.cs.key.c, "turn", t.n, "err", err)
+	}
+}
+
+// unreadNotice is the turn of the first notice in ms with outside data that
+// the model hasn't answered after, 0 for none. An answer is stored only
+// once the model gave one.
+func unreadNotice(ms []chat.Message) int {
+	n := 0
+	for _, m := range ms {
+		switch {
+		case m.Role == chat.RoleAssistant:
+			n = 0
+		case n == 0 && slices.ContainsFunc(m.Parts, outsideNotice):
+			n = m.Turn
+		}
+	}
+	return n
+}
+
+// outsideNotice reports whether p is a notice with outside data: a failed
+// run's error or a page's filter values (Notice.Outside).
+func outsideNotice(p chat.Part) bool { return p.Notice != nil && p.Notice.Outside }
 
 // putBackRuns keeps notices that couldn't be written for Mother's next
 // request: failures and clears before those waiting, a success unless a
@@ -334,7 +378,7 @@ func runMessage(c id.Chat, turn int, ns []RunNotice) chat.Message {
 		if n.Run != "" {
 			target = "run:" + string(n.Run)
 		}
-		parts[i] = chat.Part{Kind: chat.PartNotice, Notice: &chat.Notice{Kind: chat.NoticeRunFinished, Text: n.Text(), Target: target}}
+		parts[i] = chat.Part{Kind: chat.PartNotice, Notice: &chat.Notice{Kind: chat.NoticeRunFinished, Text: n.Text(), Target: target, Outside: n.Outside && n.failed()}}
 	}
 	return chat.Message{Chat: c, Turn: turn, Role: chat.RoleUser, Parts: parts}
 }
@@ -406,7 +450,8 @@ func (r *runner) runNotices(ctx context.Context, t *turn) {
 	if len(ns) == 0 {
 		return
 	}
-	if err := r.o.writeRuns(ctx, r.cs, r.p, runMessage(t.ch.ID, t.n, ns)); err != nil {
+	msg := runMessage(t.ch.ID, t.n, ns)
+	if err := r.o.writeRuns(ctx, r.cs, r.p, msg); err != nil {
 		r.o.putBackRuns(r.cs.key.p, t.ch.ID, ns)
 		r.o.d.Log.Error("agent: writing the run notices; they wait for the next request", "project", r.cs.key.p, "chat", r.cs.key.c, "err", err)
 	}
@@ -450,7 +495,8 @@ func (o *Orchestrator) flushRuns(cs *chatState, proj *project.Project) {
 	o.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(o.ctx), runNoticeWait)
 	defer cancel()
-	if err := o.writeRuns(ctx, cs, proj, runMessage(cs.key.c, max(cs.turn, 1), ns)); err != nil {
+	msg := runMessage(cs.key.c, max(cs.turn, 1), ns)
+	if err := o.writeRuns(ctx, cs, proj, msg); err != nil {
 		o.putBackRuns(cs.key.p, cs.key.c, ns)
 		o.d.Log.Warn("agent: the run notices for Mother aren't written; they wait for her next request", "project", cs.key.p, "err", err)
 	}

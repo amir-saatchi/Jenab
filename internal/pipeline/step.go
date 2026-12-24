@@ -52,6 +52,12 @@ type Step struct {
 	// wrote part of its work: insert with on_conflict, or write what is
 	// missing, so a retry doesn't write twice.
 	Writes bool
+	// Inside says that all the step gives comes from its input and the
+	// project's tables: it fetches nothing and reads no file. Once a step
+	// without it has started, whatever the run writes counts as rows from
+	// outside the project, and marks its table (store.WithOutside,
+	// TASK-093). A step that isn't sure leaves it out.
+	Inside bool
 }
 
 // Register puts s in the slot of the step name in cat.

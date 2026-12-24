@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -32,23 +33,27 @@ func New() *Guard { return &Guard{} }
 // reader the query will run on, inside the same read transaction, so both
 // see the same schema. SQLite's own errors (no such column) come back as
 // they are.
-func (g *Guard) Explain(ctx context.Context, c *sql.Conn, q string) error {
+//
+// It returns the tables the program opens, each once, by the names they
+// were made with: those the query reads, through whatever CTE, subquery or
+// index, without one SQLite leaves out because nothing of it is used.
+func (g *Guard) Explain(ctx context.Context, c *sql.Conn, q string) ([]string, error) {
 	ck, rerr := check(q)
 	if rerr != nil {
-		return rerr
+		return nil, rerr
 	}
 	tables, err := g.tableMap(ctx, c)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	body := ck.body()
 	if err := oneStatement(c, body); err != nil {
-		return err
+		return nil, err
 	}
 	var vtabs map[string]bool
 	if ck.vtab {
 		if vtabs, err = jsonTables(ctx, c); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	return program(ctx, c, body, ck.nullArgs(), tables, vtabs)
@@ -118,11 +123,25 @@ func jsonTables(ctx context.Context, c *sql.Conn) (map[string]bool, error) {
 
 // program reads the program of EXPLAIN body, which must be one statement,
 // and refuses it if a step does something agent queries may not. vtabs
-// are the virtual tables it may open.
-func program(ctx context.Context, c *sql.Conn, body string, args []any, tables map[int64]string, vtabs map[string]bool) error {
-	return scanProgram(ctx, c, body, args, func(op, p4 string, p2, p3, p5 int64) *RejectError {
-		return refusal(op, p2, p3, p5, p4, tables, vtabs)
+// are the virtual tables it may open. It returns the tables the program
+// opens.
+func program(ctx context.Context, c *sql.Conn, body string, args []any, tables map[int64]string, vtabs map[string]bool) ([]string, error) {
+	var read []string
+	err := scanProgram(ctx, c, body, args, func(op, p4 string, p2, p3, p5 int64) *RejectError {
+		if e := refusal(op, p2, p3, p5, p4, tables, vtabs); e != nil {
+			return e
+		}
+		if op == "OpenRead" || op == "ReopenIdx" {
+			if t := tables[p2]; !slices.Contains(read, t) {
+				read = append(read, t)
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return read, nil
 }
 
 func scanProgram(ctx context.Context, c *sql.Conn, body string, args []any, step func(op, p4 string, p2, p3, p5 int64) *RejectError) error {

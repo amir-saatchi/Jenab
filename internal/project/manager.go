@@ -55,6 +55,11 @@ type Deps struct {
 	// (SPEC 6.6, scheduler.run_preview_days and run_keep_days); nil, or a
 	// 0, means store.RunPreviewKeep and store.RunKeep.
 	RunKeep func() (previews, runs time.Duration)
+	// OldTables tells which tables of a project from before TASK-093 hold
+	// data from outside, once after it opened (agent.OldTables). Nil leaves
+	// it: until it has run, every table of such a project counts as one
+	// that does (SPEC 8.8).
+	OldTables func(ctx context.Context, p *Project) error
 }
 
 // Manager keeps one Project per open project, with its leases (Q29).
@@ -376,6 +381,13 @@ func (m *Manager) load(ctx context.Context, p *Project) error {
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	if p.Damage == nil {
 		go m.cleanChanges(p)
+		if m.d.OldTables != nil {
+			go m.safely("old tables check", p.ID, func() {
+				if err := m.d.OldTables(p.ctx, p); err != nil && p.ctx.Err() == nil {
+					m.d.Log.Warn("project: checking the tables of an old project failed; it runs again at the next open", "project", p.ID, "err", err)
+				}
+			})
+		}
 	}
 	switch {
 	case p.Damage != nil:

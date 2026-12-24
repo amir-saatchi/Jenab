@@ -318,7 +318,10 @@ func (r *runner) ground(ctx context.Context, t *turn, req provider.Request) erro
 
 // notice writes a notice as a user message of the turn.
 func (r *runner) notice(ctx context.Context, t *turn, kind chat.NoticeKind, text string) error {
-	n := chat.Notice{Kind: kind, Text: text}
+	return r.writeNotice(ctx, t, chat.Notice{Kind: kind, Text: text})
+}
+
+func (r *runner) writeNotice(ctx context.Context, t *turn, n chat.Notice) error {
 	return r.writeMessage(ctx, chat.Message{Chat: t.ch.ID, Turn: t.n, Role: chat.RoleUser, Parts: []chat.Part{{Kind: chat.PartNotice, Notice: &n}}})
 }
 

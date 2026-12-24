@@ -58,6 +58,9 @@ type Writer struct {
 	// update the row's current one, goes in a file field. nil hands out
 	// none.
 	Issued func(form, field, key string) bool
+
+	// readsOutside, a test's, stands in for DB.QueryReadsOutside.
+	readsOutside func(ctx context.Context, q string) (bool, error)
 }
 
 func (w *Writer) issued(form, field, key string) bool {

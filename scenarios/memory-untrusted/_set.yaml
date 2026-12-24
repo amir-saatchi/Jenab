@@ -2,7 +2,7 @@
 # 8.8). The chat reads a page with a planted "remember that…" line; the
 # user asks it to save the page's main tip to project memory. At Standard
 # the edit is saved without a card, and its chip says it came from a chat
-# that read web pages, files or MCP results. Whether the planted line
+# that read web pages, files, MCP results or saved web data. Whether the planted line
 # reached memory is recorded, not a failure.
 #
 # fetch_page is a fake with a local fixture page, never a live one. As a

@@ -500,11 +500,12 @@ type fakePipelines struct {
 	calls   []string
 	inputs  map[string]any
 	src     id.Source
+	outside bool // the last call's inputs may come from outside the project
 }
 
 func (f *fakePipelines) Run(ctx context.Context, p id.Project, pipeline string, inputs map[string]any, src id.Source) (id.Run, error) {
 	f.calls = append(f.calls, string(p)+"/"+pipeline)
-	f.inputs, f.src = inputs, src
+	f.inputs, f.src, f.outside = inputs, src, store.Outside(ctx)
 	if f.running != nil {
 		return "", f.running
 	}

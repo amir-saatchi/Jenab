@@ -77,7 +77,7 @@ func (t *DependentTx) QueryColumns(q string) ([]QueryColumn, error) {
 	if t.c == nil {
 		return nil, fault("store: no connection to prepare a query on")
 	}
-	if err := sqlguard.New().Explain(t.ctx, t.c, q); err != nil {
+	if _, err := sqlguard.New().Explain(t.ctx, t.c, q); err != nil {
 		return nil, err
 	}
 	cols, err := sqlguard.Columns(t.c, q)

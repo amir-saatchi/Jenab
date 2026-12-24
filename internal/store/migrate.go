@@ -22,6 +22,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
 	"github.com/amir-saatchi/jenab/internal/sqlguard"
+	"github.com/amir-saatchi/jenab/internal/sqlworker"
 )
 
 // Migrations (SPEC 7.5, 8.2): the schema agent sends structured steps, Go
@@ -1272,6 +1273,9 @@ func isColumn(e, c string) bool {
 	return strings.EqualFold(e, c) || strings.EqualFold(e, quote(c))
 }
 
+// isNull reports whether the expression e is just NULL.
+func isNull(e string) bool { return strings.EqualFold(strings.TrimSpace(e), "NULL") }
+
 // mappedFrom returns the old column that the expression e is, if it is
 // just one.
 func mappedFrom(e string, old []Column) (string, bool) {
@@ -1367,7 +1371,9 @@ func (p *ProjectDB) Migrate(ctx context.Context, src id.Source, m Migration, o M
 	if p.migratePlanned != nil {
 		p.migratePlanned()
 	}
+	asked := ctx
 	out, err := doConn(ctx, p.DB, limit.Interactive, func(ctx context.Context, c *sql.Conn) (MigrationReport, error) {
+		ctx = carryOutside(ctx, asked)
 		// The snapshot is taken while the migration holds the writer, so
 		// no write lands between it and the migration.
 		if len(rep.Destructive) > 0 && !o.Try {
@@ -1600,16 +1606,20 @@ func (p *ProjectDB) migrateOn(ctx context.Context, c *sql.Conn, src id.Source, s
 	}
 	defer c.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
 	out := rep
+	outside := false // a table the steps name or read is marked
 	_, err := inTx(ctx, c, func(tx *sql.Tx) (struct{}, error) {
 		out = rep
+		outside = sqlworker.Outside(ctx, tx, namedTables(steps))
 		out.Steps = slices.Clone(rep.Steps)
 		if planned != nil {
 			if err := replan(ctx, tx, steps, &out, planned, commit); err != nil {
 				return struct{}{}, err
 			}
 		}
-		r := &run{ctx: ctx, c: c, tx: tx, rep: &out, marks: map[string]bool{}, written: map[string]bool{}, made: map[string]bool{}}
-		if err := r.all(src, steps, m, p.dependentKinds()); err != nil {
+		r := &run{ctx: ctx, c: c, tx: tx, src: src, rep: &out, marks: map[string]bool{}, written: map[string]bool{}, made: map[string]bool{}}
+		err := r.all(src, steps, m, p.dependentKinds())
+		outside = outside || r.outside
+		if err != nil {
 			return struct{}{}, err
 		}
 		if !commit {
@@ -1619,6 +1629,11 @@ func (p *ProjectDB) migrateOn(ctx context.Context, c *sql.Conn, src id.Source, s
 	})
 	if errors.Is(err, errTried) {
 		err = nil
+	}
+	if err != nil && outside {
+		// What went well is told in counts; a problem can quote a row, such
+		// as the values of duplicates.
+		readsOf(ctx).NoteOutside()
 	}
 	var me *MigrationError
 	if errors.As(err, &me) {
@@ -1636,12 +1651,36 @@ type run struct {
 	ctx     context.Context
 	c       *sql.Conn
 	tx      *sql.Tx
+	src     id.Source
 	rep     *MigrationReport
 	cur     *StepReport
 	marks   map[string]bool   // tables changed, by name: true if it stands in the way of undo
 	written map[string]bool   // tables data steps wrote, by name
 	made    map[string]bool   // tables create_table and rebuilds made, by name
 	touched map[string]string // tables the steps named, by lower-case name: the last step's path, for match keys
+	outside bool              // a step's SQL read a marked table (see outside.go)
+}
+
+// wrote marks t when the migration's own values come from outside, such as
+// rows an MCP client gives or an agent copied from a page.
+func (r *run) wrote(t string) error {
+	if !Outside(r.ctx) {
+		return nil
+	}
+	return markOutside(r.tx, r.src, t)
+}
+
+// namedTables are the tables the steps name.
+func namedTables(steps []*step) []string {
+	var out []string
+	for _, s := range steps {
+		for _, n := range []string{s.table, s.from, s.to} {
+			if n != "" && !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 // freeName is base, or base with a number, whichever no table, index,
@@ -1962,9 +2001,14 @@ func (r *run) step(s *step) error {
 			return err
 		}
 		r.mark(t, false)
+		if s.value != "" && !isNull(s.value) || s.col.dflt != "" {
+			if err := r.wrote(t); err != nil {
+				return err
+			}
+		}
 		// NULL leaves the rows as ALTER TABLE made them.
-		if s.value != "" && !strings.EqualFold(strings.TrimSpace(s.value), "NULL") {
-			n, err := r.guarded("value", "SELECT ("+s.value+"\n) FROM "+quote(t),
+		if s.value != "" && !isNull(s.value) {
+			n, err := r.guarded(t, "value", "SELECT ("+s.value+"\n) FROM "+quote(t),
 				"UPDATE "+quote(t)+" SET "+quote(s.col.name)+" = ("+s.value+"\n)", r.rows(t))
 			if err != nil {
 				return err
@@ -2046,6 +2090,9 @@ func (r *run) step(s *step) error {
 			return err
 		}
 		if err := setMatchOn(r.ctx, r.tx, t, nil); err != nil {
+			return err
+		}
+		if err := dropOutside(r.tx, t); err != nil {
 			return err
 		}
 		r.mark(t, true)
@@ -2199,7 +2246,7 @@ func (r *run) insertRows(s *step) error {
 	r.cur.Rows = int64(len(rows))
 	r.mark(t, true)
 	r.written[t] = true
-	return nil
+	return r.wrote(t)
 }
 
 // copyDeadline bounds a copy that the planner expects to read rows rows:
@@ -2223,7 +2270,7 @@ func (r *run) explainChecks(field, from string, cols []columnDef) error {
 		if field == "columns" {
 			at = fmt.Sprintf("columns[%d].check", i)
 		}
-		if err := sqlguard.New().Explain(r.ctx, r.c, "SELECT ("+c.check+"\n) FROM "+from); err != nil {
+		if _, err := sqlguard.New().Explain(r.ctx, r.c, "SELECT ("+c.check+"\n) FROM "+from); err != nil {
 			var re *sqlguard.RejectError
 			if errors.As(err, &re) {
 				return problem(at, "the expression was refused: %s", re.Reason)
@@ -2237,13 +2284,20 @@ func (r *run) explainChecks(field, from string, cols []columnDef) error {
 // guarded runs an INSERT whose rows come from agent SQL on the writer,
 // with the SQL guard's layer 2 on the query first. Values and records are
 // capped at sqlguard.MaxLength, as on a reader, and the statement at a
-// deadline (copyDeadline).
-func (r *run) guarded(field, query, insert string, rows int64) (int64, error) {
-	if err := sqlguard.New().Explain(r.ctx, r.c, query); err != nil {
+// deadline (copyDeadline). into is the table that gets the rows, by the
+// name it has after the step; it gets the marks of the tables the query
+// reads.
+func (r *run) guarded(into, field, query, insert string, rows int64) (int64, error) {
+	read, err := sqlguard.New().Explain(r.ctx, r.c, query)
+	if err != nil {
 		var re *sqlguard.RejectError
 		if errors.As(err, &re) {
 			return 0, problem(field, "the query was refused: %s", re.Error())
 		}
+		return 0, err
+	}
+	r.outside = r.outside || sqlworker.Outside(r.ctx, r.tx, read)
+	if err := copyOutside(r.tx, r.src, read, into); err != nil {
 		return 0, err
 	}
 	old, err := sqlite.Limit(r.c, limitLength, sqlguard.MaxLength)
@@ -2283,7 +2337,7 @@ func (r *run) copyData(s *step) error {
 	if err != nil {
 		return problem("from", "the query was refused: %s", err.Error())
 	}
-	n, err := r.guarded("from", s.query,
+	n, err := r.guarded(t, "from", s.query,
 		fmt.Sprintf("INSERT OR ABORT INTO %s (%s) SELECT * FROM (%s\n)", quote(t), strings.Join(quoteAll(cols), ", "), body),
 		s.est)
 	if err != nil {
@@ -2298,7 +2352,7 @@ func (r *run) copyData(s *step) error {
 	}
 	r.mark(t, true)
 	r.written[t] = true
-	return nil
+	return r.wrote(t)
 }
 
 // rows is a table's row count, for a deadline; 0 if it can't be told.
@@ -2611,6 +2665,9 @@ func (r *run) renameTable(t, to string) error {
 	if err := renameMatchTable(r.ctx, r.tx, t, to); err != nil {
 		return err
 	}
+	if err := renameOutside(r.tx, t, to); err != nil {
+		return err
+	}
 	r.mark(t, true)
 	r.mark(to, true)
 	for _, m := range []map[string]bool{r.written, r.made} {
@@ -2664,13 +2721,18 @@ func (r *run) rebuild(t string, d *tableDef, mapping map[string]string) error {
 		return err
 	}
 	var into, from []string
+	values := false // the step gives the rows values of its own
 	for _, c := range d.cols {
 		switch e := mapping[c.name]; {
 		case e != "":
 			into, from = append(into, c.name), append(from, "("+e+"\n)")
+			_, copied := mappedFrom(e, old.Columns)
+			values = values || !copied && !isNull(e)
 		default:
 			if oc, ok := old.Column(c.name); ok {
 				into, from = append(into, c.name), append(from, quote(oc.Name))
+			} else {
+				values = values || c.dflt != ""
 			}
 		}
 	}
@@ -2681,7 +2743,7 @@ func (r *run) rebuild(t string, d *tableDef, mapping map[string]string) error {
 	}
 	if len(into) > 0 {
 		query := "SELECT " + strings.Join(from, ", ") + " FROM " + quote(t)
-		n, err := r.guarded("mapping", query,
+		n, err := r.guarded(t, "mapping", query,
 			fmt.Sprintf("INSERT OR ABORT INTO %s (%s) %s", quote(tmp), strings.Join(quoteAll(into), ", "), query),
 			r.rows(t))
 		if err != nil {
@@ -2775,6 +2837,9 @@ func (r *run) rebuild(t string, d *tableDef, mapping map[string]string) error {
 	r.mark(t, true)
 	r.made[t] = true
 	r.written[t] = true
+	if values {
+		return r.wrote(t)
+	}
 	return nil
 }
 

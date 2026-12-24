@@ -108,7 +108,12 @@ func (p *ProjectDB) guardedRequest(ctx context.Context, req sqlworker.Request) (
 	}
 	req.Max = max(req.Max, 1)
 	d := req.Timeout
+	reads := readsOf(ctx)
+	req.Origin = reads != nil // only what asks pays for the lookup
 	r, err := p.workers.Query(ctx, req)
+	if r.Outside {
+		reads.NoteOutside()
+	}
 	switch {
 	case errors.Is(err, sqlworker.ErrClosed):
 		return Rows{}, ErrClosed

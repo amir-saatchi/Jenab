@@ -902,6 +902,9 @@ func canonNumber(s string) string {
 // project.
 func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name string, m map[string]json.RawMessage) mcpserver.ToolResult {
 	p := env.Project
+	// What another app writes comes from outside the project: its tables
+	// are marked, as rows from a web page are (TASK-093).
+	ctx = store.WithOutside(ctx)
 	key := callKey(p.ID, client, name, m)
 	if res, ok := s.waits.done(key); ok {
 		return res
@@ -941,7 +944,7 @@ func (s *MCPService) write(ctx context.Context, env *tool.Env, client, name stri
 		pr.card.Ask = fmt.Sprintf("Write the rows of this %s call in %s? Rows it names changed while it ran, so it adds or updates whatever is missing when it runs, as the call says.",
 			name, env.Project.Name)
 	}
-	run := func(ctx context.Context) mcpserver.ToolResult { return result(pr.run(ctx)) }
+	run := func(ctx context.Context) mcpserver.ToolResult { return result(pr.run(store.WithOutside(ctx))) }
 	if pr.noop {
 		// A memory edit or a config save that changes nothing. Both carry
 		// the revision they read, which the write checks in its own

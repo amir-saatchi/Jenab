@@ -336,6 +336,11 @@ func (p *ProjectDB) chunksWhile(ctx context.Context, pr limit.Priority, src id.S
 			}
 			l.res.Change = c.id
 			tables = entryTables(rows)
+			// A delete brings no values, not even to the rows a foreign key
+			// sets to null.
+			if err == nil && op != "delete" && Outside(ctx) {
+				err = markRows(tx, src, rows)
+			}
 			return l.res, err
 		}, func(WriteResult) { p.tablesChanged(tables) })
 		if err != nil {

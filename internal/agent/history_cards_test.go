@@ -118,6 +118,7 @@ type oldTurn struct {
 	user, tool, result, answer string
 	args                       map[string]any
 	mark                       bool
+	rows                       bool // the call read saved rows from outside
 }
 
 // filler is an earlier turn whose words every filler turn has.
@@ -157,7 +158,7 @@ func seedChat(h *harness, c id.Chat, turns []oldTurn) {
 				cid := fmt.Sprintf("old-%d", n)
 				ms = append(ms,
 					chat.Message{Chat: c, Turn: n, Role: chat.RoleAssistant, Parts: []chat.Part{{Kind: chat.PartToolCall, ToolCall: &chat.ToolCall{ID: cid, Name: o.tool, Args: raw}}}},
-					chat.Message{Chat: c, Turn: n, Role: chat.RoleTool, Parts: []chat.Part{{Kind: chat.PartToolResult, ToolResult: &chat.ToolResult{CallID: cid, Text: o.result}}}})
+					chat.Message{Chat: c, Turn: n, Role: chat.RoleTool, Parts: []chat.Part{{Kind: chat.PartToolResult, ToolResult: &chat.ToolResult{CallID: cid, Text: o.result, Outside: o.rows}}}})
 			}
 			ms = append(ms, chat.Message{Chat: c, Turn: n, Role: chat.RoleAssistant, Parts: text(o.answer)})
 			for _, m := range ms {

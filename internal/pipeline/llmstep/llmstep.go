@@ -45,10 +45,10 @@ func Register(cat *view.Catalog, models Models) error {
 		return fmt.Errorf("llmstep: no models")
 	}
 	s := &steps{models: models}
-	if err := pipeline.Register(cat, "llm.select", pipeline.Step{Run: s.choose}); err != nil {
+	if err := pipeline.Register(cat, "llm.select", pipeline.Step{Run: s.choose, Inside: true}); err != nil {
 		return err
 	}
-	return pipeline.Register(cat, "llm.extract", pipeline.Step{Run: s.extract})
+	return pipeline.Register(cat, "llm.extract", pipeline.Step{Run: s.extract, Inside: true})
 }
 
 type steps struct {

@@ -93,6 +93,10 @@ type ToolResult struct {
 	Text    string `json:"text"`
 	Ref     string `json:"ref,omitempty"`
 	IsError bool   `json:"is_error,omitempty"` // also "cancelled by user" after Stop (8.3)
+	// Outside: the call read rows of a table that holds data from outside
+	// the project, as a page a pipeline saved. The model doesn't get it; the
+	// approval level Auto asks because of it (8.8, TASK-093).
+	Outside bool `json:"outside,omitempty"`
 	// Series and Stub: once a newer result of the same series is in a
 	// request, this one is sent as Stub, such as an older desktop
 	// snapshot (8.10).
@@ -139,8 +143,10 @@ const (
 	NoticeMemoryRefreshed NoticeKind = "memory_refreshed"
 	// NoticeCardOutside marks a turn whose history cards (3.6) show a turn
 	// that read outside data: the turn counts as having read it too (8.8),
-	// after a restart as well. It is not shown, and the model never reads
-	// it.
+	// after a restart as well. Target is "rows" when it was read only from
+	// the project's tables (ToolResult.Outside). A turn that first read a
+	// notice from before it with Outside has it too, with "rows".
+	// It is not shown, and the model never reads it.
 	NoticeCardOutside NoticeKind = "card_outside"
 	// NoticeRewound tells the model, in the last turn kept, that the user
 	// took the later turns out of the chat and which of their changes to
@@ -200,6 +206,11 @@ type Notice struct {
 	// came from a chat that read web pages (3.3, 3.5). The model doesn't
 	// get it.
 	Note string `json:"note,omitempty"`
+	// Outside: a run_finished notice whose error can quote data from
+	// outside the project, or a page_opened one with a filter value picked
+	// from it. Approvals treat it as ToolResult.Outside
+	// (TASK-093).
+	Outside bool `json:"outside,omitempty"`
 }
 
 // Approval is an approval card (SPEC 8.8). Kind and Target name what is

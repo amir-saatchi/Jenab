@@ -107,8 +107,11 @@ type run struct {
 	stopOnClose func() bool
 	unreport    func()
 	done        chan struct{}
-	seq         int  // step rows written
-	logged      bool // the run's row was written (or tried)
+	seq         int // step rows written
+	// outside: the run has values from outside the project, so what it
+	// writes marks its tables (Step.Inside, Request.Outside).
+	outside atomic.Bool
+	logged  bool // the run's row was written (or tried)
 
 	mu           sync.Mutex
 	state        string // queued, running, or how it ended
@@ -771,9 +774,21 @@ func (ru *run) try(sctx context.Context, rt Step, in *Input, writes bool) tryRes
 		wctx = store.WithWriteGuard(wctx, store.SchemaGuard(ru.schema))
 	}
 	wctx = store.WithCommitHook(wctx, func() { wrote.Store(true) })
+	if !rt.Inside {
+		ru.outside.Store(true)
+	}
+	if ru.outside.Load() {
+		wctx = store.WithOutside(wctx)
+	}
+	wctx, reads := store.WatchReads(wctx)
 	resc := make(chan tryResult, 1)
 	go func() {
 		out, err := call(wctx, rt, in)
+		if reads.Outside() {
+			// Before the result is out: a later step has its values, and an
+			// error's text can quote a row.
+			ru.outside.Store(true)
+		}
 		resc <- tryResult{out: out, err: err}
 	}()
 	ended := func(res tryResult) tryResult {
@@ -951,7 +966,7 @@ func (ru *run) status() Status {
 	defer ru.mu.Unlock()
 	return Status{Project: ru.proj.ID, Run: ru.id, Pipeline: ru.pl.ID, Trigger: ru.trigger, StartedBy: ru.src, State: ru.state,
 		Step: ru.stepID, StepN: ru.stepN, Steps: len(ru.pl.Steps), QueuedAt: ru.queuedAt, StartedAt: ru.startedAt,
-		FinishedAt: ru.finishedAt, Error: ru.errText, Tokens: ru.tokens}
+		FinishedAt: ru.finishedAt, Error: ru.errText, Tokens: ru.tokens, Outside: ru.outside.Load()}
 }
 
 // Status is the run as project.Reporter: the runtime panel's line (8.4).

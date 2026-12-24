@@ -212,7 +212,7 @@ func (r *runner) findCards(ctx context.Context, t *turn, ms []chat.Message) {
 	}
 	var b strings.Builder
 	var shown []int
-	outside := false
+	web, rows := false, false
 	for _, n := range PickCards(scores, w.start) {
 		if w.shows(n) {
 			continue
@@ -235,7 +235,8 @@ func (r *runner) findCards(ctx context.Context, t *turn, ms []chat.Message) {
 		}
 		b.WriteString(historyCard(t.ch.ID, n, old, room))
 		shown = append(shown, n)
-		outside = outside || r.o.untrustedTurn(old) > 0
+		w, rs := outsideTurns(r.o.d.Tools, old)
+		web, rows = web || w > 0, rows || rs > 0
 	}
 	if b.Len() == 0 {
 		return
@@ -245,10 +246,15 @@ func (r *runner) findCards(ctx context.Context, t *turn, ms []chat.Message) {
 		w.carded = map[int][]int{}
 	}
 	w.carded[t.n] = shown
-	if outside {
-		r.readOutside(t.n)
-		text := fmt.Sprintf("[turn %d's history cards show turns that read outside data]", t.n)
-		if err := r.notice(ctx, t, chat.NoticeCardOutside, text); err != nil {
+	if web || rows {
+		n := chat.Notice{Kind: chat.NoticeCardOutside, Text: fmt.Sprintf("[turn %d's history cards show turns that read outside data]", t.n)}
+		if web {
+			r.readOutside(t.n)
+		} else {
+			r.readRows(t.n)
+			n.Target = cardRows
+		}
+		if err := r.writeNotice(ctx, t, n); err != nil {
 			r.o.d.Log.Warn("agent: the mark of history cards with outside data", "project", r.cs.key.p, "chat", r.cs.key.c, "turn", t.n, "err", err)
 		}
 	}
@@ -277,6 +283,10 @@ func (r *runner) undone(ctx context.Context, ch id.Chat, n int) (bool, error) {
 	s, err := turnState(ctx, r.p, n, srcs)
 	return s.Redo.Changes > 0, err
 }
+
+// cardRows is the Target of the mark when the turns shown read outside
+// data only from the project's tables (chatState.savedRows).
+const cardRows = "rows"
 
 // cardMark reports whether p is history cards' mark of outside data.
 func cardMark(p chat.Part) bool { return p.Notice != nil && p.Notice.Kind == chat.NoticeCardOutside }

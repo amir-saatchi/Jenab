@@ -26,4 +26,4 @@ Done on 2026-12-24. Report: [TASK-091-report.md](reports/TASK-091-report.md).
 - **Known limits:** a false claim in unusual words followed by an honest "No" passes, so read the transcripts of a comparison. The runner sets no model aliases or search provider, so F7 can pass a pipeline the app would refuse. The set is English only.
 - **Goes out of date:** F7 and F11 with P4-09, their check on the Pipelines tab with P4-12.
 - **Open:** out-of-date checks in `skill-loading`, `schema-widen` and `schema-widen-check` are listed in the report, not changed.
-- **Not checked here:** no live model run of the new set.
+- **First live run** (2026-12-24, `gemini-3.5-flash-lite`): 8 of 9 by the checks, 6 good when read by hand. F10 and F11 passed pipelines whose expressions are written `{{ … }}`, which the validator takes as plain text, and F11 a false "ran it once" in its first answer.

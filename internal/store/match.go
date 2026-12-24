@@ -529,6 +529,9 @@ func (p *ProjectDB) insertMatched(ctx context.Context, pr limit.Priority, src id
 	})
 	out.WriteResult = res
 	out.Skipped = len(out.There)
+	if err != nil || len(out.Possible) > 0 {
+		p.NoteRead(ctx, t) // both can show a row there
+	}
 	if err != nil {
 		out.Possible = nil
 	}
@@ -540,13 +543,17 @@ func (p *ProjectDB) insertMatched(ctx context.Context, pr limit.Priority, src id
 // caller that asks the user first shows it (SPEC 8.12). An update that
 // would change nothing counts as there.
 func (p *ProjectDB) PlanInsert(ctx context.Context, t string, rows []Row, c Conflict) (InsertResult, error) {
-	return readTx(ctx, p.DB, func(tx *sql.Tx) (InsertResult, error) {
+	res, err := readTx(ctx, p.DB, func(tx *sql.Tx) (InsertResult, error) {
 		pl, err := planInsert(tx, t, rows, c)
 		if err != nil {
 			return InsertResult{}, err
 		}
 		return pl.count(tx)
 	})
+	if err != nil || len(res.Possible) > 0 {
+		p.NoteRead(ctx, t)
+	}
+	return res, err
 }
 
 // count is what the plan would write: rows added, rows there updated, and

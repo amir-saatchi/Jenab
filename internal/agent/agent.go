@@ -229,9 +229,15 @@ type chatState struct {
 	// that started the turn, so Auto asks where the rules say so (8.8).
 	// A message that joins the turn leaves it set.
 	untrusted bool
-	// outside is the newest turn with outside data in its results. While
-	// that turn is in the window, until the cut that drops it, an agent's
-	// memory edit has a chip that notes it (3.3).
+	// savedRows: since that message the chat read rows of a table that
+	// holds outside data (store.WatchReads, TASK-093). Auto asks as with
+	// untrusted, and the user's next turn clears both; open_page may still
+	// dock its page.
+	savedRows bool
+	// outside is the newest turn with outside data in its results, from a
+	// page, a file or MCP, or from saved rows. While that turn is in the
+	// window, until the cut that drops it, an agent's memory edit has a
+	// chip that notes it (3.3), and the tables its calls write are marked.
 	outside  int
 	failed   bool   // the last turn stopped on an error; Retry continues it
 	doing    string // what a tool call shows in the status, such as a long migration (7.5)
@@ -352,7 +358,7 @@ func (o *Orchestrator) Send(ctx context.Context, p id.Project, c id.Chat, m User
 	}
 	cs.lastUser = msg.ID
 	if !join {
-		cs.untrusted = false // only a new turn clears the mark (8.8)
+		cs.untrusted, cs.savedRows = false, false // only a new turn clears the marks (8.8)
 	}
 	if w := cs.waiting; w != nil {
 		a := Answer{Message: w.w.Message, Index: w.w.Index, Note: strings.TrimSpace(m.Text)}
@@ -505,7 +511,7 @@ func (o *Orchestrator) empty(ctx context.Context, p id.Project, c id.Chat, fn fu
 		return err
 	}
 	cs.clears++
-	cs.loaded, cs.turn, cs.lastUser, cs.failed, cs.untrusted, cs.outside, cs.retry, cs.win = true, 0, "", false, false, 0, nil, window{}
+	cs.loaded, cs.turn, cs.lastUser, cs.failed, cs.untrusted, cs.savedRows, cs.outside, cs.retry, cs.win = true, 0, "", false, false, false, 0, nil, window{}
 	o.publishStatus(cs)
 	return nil
 }
@@ -704,7 +710,7 @@ func (o *Orchestrator) load(ctx context.Context, cs *chatState, p *project.Proje
 	if err != nil {
 		return err
 	}
-	failed, outside := false, 0
+	failed, web, rows := false, 0, 0
 	if turn > 0 {
 		ms, _, err := p.Chats.Messages(ctx, cs.key.c, max(1, turn-o.d.Settings().Context.HistoryMinTurns), turn)
 		if err != nil {
@@ -719,25 +725,37 @@ func (o *Orchestrator) load(ctx context.Context, cs *chatState, p *project.Proje
 			failed = last.Notice != nil && last.Notice.Kind == chat.NoticeTurnFailed
 			break
 		}
-		outside = o.untrustedTurn(ms)
+		web, rows = outsideTurns(o.d.Tools, ms)
 	}
-	cs.turn, cs.failed, cs.untrusted, cs.outside, cs.loaded = turn, failed, outside > 0 && outside == turn, outside, true
+	cs.turn, cs.failed, cs.loaded = turn, failed, true
+	cs.untrusted, cs.savedRows, cs.outside = web > 0 && web == turn, rows > 0 && rows == turn, max(web, rows)
 	cs.bumpSeq(seq)
 	return nil
 }
 
-// untrustedTurn is the newest turn in ms with a result of a tool with the
-// Untrusted effect, or with history cards that show such a turn (3.6), or
-// 0. Only a new turn clears Auto's mark, so a message that joined the turn
-// doesn't (8.8). A tool no longer known counts as untrusted.
-func (o *Orchestrator) untrustedTurn(ms []chat.Message) int {
+// outsideTurns are the newest turns in ms with outside data: web is the
+// one with a result of a tool with the Untrusted effect, rows the one with
+// a result that read saved rows from outside (ToolResult.Outside) or a
+// notice with outside data (Notice.Outside); the turn that first read a
+// notice from before it has a mark (readNotices). History cards that show
+// such a turn count as it does (3.6). 0 is none. Only a new turn clears
+// Auto's marks, so a message that joined the turn doesn't (8.8). A tool no
+// longer known counts as untrusted.
+func outsideTurns(tools *tool.Registry, ms []chat.Message) (web, rows int) {
 	names := map[string]string{} // tool call ID to tool name
-	newest := 0
 	for _, m := range ms {
 		switch m.Role {
 		case chat.RoleUser:
-			if slices.ContainsFunc(m.Parts, cardMark) {
-				newest = max(newest, m.Turn)
+			for _, p := range m.Parts {
+				switch {
+				case outsideNotice(p):
+					rows = max(rows, m.Turn)
+				case !cardMark(p):
+				case p.Notice.Target == cardRows:
+					rows = max(rows, m.Turn)
+				default:
+					web = max(web, m.Turn)
+				}
 			}
 		case chat.RoleAssistant:
 			for _, p := range m.Parts {
@@ -750,13 +768,16 @@ func (o *Orchestrator) untrustedTurn(ms []chat.Message) int {
 				if p.ToolResult == nil {
 					continue
 				}
-				if tl, ok := o.d.Tools.Get(names[p.ToolResult.CallID]); !ok || tl.Spec().Effects&tool.Untrusted != 0 {
-					newest = max(newest, m.Turn)
+				if tl, ok := tools.Get(names[p.ToolResult.CallID]); !ok || tl.Spec().Effects&tool.Untrusted != 0 {
+					web = max(web, m.Turn)
+				}
+				if p.ToolResult.Outside {
+					rows = max(rows, m.Turn)
 				}
 			}
 		}
 	}
-	return newest
+	return web, rows
 }
 
 // aside reports whether a notice of kind doesn't say how its turn ended: it

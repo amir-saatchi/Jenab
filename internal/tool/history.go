@@ -41,7 +41,8 @@ func searchHistory() Tool {
 			"required": ["query"],
 			"additionalProperties": false
 		}`),
-		Effects: ReadsDB,
+		// Its snippets can hold page text, from other chats too.
+		Effects: ReadsDB | Untrusted,
 		When:    WhenHistory,
 	}, func(ctx context.Context, env *Env, a searchHistoryArgs) (Result, error) {
 		req := store.SearchReq{Query: a.Query, Substring: a.Substring, Limit: a.Limit}

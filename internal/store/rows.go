@@ -1021,7 +1021,7 @@ func (p *ProjectDB) UpdateWhere(ctx context.Context, pr limit.Priority, src id.S
 		}
 	}
 	var after []any // the key values of the last row updated
-	return p.chunksWhile(ctx, pr, src, "update", true, func(tx *sql.Tx, i int, l *chunkLog) (bool, error) {
+	res, err := p.chunksWhile(ctx, pr, src, "update", true, func(tx *sql.Tx, i int, l *chunkLog) (bool, error) {
 		tab, err := loadTable(tx, u.Table)
 		if err != nil {
 			return false, err
@@ -1097,6 +1097,10 @@ func (p *ProjectDB) UpdateWhere(ctx context.Context, pr limit.Priority, src id.S
 		}
 		return len(keys) == chunkSize, nil
 	})
+	if err != nil {
+		p.NoteRead(ctx) // the condition can read any table, and an error quote it
+	}
+	return res, err
 }
 
 // Delete removes the rows of table t with the given primary keys: one

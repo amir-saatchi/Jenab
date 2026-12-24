@@ -27,7 +27,7 @@ const (
 // Note (3.3, 3.5). Memory edits don't ask at Standard and Auto; the line
 // lets the user notice where an edit came from without deciding anything.
 const (
-	noteUntrusted = "From a chat that read web pages, files or MCP results"
+	noteUntrusted = "From a chat that read web pages, files, MCP results or saved web data"
 	noteUserWrote = "Changed a section you wrote"
 )
 

@@ -247,6 +247,11 @@ func (p *Pool) start(ctx context.Context) (*worker, error) {
 	p.mu.Unlock()
 	w.kill(whyBroken)
 	<-w.exited
+	// Why the worker couldn't open the file is no error of the query that
+	// waits for it, so only its text goes on: see IsSQLite.
+	if IsSQLite(err) {
+		return nil, fmt.Errorf("sqlworker: start a worker: %v", err)
+	}
 	return nil, fmt.Errorf("sqlworker: start a worker: %w", err)
 }
 

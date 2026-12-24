@@ -20,8 +20,8 @@ import (
 // side reads a frame over maxFrame, so a worker that misbehaves can't make
 // the app allocate more.
 //
-//	request:  max, prepare, query, args (name, value)…
-//	response: 0, columns, rows, total, flags, sources (table, column)… | 1, layer, reason, pos, line, col | 2, code, message
+//	request:  max, flags, query, args (name, value)…
+//	response: 0, columns, rows, total, flags, sources (table, column)… | 1, layer, reason, pos, line, col | 2, code, message, flags
 //
 // Numbers are uvarints, strings and blobs a uvarint length and the bytes,
 // and a value a tag and its data.
@@ -50,7 +50,24 @@ const (
 	flagCut byte = 1 << iota
 	flagCapped
 	flagFull
+	flagOutside
 )
+
+// A request's flags.
+const (
+	askPrepare byte = 1 << iota
+	askOrigin
+)
+
+// flags sets each bit of set that is on.
+func flags(set map[byte]bool) (f byte) {
+	for b, on := range set {
+		if on {
+			f |= b
+		}
+	}
+	return f
+}
 
 func readFrame(r *bufio.Reader) ([]byte, error) {
 	var h [4]byte
@@ -238,7 +255,7 @@ func (d *dec) value() any {
 func encodeRequest(r Request) ([]byte, error) {
 	e := newEnc()
 	e.uvarint(uint64(max(r.Max, 1)))
-	e.byte(boolByte(r.Prepare))
+	e.byte(flags(map[byte]bool{askPrepare: r.Prepare, askOrigin: r.Origin}))
 	e.str(r.Query)
 	e.uvarint(uint64(len(r.Args)))
 	for i, a := range r.Args {
@@ -272,7 +289,9 @@ func encodeRequest(r Request) ([]byte, error) {
 
 func decodeRequest(b []byte) (Request, error) {
 	d := &dec{b: b}
-	r := Request{Max: int(min(d.uvarint(), math.MaxInt32)), Prepare: d.byte() == 1}
+	r := Request{Max: int(min(d.uvarint(), math.MaxInt32))}
+	f := d.byte()
+	r.Prepare, r.Origin = f&askPrepare != 0, f&askOrigin != 0
 	r.Query = d.str()
 	n := d.count()
 	for range n {
@@ -304,6 +323,7 @@ func encodeResponse(r Result, err error) []byte {
 		e.byte(respError)
 		e.uvarint(uint64(errorCode(err)))
 		e.str(err.Error())
+		e.byte(flags(map[byte]bool{flagOutside: r.Outside}))
 	default:
 		e.byte(respRows)
 		e.uvarint(uint64(len(r.Columns)))
@@ -319,16 +339,7 @@ func encodeResponse(r Result, err error) []byte {
 			}
 		}
 		e.uvarint(uint64(r.Total))
-		var f byte
-		for _, x := range []struct {
-			on bool
-			f  byte
-		}{{r.Cut, flagCut}, {r.Capped, flagCapped}, {r.Full, flagFull}} {
-			if x.on {
-				f |= x.f
-			}
-		}
-		e.byte(f)
+		e.byte(flags(map[byte]bool{flagCut: r.Cut, flagCapped: r.Capped, flagFull: r.Full, flagOutside: r.Outside}))
 		e.uvarint(uint64(len(r.Sources)))
 		for _, s := range r.Sources {
 			e.str(s.Table)
@@ -359,10 +370,21 @@ func (e *workerError) Error() string { return e.msg }
 // IsSQLite reports whether err is an error the worker sent back for a
 // query, other than a refusal: SQLite's own, such as a column that doesn't
 // exist, or the driver's, such as an argument it can't bind. The query's
-// author can fix either.
+// author can fix either. Why a worker didn't start is none: no query has
+// run then.
 func IsSQLite(err error) bool {
 	var we *workerError
 	return errors.As(err, &we)
+}
+
+// IsQueryFault reports whether err is SQLite's plain error for a query,
+// such as a syntax error or a table that doesn't exist: the query itself is
+// wrong, and fails the same way each time. SQLite's other errors, such as a
+// locked file, a failed read or no memory, and the driver's own say
+// nothing about the query.
+func IsQueryFault(err error) bool {
+	var we *workerError
+	return errors.As(err, &we) && we.code&0xff == sqliteError
 }
 
 func boolByte(b bool) byte {
@@ -385,6 +407,7 @@ func decodeResponse(b []byte) (Result, error) {
 		return r, re
 	case respError:
 		we := &workerError{code: int(d.uvarint()), msg: d.str()}
+		r.Outside = d.byte()&flagOutside != 0
 		if d.err != nil {
 			return r, d.err
 		}
@@ -430,7 +453,7 @@ func decodeResponse(b []byte) (Result, error) {
 	}
 	r.Total = int(min(d.uvarint(), math.MaxInt32))
 	f := d.byte()
-	r.Cut, r.Capped, r.Full = f&flagCut != 0, f&flagCapped != 0, f&flagFull != 0
+	r.Cut, r.Capped, r.Full, r.Outside = f&flagCut != 0, f&flagCapped != 0, f&flagFull != 0, f&flagOutside != 0
 	// Sources come one for each column, or not at all.
 	if ns := d.count(); ns > 0 {
 		if ns != nc {
