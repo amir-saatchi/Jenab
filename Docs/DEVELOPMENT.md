@@ -49,7 +49,8 @@ go tool mygo build
 - The commit and the "modified" flag come from Go's build info (`vcs.revision`, shortened to 7, and `vcs.modified`). `go build` and `go tool mygo build` stamp them in a git checkout. `go test` builds carry no VCS info, so there the commit is empty.
 - `-ldflags -X github.com/amir-saatchi/jenab/internal/version.number=…` (and `.commit`, `.modified`) still override them, e.g. through `MYGO_LDFLAGS`.
 - `go test ./internal/version` checks that the version is a semantic version, that `mygo.json`'s identifier matches `internal/appinfo`, and that its publisher is the app's name.
-- To bump the version, edit `version` in `mygo.json`, then tag the release commit `vX.Y.Z`.
+- Raise the patch number in `mygo.json` for every app build that is handed over (`0.1.1-dev`, then `0.1.2-dev`), and commit it before building, so each build has its own version. A release also gets the tag `vX.Y.Z` on its commit.
+- A `.syso` file in `cmd/desktop` replaces MyGo's icon, manifest and version info, so Windows would show that file's version. There should be none.
 
 ## Tests
 
