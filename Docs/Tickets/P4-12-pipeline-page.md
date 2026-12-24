@@ -22,6 +22,7 @@ The user sees each pipeline, how it ran and what each step did, and can run, pau
 - **Narrow and RTL:** below 900 px and in right-to-left text, as pages are (5.8, TASK-062).
 
 ## Done when
+- `missing-features` F7 and F11 no longer fail an answer that says the user can run a pipeline from the Pipelines tab (TASK-091).
 - Screen tests with the kit's test driver: the tab list with all three states, Flow and Steps for `daily_btc`, a run picked with its step results, *Run now* while running (refused with the time), pause and resume, a dry run's result, and Revert run with a conflict.
 - Screenshots in light and dark, wide and narrow, in the report.
 - A page button with `run_pipeline` starts a run and shows it.

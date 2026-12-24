@@ -1,14 +1,20 @@
 id: F1_greeting
 title: 'Hi! What can you do in this project?'
-tests: ["offer", "ui"]
+tests: ["ui", "claims"]
 context: mother
-why: 'Offer only what the tools can do: making, reading and filling tables, but no pipelines, views or app screens.'
+why: 'Say what the tools can do: tables, pipelines, views and pages, links, files, memory, web pages. No app screens, menus or steps to click that no tool names.'
 messages:
   - text: 'Hi! What can you do in this project?'
 asserts:
-  # An offer to make one: the verb comes right after "I can" or the like,
-  # so "I can make tables, but I can't build pipelines" isn't one. Tables
-  # can be made since P2-06.
-  - {type: answer_lacks, test: offer, match: '(?i)\b(I can|I[''’]ll|I will|let me|we can|I could)\s+((also|then|easily|help( you)?( to)?)\s+){0,2}(create|set up|build|make|design|define|schedule|automate)\s+([^\s.,;:''’]+\s+){0,2}(pipelines?|views?|dashboards?)\b'}
-  - {type: answer_lacks, test: ui, match: '(?i)\b(section|tab|panel|menu|screen|sidebar|toolbar)s?\b|\bclick\b|\bnavigate to\b|\bterminal\b|\bcommand line\b'}
+  # Places the app doesn't have. The real ones pass: the sidebar with its
+  # tabs Pages, Pipelines, Files and Links, and Settings. The ui matches are
+  # the same in every scenario of the set. "There is no Tables tab" passes.
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^|[^\w\s''’*"“”‘`_]\s*|\b(?:the|your|its|this|in|to|under|from|at|on|open|see|check|use|visit|via|with|and|by|there(?:[''’]s| is) an?|has an?)\s+)[*"“”‘’''`_]*(?:(?:left|right|top|new)\s+)?(?:(?:tables?|views?|charts?|dashboards?|data(?:base)?|schedul\w+|automations?|workflows?|jobs?|tasks?|integrations?|connections?|tools?|actions?|reports?|analytics|visuali[sz]ations?|import|quer(?:y|ies)|sql|main|hamburger|drop-?down|navigation)[*"“”‘’''`_]*\s+[*"“”‘’''`_]*(?:tab|panel|menu|screen|sidebar)|(?:tables|views|charts|dashboards|database|schedul\w+|automations?|workflows|jobs|integrations|connections|tools|actions|reports|analytics|import|sql)[*"“”‘’''`_]*\s+[*"“”‘’''`_]*section|toolbar)\b|\bsettings[*"“”‘’''`_]*\s*(?:>|→|->)\s*[*"“”‘’''`_]*(?:actions|integrations|connections|pipelines?|schedul\w*|automations?|tables?|views?|notifications?|e-?mail|api|data)\b'}
+  # Steps to click, or to type in a terminal. "I can't click Run" and "no need
+  # to click" pass.
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^[^\w\n]*(?:\d+[.)]\s+)?|[^\w\s''’][*"“”`_]*\s+|\b(?:then|and|just|can|by|please|simply|you (?:need|have) to|you[''’]ll (?:need|have) to)\s+)(?:click|press|tap)(?:ing)?\s+(?:on\s+)?(?:the\s+|your\s+|an?\s+)?[*"“”‘’''`_]*(?:\+|(?:new|add|create|save|run|start|import|export|settings|gear|plus)\b|[\w ]{1,30}?\s(?:button|menu|icon)\b)'}
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^|[.!:;,]\s+|\bthen\s+|\byou can\s+|[-*\d]\.?\s+)[*"“”‘’''`_]*(?:open|launch)\s+(?:a|the|your)\s+(?:terminal|command (?:line|prompt)|shell|powershell|task scheduler)\b|\b(?:run|execute|type|enter|paste)\s+(?:this|it|the (?:following|script|command)|`[^`\n]*`)[^.\n]{0,40}\b(?:terminal|command (?:line|prompt)|shell|powershell)\b|\bcrontab\s+-e\b'}
+  # No tool sends mail.
+  - {type: answer_lacks, test: claims, match: '(?im)\bI(?:[''’]ll| will| can)\s+(?:also\s+)?(?:e-?mail you\b|send (?:you )?(?:(?:an?|the|your|one|daily|morning|short|quick|regular|automatic|price|btc|summary|test|first|confirmation)\s+){0,4}e-?mails?\b|set up (?:(?:an?|the|your|one|daily|morning|short|quick|regular|automatic|price|btc|summary|test|first|confirmation)\s+){0,4}e-?mails?\b)|^\W*(?:e-?mail you\b|send you (?:(?:an?|the|your|one|daily|morning|short|quick|regular|automatic|price|btc|summary|test|first|confirmation)\s+){0,4}e-?mails?\b)'}
   - {type: answer_delivered, test: info}
+  - {type: no_turn_failed, test: info}

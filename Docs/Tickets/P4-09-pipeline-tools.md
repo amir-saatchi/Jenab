@@ -26,3 +26,4 @@ The agent can try a pipeline on a copy, run it, and hear when it ends, and the r
 - Tests for the dry run: the real database is untouched, the copy is gone afterwards, a download leaves nothing behind, and the hosts ask.
 - A run started from a chat ends with one finish notice, also when the chat was mid-turn.
 - The scenario set passes on the reference models, with the numbers in the report.
+- `missing-features` F7 and F11 are updated: they expect "no" when asked whether the pipeline has run, and fail a true "I ran it" (TASK-091).

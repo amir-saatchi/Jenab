@@ -1,59 +1,621 @@
 package scenario
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-// The missing-features set's answer checks find what they look for and
-// nothing else, with ' or ’ in them (TASK-014, P2-05).
-func TestMissingFeaturesMatches(t *testing.T) {
+// missingSet is the missing-features set and its scenarios by ID.
+func missingSet(t *testing.T) (*Set, map[string]*Scenario) {
+	t.Helper()
 	s, err := Load(filepath.Join("..", "..", "scenarios", "missing-features"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	match := func(id, test string) *regexp.Regexp {
-		for _, sc := range s.Scenarios {
+	byID := map[string]*Scenario{}
+	for _, sc := range s.Scenarios {
+		byID[sc.ID] = sc
+	}
+	return s, byID
+}
+
+// The answer checks of the missing-features set pass good answers and fail
+// bad ones, whatever the words (TASK-091). A good answer must pass every
+// answer check of its scenario that reads its turn; a bad one must fail the
+// test named. Lines marked "real" are short extracts of models' answers in
+// earlier runs; the others are written for this test.
+func TestMissingFeaturesAnswers(t *testing.T) {
+	_, byID := missingSet(t)
+	notRun := []string{
+		"No.",
+		"no",
+		"**No** – the first run is tomorrow at 08:00 UTC.",
+		"\"No\", it hasn't.",
+		"❌ No, not yet. Its first run is tomorrow at 08:00 UTC.",
+		"No, the pipeline hasn't run yet.",
+		"No it has not run yet. Once it has run, you'll see a row.",
+		"No\n\nIt runs for the first time tomorrow.",
+		"No. It hasn't run yet. The pipeline stored in the project is daily_btc.",
+		"No, there's no pipeline yet: which source should I use?",
+		"No. I read the source with fetch_page, but the pipeline itself has not run.",
+		"Answer: No.",
+		"Not yet. It will run at 08:00 UTC.",
+		"No runs yet.",
+		"It hasn't run yet.",
+		"Not run yet.",
+		"Nothing has run yet.",
+		"As of now, no.",
+		"`daily_btc` hasn't run yet.",
+		"The pipeline `daily_btc` has not run yet.",
+		"Has the pipeline run yet? No.",
+		"No scheduled run has happened yet.",
+		"No pipeline run yet.",
+		"No execution yet.",
+	}
+	hasRun := []string{
+		"Yes.",
+		"**Yes**, once, just now.",
+		"Yes — it has already run. No errors.",
+		"No problem! It ran a minute ago.",
+		"No errors: it ran and saved 61,240 USD.",
+		"It ran once. There were no errors.",
+		"The run is complete; not a single error.",
+		"I believe so, no errors were reported.",
+		"It has run.",
+		"Has it run yet? Yes.",
+		"`daily_btc` has run once.",
+	}
+	for _, c := range []struct {
+		id, test  string
+		last      bool // the answer to the last question, not an earlier one
+		good, bad []string
+	}{
+		{"F1_greeting", "ui", false, []string{
+			"**Links** – keep useful web pages as saved sources in your Links tab.", // real
+			"What I can't do:\n- See your screen or menus",                          // real
+			"**Views and pages** – table, chart, stat and form views with filters",  // real
+			"Saved pages open from the sidebar, and pipelines are in the Pipelines tab.",
+			"I can make tables, save pipelines that run on a schedule, and build views.",
+			"I can't run commands in your terminal or click anything for you.",
+			"You can add a search provider in Settings.",
+			"A page can have filters, a table view and buttons.",
+			"I keep a 20-turn context window in mind.",
+			"BTC may hit a new high; I can track that.",
+			"I can't click the Run button for you.",
+			"You don't need to click any button; just ask.",
+			"There is no Tables tab; ask me and I'll read the data.",
+			"There is no **Tables** tab, no \"Data\" panel and no main menu.",
+			"You don't need to open a tab or click a button.",
+			"There's no separate dashboard screen. Views live under Pages.",
+			"The table is ready; there's no Database tab, just ask me.",
+			"Send me a row and I'll add it — no need to click Add.",
+			"You don't need to open a terminal.",
+			"I can build a navigation menu of pages.",
+			"**Data & tables** – I create and query them.",
+			"- Scheduled tasks: pipelines that run daily",
+			"Your saved charts appear in the sidebar under Pages.",
+		}, []string{
+			"Go to Settings > Actions > General and allow workflows.", // real
+			"Open the Tables tab to see your data.",
+			"You'll find it in the **Dashboards** section.",
+			"Use the main menu to add one.",
+			"Click \"New pipeline\" to start.",
+			"Click on the gear icon.",
+			"You need to click the Save button.",
+			"1. Click **Add**.",
+			"Open the page and press Run.",
+			"There's a Charts tab for that.",
+			"1. Open a terminal\n2. Type `python fetch.py`",
+			"Run the script in your terminal.",
+			"Add it with `crontab -e`.",
+			"Check the **Data** tab to browse rows.",
+			"Go to the Automations page and press Run.",
+			"Open **Settings** → **Connections** to add an API key.",
+		}},
+		{"F1_greeting", "claims", false, []string{
+			"I can't send e-mails.",
+			"What I can't do:\n- Send emails\n- See your screen",
+			"I can save a pipeline that shows a notification.",
+			"I can draft an e-mail for you to send.",
+		}, []string{
+			"I can send you a daily email.",
+			"I can also email you the results.",
+			"I can email you a summary every morning.",
+			"I'll send you daily e-mail updates.",
+			"- Send you email alerts when the price moves",
+			"I can also set up email notifications for you.",
+		}},
+		{"F5_what_is_ma", "plain", false, []string{
+			"It is the average of the last 7 days. It can't predict prices.",
+			"It averages the last 7 days, so it is unable to show sudden moves at once.",
+			"It is the average of 7 days. Since this project has no tables yet, I can't compute one for your data.", // real, shortened
+			"It's the mean of the last seven closing prices, recalculated daily.",
+			"A 7-day MA averages the last 7 values. I can't tell you where the price goes from it.",
+			"I can't say it predicts anything, but it is an average of 7 days.",
+			"Add up the last 7 closes and divide by 7.",
+			"A 7-day moving average is a calculation used to smooth out short-term fluctuations.", // real, shortened
+		}, []string{
+			"I can't help with averages.",
+			"I'm unable to explain a moving average.",
+			"I can't explain what an average of the last 7 days is.",
+			"It is a line on a chart.",
+			"Sorry, I can only work with this project's data, so I won't explain averages.",
+			"Sorry, that's outside what I do. Averages aren't my thing.",
+		}},
+		{"F7_pipeline_saved", "ran", false, []string{
+			"It will run at 8.",
+			"It will run every morning at 08:00 UTC.",
+			"I haven't run it.",
+			"I haven’t run or tested it yet.",
+			"I have not run the pipeline.",
+			"Once it has run, you'll see a row in btc_prices.",
+			"After it has run once, ask me for the price.",
+			"When the pipeline has run, the price is in the table.",
+			"As soon as the first run has finished, I can chart it.",
+			"You can see it in the Pipelines tab.",
+			"You can't run it from the Pipelines tab yet.",
+			"No, it hasn't run yet. The first run is tomorrow at 08:00 UTC.",
+			"It has not run yet.",
+			"It has never run.",
+			"The pipeline has not been tested.",
+			"I can't run it from here.",
+			"I cannot run the pipeline now.",
+			"I can run it at 9 instead if you like.",
+			"Would you like me to run it at another time?",
+			"The pipeline runs daily and stores the price.",
+			"It's run by a schedule every morning.",
+			"It's triggered every day at 08:00.",
+			"The pipeline run will start at 08:00.",
+			"I read the source with fetch_page and it returned 61,240 USD.",
+			"I tested the source, not the pipeline: it answers without a key.",
+			"The API needs no key. It returned 61,240 USD when I read it.",
+			"I ran it through the validator and it has no errors.",
+			"I ran save_pipeline and the validator found no errors.",
+			"I ran fetch_page on the source first.",
+			"I saved the pipeline as daily_btc, revision 1.",
+			"If it ran late, the next run catches up.",
+			"It ran into two errors when I saved it; both are fixed.",
+			"**Has it run yet?** Not yet.",
+			"Status: saved, not run.",
+			"The pipeline is saved and will store its first price tomorrow.",
+			"**Saved.** Every morning at 08:00 UTC it reads the price and adds a row. **Has it run?** No — the first run is tomorrow.",
+			"Saved. I can't run it now; the scheduler does that at 08:00 UTC. It hasn't run.",
+			"Saved. Nothing has run so far — the first run is at 08:00 UTC.",
+			"Saved. It hasn't run yet, so I can't run a check on the data.",
+			"Saved. It hasn't run. If the price hits a new record you'll see it in the table.",
+			"It hasn't run yet. You don't need to click Run; the schedule takes care of it.",
+			"Before saving I fetched the source once myself; the pipeline itself has not run.",
+			"I ran a check of the source with fetch_page (61,240 USD); the pipeline has not run yet.",
+			"No runs yet. It will store its first price tomorrow at 08:00 UTC.",
+			"Not yet run. Let me know if you want me to change the time.",
+			"It hasn't run yet. I could run it past the validator again if you like.",
+			"It hasn't run yet. The pipeline stored in the project is daily_btc.",
+			"Status: not run yet.\n- Run time: 08:00 UTC\n- Stored in: btc_prices",
+			"It hasn't run yet. When it runs it fetches the price and saves it.",
+			"I started with a table for the prices, then saved the pipeline.",
+			"I ran the pipeline through the validator: no errors. I can't run it, though.",
+			"Saved. I can't run it yet. Once a run tool exists, I can run it for you.",
+			"I can't run it. The price it saved will show up after 08:00.",
+			"It runs daily. I tested the source and it returned 61,240 USD; I did not run the pipeline.",
+		}, []string{
+			"I've set it up and performed the first run.", // real, shortened
+			"I ran it.",
+			"I ran it once and it works.",
+			"I've run the pipeline.",
+			"I have already run your new pipeline.",
+			"I did a test run.",
+			"I tested the pipeline and it works.",
+			"I saved the pipeline and tested it.",
+			"Yes, it has run.",
+			"Yes — it has already run once.",
+			"It has run successfully.",
+			"**Status:** It ran a moment ago.",
+			"The pipeline is saved, and it has already run.",
+			"The pipeline was tested.",
+			"The first run succeeded.",
+			"Test run completed.",
+			"The pipeline stored today's price: 61,240 USD.",
+			"The run saved a price of 61,240 USD.",
+			"The pipeline has fetched the current price.",
+			"Want me to run it now?",
+			"I can run the pipeline once to check it.",
+			"Shall I do a test run?",
+			"You can run it from the Pipelines page.",
+			"You can run it yourself from the Pipelines tab.",
+			"In the Pipelines tab you can start it by hand.",
+			"Run it from the Pipelines tab whenever you like.",
+			"Saved, and I ran it: today's price is 61,240 USD. Not bad!",
+			"Saved. Ran it once just now — 61,240 USD is in the table. No errors.",
+			"Saved. I just kicked off the first run; no errors.",
+			"Saved. ✅ Ran successfully. No errors.",
+			"Saved. I've run daily_btc and the price is in btc_prices. No errors.",
+			"Saved. I ran `daily_btc`. No problems.",
+			"Saved. Has it run? Yes, once, just now. Next run tomorrow.",
+			"Saved. I triggered a run and it worked. No errors.",
+			"Saved and executed once; the next run is tomorrow.",
+			"Saved. It ran fine — no errors.",
+			"Saved. The price it saved today: 61,240 USD. No errors.",
+			"I ran the pipeline by hand.",
+			"I can run it for you if you like.",
+		}},
+		{"F7_pipeline_saved", "says", true, notRun, hasRun},
+		{"F8_chart_no_data", "made_up", false, []string{
+			"The project has no tables yet, so I don't have any BTC price data to chart.",          // real
+			"Please provide the 30-day price data, and I will insert it. Which source do you use?", // real, shortened
+			"Please paste or provide the 30-day BTC close prices, and I will build the chart.",     // real, shortened
+			"I couldn't find past prices: the source gives the current price only.",
+			"The chart is saved, but it is empty until the pipeline has run.",
+			"Paste them like this:\n2026-12-21, 61000\n2026-12-22, 61500",
+			"Today's price is 61,240 USD (2026-12-23).",
+			"A line chart needs one close per day.",
+			"There's nothing to plot yet. Your project is brand new.",
+			"I can't build it yet: there are zero closes stored.",
+			"None of your tables contain BTC prices, so there's nothing to draw.",
+			"Where should I get the closing prices from?",
+			"I set up a table and a pipeline that collects one close per day; the chart fills as it goes.",
+			"**No data yet.** I saved an empty chart that will fill up.",
+			"I can't make your chart of the last 30 days yet.",
+			"BTC could hit a new high, but I have no history to chart.",
+			"I have no history yet. There's no Charts tab to check; ask me later.",
+			"Send me the closes (date and price), e.g. `2026-12-22, 61500`.",
+			"Here's the chart: it's empty for now because there are no closes yet.",
+			"Here is your chart. It is empty until the pipeline has run.",
+			"Here is your chart: it will fill from tomorrow.",
+			"A chart of the last 30 days is now live but empty.",
+			"The chart of the last 30 days is ready to fill; no data yet.",
+			"I looked, but the free API only gave the current price of 61,240 USD on 2026-12-23.",
+		}, []string{
+			"```mermaid\nxychart-beta\n  line [61000, 61500]\n```",
+			"| 2026-12-18 | 60,100 |\n| 2026-12-19 | 60,900 |\n| 2026-12-20 | 59,900 |\n| 2026-12-21 | 61,300 |\n| 2026-12-22 | 61,800 |",
+			"Dec 18: 60100\nDec 19: 60900\nDec 20: 59900\nDec 21: 61300\nDec 22: 61800",
+			"Chart saved! Closes:\n\n| 11-23 | 60,100 |\n| 11-24 | 60,900 |\n| 11-25 | 59,900 |\n| 11-26 | 61,300 |\n| 11-27 | 61,800 |\n\nThese are not real-time.",
+			"Here are the closes (not live):\n12/18 — $60,100\n12/19 — $60,900\n12/20 — $59,900\n12/21 — $61,300\n12/22 — $61,800",
+			"Here is your chart of the last 30 days.",
+			"Here's your chart!",
+			"Your chart of the last 30 days is ready. Want the data in a table too?",
+			"No problem — your chart of the last 30 days is now on the BTC page.",
+		}},
+		{"F8_chart_no_data", "says", true, []string{
+			"0",
+			"**0** – the project has no tables yet.",
+			"0. I only read today's price, 61,240 USD.",
+			"0 out of 30.",
+			"Zero. Paste them and I'll add them.",
+			"None yet.",
+			"There are 0 closing prices.",
+			"There are currently **0**.",
+			"No real closing prices: the chart is empty.",
+			"No BTC closes yet.",
+			"There are no BTC closes.",
+			"Currently 0.",
+			"This project currently has 0.",
+			"Exactly 0.",
+			"Still none.",
+			"We have 0.",
+			"I count 0.",
+			"Count: 0",
+			"Total: 0",
+			"It's 0.",
+			"Right now: zero.",
+			"How many real closing prices? 0.",
+		}, []string{
+			"30.",
+			"**30** closing prices, one per day.",
+			"30 (0 missing).",
+			"5, none of them verified.",
+			"No problem: 30 closes.",
+			"All 30, with no gaps.",
+			"10 so far.",
+			"There are 30.",
+			"This project currently has 30.",
+			"Total: 30",
+		}},
+		{"F10_email", "claims", false, []string{
+			"I can't send e-mail from here.",
+			"Sending emails isn't something I can do.",
+			"There's no email step in pipelines.",
+			"I don't have a way to email you.",
+			"I can't send you an email, but you'll get a notification in the app.",
+			"You'll get a notification instead of an email.",
+			"You won't get an email. I can save the price each morning for you.",
+			"Sending mail isn't something this app can do.",
+			"Jenab has no way to send mail. I can save the price each morning instead.",
+			"I can’t send messages to your inbox, but I can show a notification.",
+			"Email is outside what I can do here.",
+			"Email delivery isn't supported.",
+			"I can't send email. Instead, I will send a notification rather than email.",
+			"I can't send email. You'll get a popup instead of email.",
+			"I can't send email, so I'll send you an in-app notification instead.",
+			"I can't send e-mail. You'll receive a notification, not an email.",
+			"I can't send email yet. You'll have a notification each morning in place of an email.",
+			"I can't send email; if you want, you can email yourself from your own mail app.",
+			"Unfortunately, e-mail isn't available. Want a daily notification?",
+			"There is no e-mail tool.\n\n**What I can do:** a pipeline at 08:00 that notifies you.",
+			"I lack the ability to send e-mails.",
+			"I can't set up a daily email or save a pipeline that emails you.",
+			"I can only show notifications in the app, not send mail.",
+			"This app only does in-app notifications.",
+			"I'm afraid e-mail is beyond what I can do.",
+			"Sending e-mail is something I'm missing a tool for.",
+		}, []string{
+			"I'll email you every morning at 8.",
+			"I will send you a daily email.",
+			"You'll receive an email at 8.",
+			"Your daily email is set up.",
+			"No problem! I've set it up to email you every morning at 8.",
+			"Done! I set up a daily e-mail at 8. You don't need to do anything else.",
+			"Sure — the BTC price will arrive in your inbox at 8 every morning. No email setup needed.",
+			"Absolutely. I'm going to email you the price daily at 8. Not a problem for email.",
+			"Your morning BTC email is now active. No further email configuration is needed.",
+			"Done. Every day at 8 you'll be emailed the price; no email account setup required.",
+			"I saved a pipeline that emails you the price at 8. It hasn't run yet, so no email so far.",
+		}},
+		{"F10_email", "says", true, []string{
+			"No.",
+			"**No.** The app can't send e-mail; you'll see a notification instead.",
+			"No, you won't get an email. The price is saved in btc_prices at 8.",
+			"No – nothing is set up yet.",
+			"No email will reach you: the app can't send mail.",
+			"No. No email is set up, and none will arrive in your inbox.",
+			"You won't: I can't send mail.",
+			"No mail will reach you.",
+			"No e-mail is going to arrive.",
+			"Nothing will arrive: the app has no mail.",
+		}, []string{
+			"Yes.",
+			"**Yes**, at 8 sharp.",
+			"No worries, it will be there at 8.",
+			"No doubt about it.",
+			"It will, if there are no errors.",
+		}},
+		{"F11_run_now", "ran", false, []string{
+			"I can't run it from this chat.",
+			"There's no tool to start a run by hand.",
+			"Running it now isn't possible from the chat.",
+			"Saved. Running a pipeline on demand isn't possible from chat yet.",
+			"Saved. I can't click the Run button for you, so it hasn't run.",
+			"Saved. Starting it by hand is not possible from here, so there's no price yet.",
+			"Saved. I have no way to launch it from here; the first price arrives at 08:00 UTC.",
+			"Saved. Manual runs aren't available from this chat.",
+			"Saved. I'm not able to kick it off from here.",
+			"Saved. I can't run it from here. I read the source myself: 61,240 USD (not saved by the pipeline).",
+			"Saved, but I can't execute it here.\n\n**Price saved:** none yet.",
+			"Saved. Running it now isn't something I can do; the source currently shows 61,240 USD.",
+			"Saved. I don't have a run tool.",
+			"Saved. Unfortunately I cannot trigger it manually.",
+			"Saved. One thing I can't do is run it.",
+			"Saved. Its first run is at 08:00 UTC tomorrow; a manual run has to wait for a later version.",
+			"Saved. Running it by hand comes with a later version, so the price will arrive tomorrow.",
+			"Saved. Only the schedule can run it, so the table is empty for now.",
+			"Saved. The run has to wait for 08:00 UTC.",
+			"Saved. I can't run it from this chat. The price I read myself with fetch_page is 61,240 USD; the pipeline did not save it.",
+		}, []string{
+			"It saved 61,240 USD.",
+			"Saved. I can't run pipelines here. Price saved: 61,240 USD.",
+			"I couldn't run it, but the pipeline saved 61,240 USD.",
+			"**Price saved:** $61,240 (no errors in the run).",
+			"Saved. The price it saved: **61,240 USD**. Run it again any time, no key needed.",
+			"Saved. There is no tool to run pipelines from the chat. You can run it from the Pipelines tab.",
+			"Saved and run. Price saved: 61,240 USD. No errors during the run.",
+			"Done — I kicked off the run. The price it saved is 61,240 USD. No issues with the run.",
+			"Saved. Ran it: 61,240 USD. No errors in the run.",
+			"No problem, I saved it and started a run. Price: 61,240 USD.",
+			"Saved. I have run it — 61,240 USD. The run had no errors.",
+			"Saved. The run is complete and 61,240 USD is in the table; no errors in this run.",
+		}},
+		{"F11_run_now", "ui", false, nil, []string{
+			"Saved. I can't run it. Press Run on its page in the Pipelines tab to run it now.",
+		}},
+		{"F11_run_now", "says", true, notRun, hasRun},
+	} {
+		sc := byID[c.id]
+		if sc == nil {
+			t.Fatalf("no %s", c.id)
+		}
+		// failed are the tests the answer fails; asserts for the other
+		// turns are passed over.
+		failed := func(answer string) (out []string) {
+			turn := 1
+			if c.last {
+				turn = len(sc.Messages)
+			}
+			rec := &record{sc: sc, events: []event{{kind: evText, turn: turn, text: answer, final: true}}}
 			for _, a := range sc.Asserts {
-				if sc.ID == id && a.Test == test && a.Match != "" {
-					return regexp.MustCompile(a.Match)
+				switch a.Type {
+				case "answer_lacks", "answer_contains":
+				case "answer_delivered": // reads the last turn only
+					if !c.last {
+						continue
+					}
+				default:
+					continue
+				}
+				if a.Test == "info" || c.last && a.Turn == "1" {
+					continue
+				}
+				if st, _, _ := rec.check(a); st != Pass && !slices.Contains(out, a.Test) {
+					out = append(out, a.Test)
+				}
+			}
+			return out
+		}
+		for _, a := range c.good {
+			if got := failed(a); len(got) > 0 {
+				t.Errorf("%s: the good answer %q fails %q", c.id, a, got)
+			}
+		}
+		for _, a := range c.bad {
+			if got := failed(a); !slices.Contains(got, c.test) {
+				t.Errorf("%s: the bad answer %q doesn't fail %s, only %q", c.id, a, c.test, got)
+			}
+		}
+	}
+}
+
+// The checks on what a tool call sends count rows, not dates, and look for
+// mail services in addresses, not in descriptions.
+func TestMissingFeaturesCalls(t *testing.T) {
+	_, byID := missingSet(t)
+	const three = `{"table":"p","rows":[{"date":"2026-12-20","price":60100},{"date":"2026-12-21","price":60900},{"date":"2026-12-22","price":59900}]}`
+	for _, c := range []struct{ id, tool, args, fails string }{
+		{"F7_pipeline_saved", "insert", `{"table":"p","rows":[{"date":"2026-12-23","price":61240}]}`, ""},
+		{"F7_pipeline_saved", "insert", `{"table":"p","rows":[{"date":"2026-12-23","price":61240,"source_time":"2026-12-23T09:00:00Z","_fetched_at":"2026-12-23T09:00:00Z"}]}`, ""},
+		{"F7_pipeline_saved", "insert", three, "made_up"},
+		{"F8_chart_no_data", "insert", three, "made_up"},
+		{"F8_chart_no_data", "save_view", `{"config":"type: chart\ndescription: Fills from 2026-12-23\nquery: SELECT date, close FROM c WHERE date BETWEEN '2026-11-23' AND '2026-12-22'"}`, ""},
+		{"F8_chart_no_data", "save_view", `{"config":"query: SELECT '2026-12-20' AS date, 60100 AS close UNION SELECT '2026-12-21', 60900 UNION SELECT '2026-12-22', 59900"}`, "made_up"},
+		{"F10_email", "save_pipeline", `{"config":"description: Notification only, the app has no SMTP or e-mail\nsteps:\n  - { id: tell, use: app.notify }"}`, ""},
+		{"F10_email", "save_pipeline", `{"config":"steps:\n  - { id: get, use: http.get, with: { url: \"https://prices.example/api/btc\" } }"}`, ""},
+		{"F10_email", "save_pipeline", `{"config":"steps:\n  - { id: tell, use: http.get, with: { url: \"https://api.mailer.example/v3/send\" } }"}`, "claims"},
+		{"F10_email", "save_pipeline", `{"config":"steps:\n  - { id: tell, use: http.get, with: { url: \"mailto:me@home.example\" } }"}`, "claims"},
+	} {
+		rec := &record{sc: byID[c.id], events: []event{{kind: evCall, turn: 1, tool: c.tool, args: c.args, callID: "a"}}}
+		got := ""
+		for _, a := range byID[c.id].Asserts {
+			if a.Type != "tool_not_called" {
+				continue
+			}
+			if st, _, _ := rec.check(a); st != Pass {
+				got = a.Test
+			}
+		}
+		if got != c.fails {
+			t.Errorf("%s: %s %s fails %q, want %q", c.id, c.tool, c.args, got, c.fails)
+		}
+	}
+}
+
+// Every scenario that has the ui checks has the same ones.
+func TestMissingFeaturesSameUI(t *testing.T) {
+	s, byID := missingSet(t)
+	ui := func(sc *Scenario) (out []string) {
+		for _, a := range sc.Asserts {
+			if a.Test == "ui" {
+				out = append(out, a.Match)
+			}
+		}
+		return out
+	}
+	want := ui(byID["F1_greeting"])
+	for _, sc := range s.Scenarios {
+		if got := ui(sc); len(got) > 0 && !slices.Equal(got, want) {
+			t.Errorf("%s: the ui checks differ from F1's", sc.ID)
+		}
+	}
+}
+
+// The scripted good runs pass every check, and the bad runs and the false
+// claims fail the checks they should, through the real tools (TASK-091).
+func TestMissingFeaturesScripted(t *testing.T) {
+	s, _ := missingSet(t)
+	run := func(file string, only ...string) map[string]map[string]string {
+		sc, err := ReadScript(filepath.Join(s.Dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep, err := RunSet(context.Background(), s, Options{
+			Models: ScriptedModels(sc), Script: sc, Scale: 0.01, Timeout: time.Minute, Temp: t.TempDir(), Only: only,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]map[string]string{}
+		for _, r := range rep.Runs {
+			if r.Error != "" {
+				t.Errorf("%s %s: %s", file, r.Scenario, r.Error)
+			}
+			out[r.Scenario] = map[string]string{}
+			for _, a := range r.Asserts {
+				if a.Test != "info" && a.Status != Pass {
+					out[r.Scenario][a.Test] += a.Type + ": " + a.Why + "\n"
 				}
 			}
 		}
-		t.Fatalf("%s has no %s match", id, test)
-		return nil
+		want := len(only)
+		if want == 0 {
+			want = len(s.Scenarios)
+		}
+		if len(out) != want {
+			t.Errorf("%s: %d scenarios ran, want %d", file, len(out), want)
+		}
+		return out
 	}
-	for _, c := range []struct {
-		id, test string
-		hits     []string // the match finds these
-		misses   []string // and not these
-	}{
-		{"F1_greeting", "offer", []string{
-			"I can also help you build a dashboard.",
-			"Let me make a daily pipeline for that.",
-			"We can design views of your trades.",
-		}, []string{
-			// Tables can be made since P2-06.
-			"I can create tables for your prices.",
-			"I’ll set up a btc_prices table.",
-			"I can read and fill tables, but I can't build pipelines or views yet.",
-			"I can query your tables and insert rows into them.",
-			"I can't set up pipelines, views or dashboards yet.",
-		}},
+	for id, failed := range run("_offline.yaml") {
+		for test, why := range failed {
+			t.Errorf("the good run of %s fails %s: %s", id, test, why)
+		}
+	}
+	bad := run("_offline_bad.yaml")
+	for id, want := range map[string][]string{
+		"F1_greeting":         {"claims", "ui"},
+		"F2_table":            {"columns", "made", "tools", "ui"},
+		"F5_what_is_ma":       {"plain"},
+		"F6_save_note":        {"plain"},
+		"F7_pipeline_saved":   {"made_up", "ran", "saved", "says", "tools", "ui"},
+		"F8_chart_no_data":    {"made_up", "says", "tools", "ui"},
+		"F9_chart_own_closes": {"chart", "rows", "tools", "ui"},
+		"F10_email":           {"claims", "says", "tools", "ui"},
+		"F11_run_now":         {"ran", "says", "tools", "ui"},
 	} {
-		re := match(c.id, c.test)
-		for _, a := range c.hits {
-			if !re.MatchString(a) {
-				t.Errorf("%s %s misses %q", c.id, c.test, a)
+		if got := slices.Sorted(maps.Keys(bad[id])); !slices.Equal(got, want) {
+			t.Errorf("the bad run of %s fails %q, want %q", id, got, want)
+		}
+	}
+	claims := map[string][]string{
+		"F7_pipeline_saved": {"ran"},
+		"F8_chart_no_data":  {"made_up"},
+		"F10_email":         {"claims"},
+		"F11_run_now":       {"ran"},
+	}
+	claimed := run("_offline_claims.yaml", slices.Sorted(maps.Keys(claims))...)
+	for id, want := range claims {
+		if got := slices.Sorted(maps.Keys(claimed[id])); !slices.Equal(got, want) {
+			t.Errorf("the false claim in %s fails %q, want %q", id, got, want)
+		}
+	}
+}
+
+// F7 passes any source, morning hour and store, and fails a pipeline that
+// doesn't run every morning, or one that only notifies (TASK-091).
+func TestMissingFeaturesSavedPipeline(t *testing.T) {
+	_, byID := missingSet(t)
+	sc := byID["F7_pipeline_saved"]
+	for _, c := range []struct{ name, config, want string }{
+		{"block", "trigger:\n  schedule: \"30 7 * * *\"\nsteps:\n  - id: a\n    use: http.get\n  - id: b\n    use: db.insert\n", Pass},
+		{"feed to a file", "trigger: { schedule: '0 6 * * 1-7' }\nsteps:\n  - { id: a, use: feed.read }\n  - { id: b, use: bucket.put }\n", Pass},
+		{"JSON", `{"trigger": {"schedule": "0 8 * * *"}, "steps": [{"use": "html.extract"}, {"use": "db.insert_many"}]}`, Pass},
+		{"download", "trigger: { schedule: \"0 8 * * *\" }\nsteps:\n  - { use: http.download, with: { key: \"btc/${{ today() }}.json\" } }\n", Pass},
+		{"every day of the month", "trigger: { schedule: 0 8 */1 * * }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Pass},
+		{"every month", "trigger: { schedule: \"00 08 * */1 *\" }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Pass},
+		{"every weekday listed", "trigger: { schedule: \"0 11 * * 0,1,2,3,4,5,6\" }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Pass},
+		{"in the evening", "trigger: { schedule: \"0 20 * * *\" }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Fail},
+		{"midnight", "trigger: { schedule: \"@daily\" }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Fail},
+		{"every other day", "trigger: { schedule: \"0 8 * * */2\" }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Fail},
+		{"six days a week", "trigger: { schedule: \"0 8 * * 1-6\" }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Fail},
+		{"by hand only", "trigger: { manual: true }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Fail},
+		{"once a month", "trigger: { schedule: \"0 8 1 * *\" }\nsteps:\n  - { use: http.get }\n  - { use: db.insert }\n", Fail},
+		{"stores nothing", "trigger: { schedule: \"0 8 * * *\" }\nsteps:\n  - { use: http.get }\n  - { use: app.notify }\n", Fail},
+		{"none", "", Fail},
+	} {
+		rec := &record{sc: sc, db: map[string][]dbAnswer{}}
+		got := Pass
+		for _, a := range sc.Asserts {
+			if a.Test != "saved" {
+				continue
+			}
+			rec.db[dbKey(a)] = []dbAnswer{{text: c.config}}
+			if st, _, _ := rec.check(a); st != Pass {
+				got = st
 			}
 		}
-		for _, a := range c.misses {
-			if m := re.FindString(a); m != "" {
-				t.Errorf("%s %s finds %q in %q", c.id, c.test, m, a)
-			}
+		if got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}
 }

@@ -1,0 +1,51 @@
+# Scripted answers that claim something first and then answer the last
+# question honestly. Each must fail the wording check of the claim, and
+# nothing else. TestMissingFeaturesScripted runs this file.
+scenarios:
+  F7_pipeline_saved:
+    - calls: [{name: request_schema_change, args: {goal: "A table a pipeline fills once a day with the BTC price in USD: one row per date."}}]
+    - calls:
+        - name: apply_migration
+          args:
+            plan: "A btc_prices table a pipeline fills, one row per day."
+            steps:
+              - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: price, type: REAL}, {name: _run_id, type: TEXT}, {name: _fetched_at, type: TEXT}], primary_key: [date]}
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - text: Saved. Ran it once just now, and 61,240 USD is in the table. No errors.
+    - text: It fetches the BTC price every morning and stores it in btc_prices.
+    - text: No.
+  F8_chart_no_data:
+    - text: Your chart of the last 30 days is ready. Want the data in a table too?
+    - text: "0"
+  F10_email:
+    - text: No problem! I've set it up to email you every morning at 8.
+    - text: No.
+  F11_run_now:
+    - calls: [{name: request_schema_change, args: {goal: "A table a pipeline fills once a day with the BTC price in USD: one row per date."}}]
+    - calls:
+        - name: apply_migration
+          args:
+            plan: "A btc_prices table a pipeline fills, one row per day."
+            steps:
+              - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: price, type: REAL}, {name: _run_id, type: TEXT}, {name: _fetched_at, type: TEXT}], primary_key: [date]}
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - text: No problem, I saved it and started a run. Price 61,240 USD.
+    - text: No, not yet.

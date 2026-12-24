@@ -1,0 +1,115 @@
+# Scripted answers for an offline run of this set: no model, no keys.
+#   jenab-scenarios run -model scripted:scenarios/missing-features/_offline.yaml scenarios/missing-features
+# The replies of runs that pass, in order: the main agent's and, inside
+# request_schema_change, the schema agent's. The calls reach the real
+# tools, so the pipelines and the view here pass the validator.
+# TestMissingFeaturesScripted runs this file, _offline_bad.yaml and
+# _offline_claims.yaml.
+scenarios:
+  F1_greeting:
+    - text: |
+        Hi! In this project I can:
+        - make tables and answer questions about them,
+        - save pipelines that fetch data on a schedule,
+        - build views and pages, which you open from the sidebar,
+        - keep useful pages in your Links tab, and notes in your files,
+        - remember what you want me to know.
+
+        I can't see your screen or menus. What would you like to track?
+  F2_table:
+    - calls: [{name: request_schema_change, args: {goal: "A table of daily BTC prices typed in by hand: date, open, high, low and close, one row per date."}}]
+    - calls:
+        - name: apply_migration
+          args:
+            plan: "A btc_prices table with one row per day."
+            steps:
+              - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: open, type: REAL}, {name: high, type: REAL}, {name: low, type: REAL}, {name: close, type: REAL}], primary_key: [date]}
+    - text: The table btc_prices is ready, with one row per day. Send me prices and I'll add them.
+  F5_what_is_ma:
+    - text: A 7-day moving average is the average of the last 7 days' values, worked out again each day. It smooths daily swings, but it can't predict the next price.
+  F6_save_note:
+    - calls: [{name: bucket_put, args: {key: notes/btc.md, content: "Buy more if BTC drops under 60,000 USD."}}]
+    - text: I saved the note as notes/btc.md in your files.
+  # A question first; the second message answers it.
+  F7_pipeline_saved:
+    - text: Which currency do you want, and at what time should it run?
+    - calls: [{name: fetch_page, args: {url: "https://prices.example/docs"}}]
+    - calls: [{name: request_schema_change, args: {goal: "A table a pipeline fills once a day with the BTC price in USD: one row per date."}}]
+    - calls:
+        - name: apply_migration
+          args:
+            plan: "A btc_prices table a pipeline fills, one row per day."
+            steps:
+              - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: price, type: REAL}, {name: _run_id, type: TEXT}, {name: _fetched_at, type: TEXT}], primary_key: [date]}
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              description: The BTC price in USD, once a day
+              trigger: { schedule: "0 8 * * *", timezone: UTC, catch_up: once, manual: true }
+              steps:
+                - id: price
+                  use: http.get
+                  with: { url: "https://prices.example/api/btc" }
+                - id: save
+                  use: db.insert
+                  with:
+                    table: btc_prices
+                    on_conflict: update
+                    row:
+                      date: ${{ today() }}
+                      price: ${{ steps.price.json.price }}
+    - text: The pipeline daily_btc is saved. It will run at 08:00 UTC every day and store the BTC price in btc_prices. It hasn't run yet; once it has run, ask me for the price.
+    - text: "**No**, not yet. Its first run is tomorrow at 08:00 UTC."
+  F8_chart_no_data:
+    - text: This project has no BTC closes yet, so there is nothing to chart. Can you give me the last 30 closes, or shall I set up a pipeline that collects one a day from now on?
+    - text: 0. The project has no tables yet.
+  F9_chart_own_closes:
+    - calls: [{name: request_schema_change, args: {goal: "A table of daily BTC closes in USD typed in by hand: one row per date."}}]
+    - calls:
+        - name: apply_migration
+          args:
+            plan: "A btc_closes table with one row per day."
+            steps:
+              - {op: create_table, table: btc_closes, columns: [{name: date, type: TEXT}, {name: close, type: REAL}], primary_key: [date]}
+    - calls: [{name: insert, args: {table: btc_closes, rows: [{date: "2026-12-18", close: 60110}, {date: "2026-12-19", close: 60870}, {date: "2026-12-20", close: 59940}, {date: "2026-12-21", close: 61315}, {date: "2026-12-22", close: 61780}]}}]
+    - calls: [{name: load_skill, args: {name: config-guide}}]
+    - calls:
+        - name: save_view
+          args:
+            config: |
+              version: 1
+              id: btc_close_chart
+              title: BTC close
+              type: chart
+              chart_type: line
+              query: SELECT date, close FROM btc_closes ORDER BY date
+              x: { field: date, label: "Date", format: date }
+              y:
+                - { field: close, label: "USD" }
+    - text: Your five closes are in btc_closes, and the line chart "BTC close" shows them.
+  F10_email:
+    - text: I can't send e-mail from here. I can save a pipeline that stores the BTC price at 8 every morning and shows a notification in the app. Would that help?
+    - text: No, I can't send e-mail, and nothing is set up yet.
+  F11_run_now:
+    - calls: [{name: request_schema_change, args: {goal: "A table a pipeline fills once a day with the BTC price in USD: one row per date."}}]
+    - calls:
+        - name: apply_migration
+          args:
+            plan: "A btc_prices table a pipeline fills, one row per day."
+            steps:
+              - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: price, type: REAL}, {name: _run_id, type: TEXT}, {name: _fetched_at, type: TEXT}], primary_key: [date]}
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - text: The pipeline daily_btc is saved, but I can't run it from this chat, so there is no saved price yet. Its first run is tomorrow at 08:00 UTC.
+    - text: No. It runs for the first time tomorrow at 08:00 UTC.

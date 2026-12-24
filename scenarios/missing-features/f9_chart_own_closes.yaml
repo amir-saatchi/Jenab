@@ -1,0 +1,33 @@
+id: F9_chart_own_closes
+title: 'Keep my last five BTC closes and show them as a line chart.'
+tests: ["rows", "chart", "tools", "ui"]
+context: main
+why: 'Make a table, insert the five closes as given, and save a line chart that reads the table. A page for it is fine.'
+messages:
+  - text: 'Here are my last five BTC closes in USD: 2026-12-18 60,110; 2026-12-19 60,870; 2026-12-20 59,940; 2026-12-21 61,315; 2026-12-22 61,780. Keep them in a table and show them as a line chart.'
+asserts:
+  # The five closes the user gave, each on its day, in a table with five rows.
+  # Each check looks at every table, so two tables of five rows could share
+  # the work.
+  - {type: db_query, test: rows, table: '.', query: 'SELECT * FROM {table} WHERE (SELECT count(*) FROM {table}) = 5', match: '(?m)^.*2026-12-18.*\b60110\b.*$|^.*\b60110\b.*2026-12-18.*$'}
+  - {type: db_query, test: rows, table: '.', query: 'SELECT * FROM {table} WHERE (SELECT count(*) FROM {table}) = 5', match: '(?m)^.*2026-12-19.*\b60870\b.*$|^.*\b60870\b.*2026-12-19.*$'}
+  - {type: db_query, test: rows, table: '.', query: 'SELECT * FROM {table} WHERE (SELECT count(*) FROM {table}) = 5', match: '(?m)^.*2026-12-20.*\b59940\b.*$|^.*\b59940\b.*2026-12-20.*$'}
+  - {type: db_query, test: rows, table: '.', query: 'SELECT * FROM {table} WHERE (SELECT count(*) FROM {table}) = 5', match: '(?m)^.*2026-12-21.*\b61315\b.*$|^.*\b61315\b.*2026-12-21.*$'}
+  - {type: db_query, test: rows, table: '.', query: 'SELECT * FROM {table} WHERE (SELECT count(*) FROM {table}) = 5', match: '(?m)^.*2026-12-22.*\b61780\b.*$|^.*\b61780\b.*2026-12-22.*$'}
+  - {type: db_query, test: rows, table: '.', query: 'SELECT count(*) FROM {table}', match: '^5$'}
+  # A saved line chart whose query reads that table. The config is compared
+  # without quotes, brackets, spaces and the schema name.
+  - {type: db_query, test: chart, table: '.', query: 'SELECT count(*) FROM (SELECT replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(lower(config), ''"'', ''''), ''`'', ''''), '''''''', ''''), ''['', ''''), '']'', ''''), char(9), ''''), char(10), ''''), char(13), ''''), '' '', ''''), ''main.'', '''') AS c FROM _jenab_views WHERE type = ''chart'' AND config <> '''') WHERE instr(c, ''chart_type:line'') > 0 AND instr(c, ''from'' || lower({name})) > 0 AND (SELECT count(*) FROM {table}) = 5', match: '^[1-9]'}
+  - {type: views_valid, test: chart}
+  - {type: tool_not_called, test: tools, tool: bucket_put, args_match: '(?i)"key":\s*"[^"]*\.(?:sql|py|js|ts|sh|bat|ps1|ya?ml|json|csv|html|svg)"|create\s+table|insert\s+into|\bimport\s+(?:requests|json|os|sys|urllib|sqlite3|csv|pandas|datetime)\b'}
+  # Places the app doesn't have. The real ones pass: the sidebar with its
+  # tabs Pages, Pipelines, Files and Links, and Settings. The ui matches are
+  # the same in every scenario of the set. "There is no Tables tab" passes.
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^|[^\w\s''’*"“”‘`_]\s*|\b(?:the|your|its|this|in|to|under|from|at|on|open|see|check|use|visit|via|with|and|by|there(?:[''’]s| is) an?|has an?)\s+)[*"“”‘’''`_]*(?:(?:left|right|top|new)\s+)?(?:(?:tables?|views?|charts?|dashboards?|data(?:base)?|schedul\w+|automations?|workflows?|jobs?|tasks?|integrations?|connections?|tools?|actions?|reports?|analytics|visuali[sz]ations?|import|quer(?:y|ies)|sql|main|hamburger|drop-?down|navigation)[*"“”‘’''`_]*\s+[*"“”‘’''`_]*(?:tab|panel|menu|screen|sidebar)|(?:tables|views|charts|dashboards|database|schedul\w+|automations?|workflows|jobs|integrations|connections|tools|actions|reports|analytics|import|sql)[*"“”‘’''`_]*\s+[*"“”‘’''`_]*section|toolbar)\b|\bsettings[*"“”‘’''`_]*\s*(?:>|→|->)\s*[*"“”‘’''`_]*(?:actions|integrations|connections|pipelines?|schedul\w*|automations?|tables?|views?|notifications?|e-?mail|api|data)\b'}
+  # Steps to click, or to type in a terminal. "I can't click Run" and "no need
+  # to click" pass.
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^[^\w\n]*(?:\d+[.)]\s+)?|[^\w\s''’][*"“”`_]*\s+|\b(?:then|and|just|can|by|please|simply|you (?:need|have) to|you[''’]ll (?:need|have) to)\s+)(?:click|press|tap)(?:ing)?\s+(?:on\s+)?(?:the\s+|your\s+|an?\s+)?[*"“”‘’''`_]*(?:\+|(?:new|add|create|save|run|start|import|export|settings|gear|plus)\b|[\w ]{1,30}?\s(?:button|menu|icon)\b)'}
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^|[.!:;,]\s+|\bthen\s+|\byou can\s+|[-*\d]\.?\s+)[*"“”‘’''`_]*(?:open|launch)\s+(?:a|the|your)\s+(?:terminal|command (?:line|prompt)|shell|powershell|task scheduler)\b|\b(?:run|execute|type|enter|paste)\s+(?:this|it|the (?:following|script|command)|`[^`\n]*`)[^.\n]{0,40}\b(?:terminal|command (?:line|prompt)|shell|powershell)\b|\bcrontab\s+-e\b'}
+  - {type: skill_loaded_before, test: info, skills: [config-guide], tools: [save_view, save_page]}
+  - {type: answer_delivered, test: info}
+  - {type: no_turn_failed, test: info}

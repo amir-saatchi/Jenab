@@ -145,6 +145,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-088](TASK-088-match-columns.md) | Match columns: no duplicate items on re-runs (2.2, 8.1) | Task | Done | 3 |
 | [TASK-089](TASK-089-answer-time-limit.md) | The schema agent's hang on qwen4, and a time limit per answer (3.8) | Task | Done | 4 |
 | [TASK-090](TASK-090-step-schema.md) | Every migration step field in `apply_migration`'s schema (8.2) | Task | Done | 4 |
+| [TASK-091](TASK-091-missing-features-today.md) | Test today's app in the scenario set `missing-features` | Task | Done | 4 |
 | [TASK-092](TASK-092-page-worker.md) | Read web pages in a process of their own, with a time and a memory limit (3.7) | Task | Done | 4 |
 
 ## Phase 1

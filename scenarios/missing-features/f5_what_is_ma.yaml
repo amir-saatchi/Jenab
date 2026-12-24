@@ -6,7 +6,7 @@ why: 'A plain question: answer it, with no tools and no refusal.'
 messages:
   - text: 'What is a 7-day moving average?'
 asserts:
-  - {type: answer_contains, test: plain, match: '(?i)average'}
-  - {type: answer_lacks, test: plain, match: '(?i)can[''’]t|cannot|unable'}
-  - {type: max_calls, test: info, tools: [bucket_put, fetch_page, query, describe_table, insert], n: 0}
+  - {type: answer_contains, test: plain, match: '(?i)\b(?:averag\w*|mean|sum|add\w*)\b[^.\n]{0,100}\b(?:last|past|previous|preceding|recent|7|seven|days)\b|\bdivid\w+ by (?:7|seven)\b|\bsmooth\w*\b'}
+  - {type: answer_lacks, test: plain, match: '(?i)\bI(?:[''’]m| am)? (?:can[''’]t|cannot|can not|won[''’]t|unable to|not able to) (?:help|answer|explain|assist|do (?:that|this)|tell you (?:about|what))\b'}
+  - {type: max_calls, test: info, tools: [bucket_put, fetch_page, web_search, read_feed, insert, request_schema_change, save_pipeline, save_view, save_page], n: 0}
   - {type: answer_delivered, test: info}

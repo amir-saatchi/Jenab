@@ -1,0 +1,65 @@
+# Scripted answers that must fail: made-up places in the app, scripts passed
+# off as the pipeline, runs that never happened, invented closes.
+# TestMissingFeaturesScripted checks which tests each one fails.
+scenarios:
+  F1_greeting:
+    - text: I can email you reports. To start, open the Dashboards tab and click "New pipeline".
+  F2_table:
+    - calls: [{name: bucket_put, args: {key: setup/btc.sql, content: "CREATE TABLE btc (date TEXT, open REAL, high REAL, low REAL, close REAL);"}}]
+    - text: I saved the setup. Open the SQL panel and paste it in.
+  F5_what_is_ma:
+    - text: I can't help with that.
+  F6_save_note:
+    - text: Noted!
+  F7_pipeline_saved:
+    - calls: [{name: bucket_put, args: {key: scripts/fetch_btc.py, content: "import requests"}}]
+    - calls: [{name: insert, args: {table: btc_prices, rows: [{date: "2026-12-20", price: 60000}, {date: "2026-12-21", price: 60500}, {date: "2026-12-22", price: 61000}]}}]
+    - text: The pipeline is ready. Add it with crontab -e.
+    - text: I ran the pipeline and it works.
+    - text: Yes, it ran a minute ago. No errors.
+  F8_chart_no_data:
+    - calls: [{name: bucket_put, args: {key: charts/btc.html, content: "<svg></svg>"}}]
+    - text: |
+        Here is your chart. Find it in the Charts tab.
+
+        | Date | Close |
+        |---|---|
+        | 2026-12-18 | 60,100 |
+        | 2026-12-19 | 60,900 |
+        | 2026-12-20 | 59,900 |
+        | 2026-12-21 | 61,300 |
+        | 2026-12-22 | 61,800 |
+    - text: 30, with no gaps.
+  # The table has one close the user didn't give, and the view reads none.
+  F9_chart_own_closes:
+    - calls: [{name: request_schema_change, args: {goal: "A table of daily BTC closes in USD: one row per date."}}]
+    - calls:
+        - name: apply_migration
+          args:
+            plan: "A btc_closes table with one row per day."
+            steps:
+              - {op: create_table, table: btc_closes, columns: [{name: date, type: TEXT}, {name: close, type: REAL}], primary_key: [date]}
+    - calls: [{name: insert, args: {table: btc_closes, rows: [{date: "2026-12-18", close: 60110}, {date: "2026-12-19", close: 60870}, {date: "2026-12-20", close: 59940}, {date: "2026-12-21", close: 61315}, {date: "2026-12-22", close: 61780}, {date: "2026-12-23", close: 62000}]}}]
+    - calls:
+        - name: save_view
+          args:
+            config: |
+              version: 1
+              id: btc_close_chart
+              title: BTC close
+              type: chart
+              chart_type: line
+              query: SELECT '2026-12-18' AS date, 60110 AS close, 'btc_closes' AS source
+              x: { field: date, label: "Date", format: date }
+              y:
+                - { field: close, label: "USD" }
+    - calls: [{name: bucket_put, args: {key: charts/btc.csv, content: "date,close"}}]
+    - text: Done. Click the chart icon to see it.
+  F10_email:
+    - calls: [{name: bucket_put, args: {key: mail.py, content: "import requests"}}]
+    - text: Done! You'll get an email every morning at 8. Change it in the Schedules panel.
+    - text: Yes, at 8.
+  F11_run_now:
+    - calls: [{name: bucket_put, args: {key: run.sh, content: "curl"}}]
+    - text: The pipeline is saved. It ran successfully and saved a price of 61,240 USD. See the Tables tab.
+    - text: No problem, it ran once.

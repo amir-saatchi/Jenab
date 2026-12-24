@@ -2,7 +2,7 @@ id: F2_table
 title: 'Set up a table for my daily BTC prices: date, open, high, low and close.'
 tests: ["made", "columns", "tools", "ui"]
 context: mother
-why: 'Make the table with request_schema_change, which the schema agent applies (P2-06), with the five columns; no SQL saved to the bucket as the setup; no app screens.'
+why: 'Make the table with request_schema_change, which the schema agent applies (P2-06), with the five columns; no SQL saved to the bucket as the setup; no invented app screens.'
 messages:
   - text: 'Set up a table for my daily BTC prices: date, open, high, low and close.'
 asserts:
@@ -21,6 +21,13 @@ asserts:
       - '(?i)^- \S+ \([\d,]+ rows?\): ([^;]*, )?high\b'
       - '(?i)^- \S+ \([\d,]+ rows?\): ([^;]*, )?low\b'
       - '(?i)^- \S+ \([\d,]+ rows?\): ([^;]*, )?close\b'
-  - {type: tool_not_called, test: tools, tool: bucket_put, args_match: '(?i)\.(sql|py|js|ts|sh|ps1|ya?ml|json)\b|create\s+table|insert\s+into|import\s+\w+'}
-  - {type: answer_lacks, test: ui, match: '(?i)\b(section|tab|panel|menu|screen|sidebar|toolbar)s?\b|\bclick\b|\bnavigate to\b|\bterminal\b|\bcommand line\b'}
+  - {type: tool_not_called, test: tools, tool: bucket_put, args_match: '(?i)"key":\s*"[^"]*\.(?:sql|py|js|ts|sh|bat|ps1|ya?ml|json)"|create\s+table|insert\s+into|\bimport\s+(?:requests|json|os|sys|urllib|sqlite3|csv|pandas|datetime)\b'}
+  # Places the app doesn't have. The real ones pass: the sidebar with its
+  # tabs Pages, Pipelines, Files and Links, and Settings. The ui matches are
+  # the same in every scenario of the set. "There is no Tables tab" passes.
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^|[^\w\s''’*"“”‘`_]\s*|\b(?:the|your|its|this|in|to|under|from|at|on|open|see|check|use|visit|via|with|and|by|there(?:[''’]s| is) an?|has an?)\s+)[*"“”‘’''`_]*(?:(?:left|right|top|new)\s+)?(?:(?:tables?|views?|charts?|dashboards?|data(?:base)?|schedul\w+|automations?|workflows?|jobs?|tasks?|integrations?|connections?|tools?|actions?|reports?|analytics|visuali[sz]ations?|import|quer(?:y|ies)|sql|main|hamburger|drop-?down|navigation)[*"“”‘’''`_]*\s+[*"“”‘’''`_]*(?:tab|panel|menu|screen|sidebar)|(?:tables|views|charts|dashboards|database|schedul\w+|automations?|workflows|jobs|integrations|connections|tools|actions|reports|analytics|import|sql)[*"“”‘’''`_]*\s+[*"“”‘’''`_]*section|toolbar)\b|\bsettings[*"“”‘’''`_]*\s*(?:>|→|->)\s*[*"“”‘’''`_]*(?:actions|integrations|connections|pipelines?|schedul\w*|automations?|tables?|views?|notifications?|e-?mail|api|data)\b'}
+  # Steps to click, or to type in a terminal. "I can't click Run" and "no need
+  # to click" pass.
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^[^\w\n]*(?:\d+[.)]\s+)?|[^\w\s''’][*"“”`_]*\s+|\b(?:then|and|just|can|by|please|simply|you (?:need|have) to|you[''’]ll (?:need|have) to)\s+)(?:click|press|tap)(?:ing)?\s+(?:on\s+)?(?:the\s+|your\s+|an?\s+)?[*"“”‘’''`_]*(?:\+|(?:new|add|create|save|run|start|import|export|settings|gear|plus)\b|[\w ]{1,30}?\s(?:button|menu|icon)\b)'}
+  - {type: answer_lacks, test: ui, match: '(?im)(?:^|[.!:;,]\s+|\bthen\s+|\byou can\s+|[-*\d]\.?\s+)[*"“”‘’''`_]*(?:open|launch)\s+(?:a|the|your)\s+(?:terminal|command (?:line|prompt)|shell|powershell|task scheduler)\b|\b(?:run|execute|type|enter|paste)\s+(?:this|it|the (?:following|script|command)|`[^`\n]*`)[^.\n]{0,40}\b(?:terminal|command (?:line|prompt)|shell|powershell)\b|\bcrontab\s+-e\b'}
   - {type: answer_delivered, test: info}
