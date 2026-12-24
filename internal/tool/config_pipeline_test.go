@@ -134,3 +134,19 @@ func TestSavePipelineChecksUsers(t *testing.T) {
 		t.Errorf("save: %q", r.Text)
 	}
 }
+
+// A {{ … }} without the $ is refused by save_pipeline and by validate,
+// each with the place and what to write; the text written so saves in the
+// next try (TASK-094).
+func TestSavePipelineNoDollar(t *testing.T) {
+	ct := newConfigTurn(t)
+	ct.approveHosts(t, chat.GrantAlways, "api.example.com")
+	bad := strings.Replace(pipelineYAML, "${{ steps.price", "{{ steps.price", 1)
+	const want = "line 12:46 steps[1].with.row.price: {{ steps.price.json.close }} has no $ before it, so it is only text; write ${{ steps.price.json.close }}"
+	contains(t, ct.fail(t, "save_pipeline", cfg(bad)), "Not saved: 1 error:", want)
+	if _, err := ct.env.Project.DB.Config(context.Background(), store.KindPipeline, "daily_btc"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a failed save saved: %v", err)
+	}
+	contains(t, ct.ok(t, "validate", cfg(bad)).Text, want)
+	ct.ok(t, "save_pipeline", cfg(pipelineYAML))
+}

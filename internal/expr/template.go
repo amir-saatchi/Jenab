@@ -296,6 +296,45 @@ func Literals(s string) (pieces []string, ok bool) {
 	return pieces, err == nil
 }
 
+// NoDollar finds the {{ … }} in s written without the $: the byte offsets
+// of each {{ and just after the first }} that follows it. To a Template
+// they are text, and most often a slip for ${{ … }}; validation refuses
+// them (TASK-094). One inside an expression doesn't count, so ${{ '{{' }}
+// writes a literal {{; nor does a {{ with no }} before the next expression.
+func NoDollar(s string) [][2]int {
+	var out [][2]int
+	for i := 0; ; {
+		j := strings.Index(s[i:], "{{")
+		if j < 0 {
+			return out
+		}
+		open := i + j
+		if open > 0 && s[open-1] == '$' {
+			i = open + 2
+			if open > 1 && s[open-2] == '$' {
+				continue // the escape $${{
+			}
+			end, err := closing(s, open-1, i)
+			if err != nil {
+				return out // compiling s reports it
+			}
+			i = end + 2
+			continue
+		}
+		n := strings.Index(s[open:], "}}")
+		if n < 0 {
+			return out
+		}
+		end := open + n + 2
+		if e := strings.Index(s[open:end], "${{"); e >= 0 {
+			i = open + e // past the {{ that isn't closed, to the expression
+			continue
+		}
+		out = append(out, [2]int{open, end})
+		i = end
+	}
+}
+
 // span is one ${{ … }} in a string: open and close are the byte offsets
 // of "${{" and just after "}}", from and to those of the source inside.
 type span struct{ open, from, to, close int }

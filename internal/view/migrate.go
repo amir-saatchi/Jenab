@@ -312,6 +312,9 @@ var validations atomic.Int64
 // text, with "and N more errors" when they were capped.
 func configIssues(ctx context.Context, v *Validator, c store.Config) ([]string, error) {
 	validations.Add(1)
+	old := *v
+	old.Saved = true
+	v = &old
 	var res Result
 	var err error
 	if c.Kind == store.KindPipeline {

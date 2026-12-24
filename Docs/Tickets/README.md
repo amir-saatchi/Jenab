@@ -148,6 +148,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-091](TASK-091-missing-features-today.md) | Test today's app in the scenario set `missing-features` | Task | Done | 4 |
 | [TASK-092](TASK-092-page-worker.md) | Read web pages in a process of their own, with a time and a memory limit (3.7) | Task | Done | 4 |
 | [TASK-093](TASK-093-saved-web-data.md) | Auto asks after the agent read saved web data (8.8) | Task | Done | 4 |
+| [TASK-094](TASK-094-no-dollar.md) | Refuse `{{ … }}` without the `$` in a pipeline (6.4) | Task | Done | 4 |
 
 ## Phase 1
 

@@ -56,6 +56,9 @@ var pipelineSchema = sync.OnceValue(func() *jsonschema.Schema {
 
 // pipeline checks the loaded pipeline v.
 func (r *run) pipeline(v any) *Pipeline {
+	if !r.old {
+		r.noDollar(v)
+	}
 	r.schemaStep(pipelineSchema(), v, "", StepParse)
 	// A schedule or a zone that isn't valid is step 7's. Too many steps
 	// is fixed first: the issue cap may hide the steps' own errors.
@@ -223,9 +226,15 @@ func (r *run) pipelineSteps(m map[string]any, p *Pipeline, inputs []string) {
 			}
 			r.schemaStep(t.schema, w, base+"/with", StepSteps)
 			for _, f := range t.Literal {
-				if s, ok := w[f].(string); ok && hasExpr(s) {
-					r.add(StepSteps, base+"/with/"+escape(f), false, false, f+" is written out: an expression can't give it")
+				s, ok := w[f].(string)
+				if !ok || !hasExpr(s) && (r.old || len(expr.NoDollar(s)) == 0) {
+					continue
 				}
+				msg := f + " is written out: an expression can't give it"
+				if f == "sql" || f == "where" {
+					msg += "; write :name in the SQL and give name its value in params"
+				}
+				r.add(StepSteps, base+"/with/"+escape(f), false, false, msg)
 			}
 			for _, k := range slices.Sorted(maps.Keys(w)) {
 				if slices.Contains(t.Literal, k) {
@@ -263,15 +272,115 @@ func (r *run) pipelineSteps(m map[string]any, p *Pipeline, inputs []string) {
 
 // whole reports a field that takes a value or an expression (if, count)
 // written as text with an expression in it: it is one expression, or the
-// value, as text around it would make it text (step 6).
+// value, as text around it would make it text (step 6). A schema says so
+// too, but not why; where a $ is missing as well, both are said at once.
 func (r *run) whole(ptr, field, value string, v any) {
 	s, ok := v.(string)
 	if !ok || !hasExpr(s) || expr.Whole(s) {
 		return
 	}
 	at := r.doc.at(ptr, false)
-	r.res.Issues = append(r.res.Issues, Issue{Step: StepExpressions, Path: ptr, Line: at.line, Col: at.col,
+	r.res.Issues = append(r.res.Issues, Issue{Step: StepExpressions, Path: ptr, Line: at.line, Col: at.col, keep: r.dollars[ptr] != nil,
 		Msg: fmt.Sprintf("%s takes %s or one expression ${{ … }} and nothing else: text around an expression, or two expressions, make it text", field, value)})
+}
+
+// noDollar reports each text of the steps with {{ … }} that has no $
+// before it: to a template it is only text, so the step would store or
+// send it as it is written (TASK-094). It then writes the $ into the
+// loaded config, so the other checks see what the next try will be and
+// every error comes back at once. A field that takes no expression is
+// pipelineSteps' to report, in the words it has for ${{ … }}.
+func (r *run) noDollar(v any) {
+	m, _ := v.(map[string]any)
+	steps, _ := m["steps"].([]any)
+	for i, x := range steps {
+		sm, ok := x.(map[string]any)
+		if !ok {
+			continue
+		}
+		base := Ptr("steps", i)
+		for _, f := range []string{"for_each", "if"} {
+			if y, ok := sm[f]; ok {
+				sm[f] = r.addDollars(Ptr("steps", i, f), y)
+			}
+		}
+		with, _ := sm["with"].(map[string]any)
+		use, _ := sm["use"].(string)
+		t := r.cat.get(use)
+		for _, k := range slices.Sorted(maps.Keys(with)) {
+			if t == nil || !slices.Contains(t.Literal, k) {
+				with[k] = r.addDollars(base+Ptr("with", k), with[k])
+			}
+		}
+	}
+}
+
+// addDollars is noDollar for v, at ptr. It returns v with the $ written.
+func (r *run) addDollars(ptr string, v any) any {
+	switch x := v.(type) {
+	case []any:
+		for i := range x {
+			x[i] = r.addDollars(ptr+Ptr(i), x[i])
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			p := ptr + Ptr(k)
+			if len(expr.NoDollar(k)) > 0 {
+				r.add(StepExpressions, p, true, false, "expressions are not allowed in keys")
+			}
+			x[k] = r.addDollars(p, x[k])
+		}
+	case string:
+		found := expr.NoDollar(x)
+		if len(found) == 0 {
+			return v
+		}
+		var sb strings.Builder
+		opens := make([]int, len(found))
+		last := 0
+		for i, f := range found {
+			opens[i] = f[0]
+			sb.WriteString(x[last:f[0]])
+			sb.WriteByte('$')
+			last = f[0]
+		}
+		sb.WriteString(x[last:])
+		// The first one is quoted, unless it is long, or is no expression on
+		// its own: with braces inside, or a }} in quotes, it goes on past
+		// its first }}.
+		first := x[found[0][0]:found[0][1]]
+		if len(first) > 80 || strings.ContainsAny(first, "\r\n") || !expr.Whole("$"+first) {
+			first = "{{ … }}"
+		}
+		msg := fmt.Sprintf("%s has no $ before it, so it is only text; write $%s", first, first)
+		if n := len(found) - 1; n > 0 {
+			msg += fmt.Sprintf(", and so for the %d more after it", n)
+		}
+		at := r.textAt(ptr, x, found[0][0])
+		r.res.Issues = append(r.res.Issues, Issue{Step: StepExpressions, Path: ptr, Line: at.line, Col: at.col, keep: true,
+			Msg: msg + " (for a literal {{ write ${{ '{{' }})"})
+		// Text that the $ doesn't make a template, as {{ user's name }},
+		// stays: that it doesn't compile would say nothing new.
+		if _, ok := expr.Literals(sb.String()); ok {
+			r.dollars[ptr] = opens
+			return sb.String()
+		}
+	}
+	return v
+}
+
+// textAt is the place of the byte off of s, the text at ptr: past its
+// opening quote when it is on one line, else where it starts.
+func (r *run) textAt(ptr, s string, off int) pos {
+	at := r.doc.at(ptr, false)
+	if strings.Contains(s, "\n") || at.line <= 0 || at.col <= 0 {
+		return at
+	}
+	if r.doc.quoted[ptr] {
+		at.col++
+	}
+	at.col += utf8.RuneCountInString(s[:min(off, len(s))])
+	return at
 }
 
 // hasExpr reports whether s holds an expression: a ${{ that isn't the
@@ -297,14 +406,16 @@ func (r *run) expressions(ptr string, v any, scope *expr.Scope, item bool) {
 		}
 		p := ptr + e.Path
 		at := r.doc.at(p, false)
-		// On one line, the place is the expression's own: past the
-		// value's opening quote, the text before the expression, and its
-		// column in the expression.
+		// On one line, the place is the expression's own, with its column
+		// in the expression.
 		if s, ok := valueAt(v, e.Path).(string); ok && e.Line <= 1 && !strings.Contains(s, "\n") && at.line > 0 && at.col > 0 {
-			if rs := []rune(lineOf(r.src, at.line)); at.col-1 < len(rs) && (rs[at.col-1] == '"' || rs[at.col-1] == '\'') {
-				at.col++
+			at = r.textAt(p, s, e.Offset)
+			at.col += max(e.Column-1, 0)
+			for i, open := range r.dollars[p] {
+				if open+i < e.Offset { // a $ that isn't in the source
+					at.col--
+				}
 			}
-			at.col += utf8.RuneCountInString(s[:min(e.Offset, len(s))]) + max(e.Column-1, 0)
 		}
 		msg := e.Msg
 		if e.Hint != "" {

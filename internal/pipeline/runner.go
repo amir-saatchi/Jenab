@@ -208,12 +208,17 @@ func (r *Runner) SetMaxParallel(n int) { r.gate.SetSize(n) }
 // Slots reports the run slots in use and the runs waiting for one.
 func (r *Runner) Slots() limit.GateStats { return r.gate.Stats() }
 
+// validator checks a pipeline before it runs: a saved one, so a rule that
+// came after its save doesn't stop it.
 func (r *Runner) validator(db *store.ProjectDB) *view.Validator {
+	var v *view.Validator
 	if r.d.Validator != nil {
-		return r.d.Validator(db)
+		v = r.d.Validator(db)
+	} else {
+		v = view.ForProject(db)
+		v.Steps = r.d.Steps
 	}
-	v := view.ForProject(db)
-	v.Steps = r.d.Steps
+	v.Saved = true
 	return v
 }
 

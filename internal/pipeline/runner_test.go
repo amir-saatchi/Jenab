@@ -412,9 +412,15 @@ steps:
 	a := e.start("a", TriggerManual, nil)
 	e.entered("q")
 	e.clock.WaitTimers(t, 2) // a's run and step
-	b := e.start("b", TriggerManual, nil)
-	c := e.start("c", TriggerManual, nil)
-	d := e.start("d", TriggerManual, nil)
+	// A run joins the queue in its own goroutine, after its queue timeout
+	// is set: the next one starts once this one waits, so the order is known.
+	queued := func(p string) id.Run {
+		n := e.r.Slots().Waiting
+		rid := e.start(p, TriggerManual, nil)
+		waitFor(t, func() bool { return e.r.Slots().Waiting == n+1 })
+		return rid
+	}
+	b, c, d := queued("b"), queued("c"), queued("d")
 	e.clock.WaitTimers(t, 5) // and b's, c's and d's queue timeouts
 	if st := e.r.Slots(); st.InUse != 1 || st.Waiting != 3 {
 		t.Fatalf("slots %+v", st)

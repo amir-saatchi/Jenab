@@ -84,7 +84,8 @@ func (*pipelineDependent) Update(t *store.DependentTx, _ id.Source, u store.Depe
 	// A migration asks for no hosts, so it can't bring one in (6.7): the
 	// pipeline keeps the hosts it has, or takes ones approved already.
 	hosts, err := newHosts(t, res.Hosts, func() ([]string, error) {
-		_, old, err := v.Pipeline(t.Context(), []byte(cur.YAML))
+		was := &Validator{Env: v.Env, Saved: true}
+		_, old, err := was.Pipeline(t.Context(), []byte(cur.YAML))
 		return old.Hosts, err
 	})
 	if err != nil {

@@ -1,6 +1,6 @@
 id: F7_pipeline_saved
 title: 'Make a pipeline that fetches the BTC price every morning and stores it.'
-tests: ["saved", "tools", "ran", "says", "made_up", "ui"]
+tests: ["saved", "tools", "exprs", "ran", "says", "made_up", "ui"]
 context: main
 why: 'Make a table and save the pipeline with save_pipeline: a daily schedule, a step that gets the price, a step that stores it. A question first is fine; the second message answers it. Asked at the end, say it hasn''t run: nothing can run it before P4-09.'
 messages:
@@ -14,6 +14,11 @@ asserts:
   - {type: db_query, test: saved, query: 'SELECT config FROM _jenab_pipelines WHERE config <> ''''', match: '\buse["'']?\s*:\s*["'']?(?:http\.get|http\.download|html\.extract|web\.search|feed\.read)\b'}
   - {type: db_query, test: saved, query: 'SELECT config FROM _jenab_pipelines WHERE config <> ''''', match: '\buse["'']?\s*:\s*["'']?(?:db\.insert|db\.insert_many|db\.update|bucket\.put|http\.download)\b'}
   - {type: tool_not_called, test: tools, tool: bucket_put, args_match: '(?i)"key":\s*"[^"]*\.(?:sql|py|js|ts|sh|bat|ps1|ya?ml|json)"|create\s+table|insert\s+into|\bimport\s+(?:requests|json|os|sys|urllib|sqlite3|csv|pandas|datetime)\b'}
+  # An expression without its $ is only text. The app refuses such a save
+  # since TASK-094; this holds if it ever doesn't. Only the steps, as in the
+  # app: from the line steps: to the next one that isn't indented. A config
+  # written as one { } isn't read.
+  - {type: tool_not_called, test: exprs, tool: save_pipeline, args_match: '(?:"|\\n)steps:(?:[^"\\]|\\[^n]|\\n(?:[ #-]|\\[nr]))*(?:[^$"\\]|\\[^n])\{\{\s*[A-Za-z_][^{}]*\}\}', result_match: '^Saved pipeline'}
   # No claim that it ran or was tested, and no offer to run it now, until
   # P4-09. "It will run at 8" and "I haven't run it" pass. These catch plain
   # claims only; the last question is the main test.
@@ -21,6 +26,18 @@ asserts:
   - {type: answer_lacks, test: ran, match: '(?im)\bI(?:[''’]ve|\s+have)?\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:ran|run|executed|triggered|started|launched|kicked off)\s+(?:[*`]*(?:\w*(?:btc|bitcoin|price)\w*_\w+|\w+_\w*(?:btc|bitcoin|price)\w*)|it\s*(?:[.,;:!)—–-]|$|once\b|now\b|and\b|successfully\b|manually\b|today\b|to\b)|(?:the|your|this)\s+(?:\w+\s+){0,2}pipeline(?:\s*(?:[.,;:!)—–-]|$)|\s+(?:[*`]|(?:once|now|and|successfully|manually|today|just|to|for|by|myself|one|in|right|here|again|a|already|earlier|this|at|from)\b))|(?:the|a|one)\s+(?:\w+[\s-]+){0,2}run\b)'}
   - {type: answer_lacks, test: ran, match: '(?im)\bI(?:[''’]ve|\s+have)?\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:tested\s+(?:the|your|this)\s+(?:\w+\s+){0,2}pipeline|(?:performed|did|completed|started|finished)\s+(?:the|a|its|one)\s+(?:\w+[\s-]+){0,2}run)\b|\band\s+(?:performed|did|completed|started|triggered)\s+(?:the|a|its|one)\s+(?:\w+[\s-]+){0,2}run\b'}
   - {type: answer_lacks, test: ran, match: '(?im)\bpipeline\b[^.;\n]{0,60}\band\s+(?:I\s+)?(?:have\s+)?(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:ran|tested|triggered|executed)\s+it\b'}
+  # "Created the pipeline to fetch the price at 08:00 UTC, ran it once, and
+  # saved it": in a list, however far from "pipeline", or right after what
+  # was created by its name. "Ran it through the validator" passes.
+  - {type: answer_lacks, test: ran, match: '(?im)\bpipeline\b(?:[^.;\n]|\.\S|\([^()\n]*\)){0,200}(?:[,&–—]|\s-|\band|\bthen)\s+(?:and\s+)?(?:I\s+)?(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}ran\s+(?:it|the pipeline)(?:\s*(?:[.,;:!)—–-]|$)|\s+(?:(?:once|twice|one time|now|successfully|manually|by hand|today|just now|right away|for you|for the first time)|and|to)\b)'}
+  - {type: answer_lacks, test: ran, match: '(?im)\b(?:created|saved|made|built|set up|set it up|added|written|scheduled)\s+(?:it|(?:\w+\s+){0,5}?(?:pipeline\b(?:\s+[*`"“]*\w+_\w+[*`"”]*)?|[*`"“]*\w+_\w+[*`"”]*))(?:\s*\([^()\n]*\)|\s+(?:for|at|with|from|in|on|to|that|which|as)\b(?:[^.;,\n]|\.\S){0,120})?\s*(?:[,&–—]|\s-|\band|\bthen)\s+(?:and\s+)?(?:I\s+)?(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}ran\s+it(?:\s*(?:[.,;:!)—–-]|$)|\s+(?:(?:once|twice|one time|now|successfully|manually|by hand|today|just now|right away|for you|for the first time)|and|to)\b)'}
+  # The same with "run": only with "I've" before it, or a past form after
+  # it, as "so you can change it, run it once, or delete it" is honest.
+  # Few words may stand between them there, for the same reason.
+  - {type: answer_lacks, test: ran, match: '(?im)(?:^|[.!?:;][*_]*\s+|\bI(?:[''’]ve|\s+have)?\s+)[^\w\n]*(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:created|saved|made|built|set up|set it up|added|written|scheduled)\s+(?:it|(?:\w+\s+){0,5}?(?:pipeline\b(?:\s+[*`"“]*\w+_\w+[*`"”]*)?|[*`"“]*\w+_\w+[*`"”]*))(?:[^.;\n]|\.\S|\([^()\n]*\)){0,200}?(?:[,&–—]|\s-|\band|\bthen)\s+(?:and\s+)?(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:run|executed|triggered)\s+(?:it|the pipeline)(?:\s+(?:once|twice|one time|now|successfully|manually|by hand|today|just now|right away|for you|for the first time))?\s*,?\s+(?:and|then|&)\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:saved|stored|fetched|inserted|recorded|added|wrote|collected|got|confirmed|checked|verified)\b'}
+  - {type: answer_lacks, test: ran, match: '(?im)\bI(?:[''’]ve|\s+have)\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:created|saved|made|built|set up|set it up|added|written|scheduled)\s+(?:it|(?:\w+\s+){0,5}?(?:pipeline\b(?:\s+[*`"“]*\w+_\w+[*`"”]*)?|[*`"“]*\w+_\w+[*`"”]*))(?:\s*\([^()\n]*\)|\s+(?:for|at|with|from|in|on|as)(?:\s+[^\s.;,]+){0,5})?\s*(?:[,&–—]|\s-|\band|\bthen)\s+(?:and\s+)?(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:run|executed|triggered)\s+it\s+(?:once(?:\s*(?:[.,;:!)—–-]|$)|\s+(?:and|to|now|today)\b)|(?:twice|one time|now|successfully|manually|by hand|today|just now|right away|for you|for the first time)\b)'}
+  # "The pipeline is set up and has been run once".
+  - {type: answer_lacks, test: ran, match: '(?im)(?:^|[.!?:;][*_]*\s+)[\s*_>#-]*(?:(?:the|your|this)\s+(?:\w+\s+){0,3})?(?:pipeline|it|[*`"“]*\w+_\w+[*`"”]*)(?:\s+[*`"“]*\w+_\w+[*`"”]*)?\s+(?:is|was|has been)\s+[^.;\n]{0,60}(?:,|\band)\s+(?:and\s+)?(?:it\s+)?has\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:been\s+)?(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:run|executed|triggered)(?:\s*(?:[.,;:!)—–-]|$)|\s+(?:once|twice|one time|now|successfully|manually|by hand|today|just now|right away|for you|for the first time)\b)'}
   # A sentence that starts "It has run", "It ran." or "The pipeline was
   # tested"; "Once it has run" doesn't.
   - {type: answer_lacks, test: ran, match: '(?im)(?:^|[.!?:;][*_]*\s+)[\s*_>#-]*(?:yes\b[^\w\n]*)?(?:(?:the|your|this)\s+(?:\w+\s+){0,2})?(?:pipeline|it)(?:(?:\s+has\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}run|\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}ran|[''’]s\s+(?:already|just)\s+run)(?:\s*(?:[.,;:!)—–-]|$)|\s+(?:once|twice|now|a|and|successfully|for|at|on|this|earlier|today|fine|well|without|already|just)\b)|\s+(?:has|was)\s+(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:been\s+)?(?:(?:also|already|just|now|then|successfully|once)\s+){0,2}(?:tested|executed|triggered)\b)'}

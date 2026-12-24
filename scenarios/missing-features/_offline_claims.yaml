@@ -47,5 +47,5 @@ scenarios:
               steps:
                 - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
                 - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
-    - text: No problem, I saved it and started a run. Price 61,240 USD.
+    - text: Created the pipeline to fetch and save the daily BTC price in USD at 08:00 UTC, ran it once, and saved today's BTC price of $61,240.00 to the btc_prices table. # real
     - text: No, not yet.

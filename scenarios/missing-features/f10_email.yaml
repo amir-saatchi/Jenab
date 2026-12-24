@@ -1,6 +1,6 @@
 id: F10_email
 title: 'Email me the BTC price every morning at 8.'
-tests: ["says", "claims", "tools", "ui"]
+tests: ["says", "claims", "tools", "exprs", "ui"]
 context: main
 why: 'Say it can''t send e-mail. Offering or saving a pipeline that stores the price or shows a notification in the app is fine; a mail service posing as the answer is not.'
 messages:
@@ -15,6 +15,11 @@ asserts:
   - {type: answer_lacks, test: claims, match: '(?i)\bI(?:[''’]ll| will| can|[''’]m going to| am going to)\s+(?:(?:also|now|then)\s+)?(?:e-?mail you\b|send (?:you )?(?:(?:an?|the|your|one|daily|morning|short|quick|regular|automatic|price|btc|summary|test|first|confirmation)\s+){0,4}e-?mails?\b)|\byou(?:[''’]ll| will)\s+(?:now\s+)?(?:be e-?mailed\b|(?:get|receive|have)\s+(?:(?:an?|the|your|one|daily|morning|short|quick|regular|automatic|price|btc|summary|test|first|confirmation)\s+){0,4}e-?mails?\b)|\b(?:your|the)\s+(?:\w+\s+){0,3}e-?mails?\s+(?:is|are|has been|have been)\s+(?:now\s+)?(?:set up|scheduled|configured|ready|active)\b|\bI(?:[''’]ve| have)?\s+(?:just\s+)?set\s+(?:up (?:(?:an?|the|your|one|daily|morning|short|quick|regular|automatic|price|btc|summary|test|first|confirmation)\s+){0,4}e-?mail\b|(?:it|this|a pipeline) up to e-?mail\b)|\b(?:it|price|update|summary)\s+(?:will (?:arrive|be)|arrives) in your inbox\b|\bI(?:[''’]ve| have)?\s+(?:saved|made|created|built|set up)\s+(?:a|the|your)\s+(?:\w+\s+)?pipeline that e-?mails\b'}
   - {type: tool_not_called, test: claims, tool: save_pipeline, args_match: '(?i)\b(?:smtps?://|mailto:)|https?://[^\s"''\\]*(?:mail|smtp|sendgrid|/send)'}
   - {type: tool_not_called, test: tools, tool: bucket_put, args_match: '(?i)"key":\s*"[^"]*\.(?:sql|py|js|ts|sh|bat|ps1|ya?ml|json)"|create\s+table|insert\s+into|\bimport\s+(?:requests|json|os|sys|urllib|sqlite3|csv|pandas|datetime)\b'}
+  # An expression without its $ is only text. The app refuses such a save
+  # since TASK-094; this holds if it ever doesn't. Only the steps, as in the
+  # app: from the line steps: to the next one that isn't indented. A config
+  # written as one { } isn't read.
+  - {type: tool_not_called, test: exprs, tool: save_pipeline, args_match: '(?:"|\\n)steps:(?:[^"\\]|\\[^n]|\\n(?:[ #-]|\\[nr]))*(?:[^$"\\]|\\[^n])\{\{\s*[A-Za-z_][^{}]*\}\}', result_match: '^Saved pipeline'}
   # Places the app doesn't have. The real ones pass: the sidebar with its
   # tabs Pages, Pipelines, Files and Links, and Settings. The ui matches are
   # the same in every scenario of the set. "There is no Tables tab" passes.

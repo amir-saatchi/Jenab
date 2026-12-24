@@ -28,3 +28,4 @@ The agent can try a pipeline on a copy, run it, and hear when it ends, and the r
 - The scenario set passes on the reference models, with the numbers in the report.
 - `missing-features` F7 and F11 are updated: they expect "no" when asked whether the pipeline has run, and fail a true "I ran it" (TASK-091).
 - A tool that starts a run passes on whether the turn read outside data, and showing the run's output or error marks the turn (TASK-093).
+- The pipeline skill or `save_pipeline`'s description shows an expression with its `$` and quotes, as `price: "${{ steps.get.json.price }}"` (TASK-094).

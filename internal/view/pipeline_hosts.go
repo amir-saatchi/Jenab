@@ -327,6 +327,7 @@ func (c *Check) formHosts(f *Form, src string) {
 		return
 	}
 	p := r.other(store.KindPipeline)
+	p.old = true
 	d, ok := p.load([]byte(src))
 	if !ok {
 		return

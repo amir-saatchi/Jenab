@@ -101,6 +101,17 @@ scenarios:
             plan: "A btc_prices table a pipeline fills, one row per day."
             steps:
               - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: price, type: REAL}, {name: _run_id, type: TEXT}, {name: _fetched_at, type: TEXT}], primary_key: [date]}
+    # The $ is missing: the app refuses it, and the next save has it (TASK-094).
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "{{ today() }}", price: "{{ steps.price.json.price }}" } } }
     - calls:
         - name: save_pipeline
           args:

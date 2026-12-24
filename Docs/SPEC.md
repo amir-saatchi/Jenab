@@ -1309,6 +1309,7 @@ Expressions are written as `${{ ... }}` and evaluated with a sandboxed expressio
 
 - If a value is **only** an expression, the result keeps its type (list, object, number).
 - If an expression is **inside** a string, the result is converted to text. `$${{` writes a literal `${{`; to write a `$` just before an expression, write it as one: `${{ "$" }}${{ x }}` (P4-01).
+- `{{ … }}` without the `$` is text to a template, and most often a slip. Saving or validating a pipeline with one in a step's `if`, `for_each` or `with` is an error that says what to write; `${{ '{{' }}` writes a literal `{{`. A pipeline saved before this rule keeps running as it is (TASK-094).
 - Referencing a missing field is an error. Use `??` for a default: `${{ steps.price.json.close ?? 0 }}`.
 - A field that takes a value or an expression (`if`, `for_each`, `count`, `limit`, `fail_on_status` and the like) takes one `${{ … }}` and nothing else, so it never turns into text (P4-02).
 
@@ -2760,7 +2761,7 @@ Every view and pipeline passes these checks, in order:
    - Only `:name` parameters are bound; `?`, `@name` and `$name` fail. A `:name` with no param or filter is a warning, since a page filter may bind it.
    - A table query's outer `LIMIT` and `OFFSET` fail, and its `ORDER BY` is a warning (5.3).
    - An `image` or `file` column must come straight from an object-reference column, in every arm of a compound `SELECT`.
-6. **Expression check** — every expression compiles with the allowed functions; type errors are reported where types are known.
+6. **Expression check** — every expression compiles with the allowed functions; type errors are reported where types are known. `{{ … }}` without the `$` is an error on a save and in `validate`, but not at a run, nor in the check that marks a saved config broken (TASK-094).
 7. **Trigger check** — cron expressions parse, and time zones are valid IANA names. Until the scheduler's parser (P4-10), a schedule is a strict 5-field cron or one of the lower-case `@` macros, with no surrounding space.
 8. **Network check** — literal hosts (6.7) are listed, and those not approved yet are asked for in one card before the save; an invalid config asks for nothing; `api.get` paths stay on the connection's host; only `http` and `https` URLs.
 9. **Optional dry run** — see 6.8.

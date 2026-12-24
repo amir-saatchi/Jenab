@@ -36,10 +36,11 @@ type doc struct {
 	key       map[string]pos  // pointer → position of the key (object members only)
 	val       map[string]pos  // pointer → position of the value
 	container map[string]bool // pointer → the value is an object or a list
+	quoted    map[string]bool // pointer → the value is text in quotes
 }
 
 func newDoc() *doc {
-	return &doc{key: map[string]pos{}, val: map[string]pos{}, container: map[string]bool{}}
+	return &doc{key: map[string]pos{}, val: map[string]pos{}, container: map[string]bool{}, quoted: map[string]bool{}}
 }
 
 // loadError is a config that doesn't parse, or breaks a rule of the walk.
@@ -119,9 +120,36 @@ func parseError(err error, src []byte) error {
 
 var lineRe = regexp.MustCompile(`^line (\d+)(?::(\d+))?:?`)
 
+// bareExpr finds a value, or a list item, that starts with {{ and isn't in
+// quotes: YAML reads it as a mapping, and text after it as a mistake.
+var (
+	bareExpr = regexp.MustCompile(`(?:^\s*(?:-\s+)*|[:,]\s+|\[\s*)\{\{`)
+	quotedRe = regexp.MustCompile(`(^|[\s,:\[{])(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')`)
+)
+
+const exprHint = "an expression in a pipeline has a $ before it, and the whole value goes in quotes, as \"${{ … }} text\""
+
 // hint is a fix hint for a parse error, "" for none.
 func hint(msg string, src []byte, line int) string {
-	text := lineOf(src, line)
+	bare := func(n int) (text string, ok bool) {
+		text = lineOf(src, n)
+		return text, bareExpr.MatchString(quotedRe.ReplaceAllString(text, `$1""`))
+	}
+	text, ok := bare(line)
+	if ok && !strings.Contains(msg, "found unexpected end of stream") {
+		return "; " + exprHint
+	}
+	h := lineHint(msg, text)
+	// YAML finds text that goes on under a {{ x }} on the next line. A line
+	// that is only {{ x }} may be text after |.
+	if t, ok := bare(line - 1); ok && !strings.HasPrefix(strings.TrimSpace(t), "{{") {
+		h += fmt.Sprintf("; on line %d, %s", line-1, exprHint)
+	}
+	return h
+}
+
+// lineHint is hint for an error on the line text, apart from expressions.
+func lineHint(msg, text string) string {
 	switch {
 	case strings.Contains(msg, "mapping values are not allowed"):
 		return `; quote this value: it contains ": "`
@@ -183,7 +211,11 @@ func walk(n *yaml.Node, ptr string, depth int, d *doc) (any, error) {
 				return nil, &loadError{kp, "merge keys (<<) are not allowed; write the fields out"}
 			}
 			if k.Kind == yaml.MappingNode || k.Kind == yaml.SequenceNode {
-				return nil, &loadError{kp, "YAML reads a value that starts with { or [ as a mapping or a list; quote text that starts with { or ["}
+				msg := "YAML reads a value that starts with { or [ as a mapping or a list; quote text that starts with { or ["
+				if k.Kind == yaml.MappingNode && kp == (pos{at.line, at.col + 1}) { // {{ x }}
+					msg += "; an expression in a pipeline is \"${{ … }}\", with a $ before it"
+				}
+				return nil, &loadError{kp, msg}
 			}
 			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
 				return nil, &loadError{kp, fmt.Sprintf("the key %s must be text; quote it", k.Value)}
@@ -217,6 +249,9 @@ func walk(n *yaml.Node, ptr string, depth int, d *doc) (any, error) {
 	case yaml.ScalarNode:
 		if n.Style&yaml.TaggedStyle != 0 {
 			return nil, &loadError{at, "tags (" + n.Tag + ") are not allowed"}
+		}
+		if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+			d.quoted[ptr] = true
 		}
 		switch n.ShortTag() {
 		case "!!str", "!!timestamp": // dates stay text (SPEC 1)

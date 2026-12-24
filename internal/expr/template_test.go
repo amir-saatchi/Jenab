@@ -324,3 +324,40 @@ func TestLiterals(t *testing.T) {
 		t.Error("an unclosed expression is ok")
 	}
 }
+
+// NoDollar finds the {{ … }} written without the $: outside expressions,
+// and closed. The escape $${{, a {{ in an expression's quoted string, JSON
+// and a lone {{ are not.
+func TestNoDollar(t *testing.T) {
+	for s, want := range map[string][]string{
+		"{{ steps.a.x }}":                      {"{{ steps.a.x }}"},
+		"{{x}} and {{ y }}":                    {"{{x}}", "{{ y }}"},
+		"${{ x }} {{ y }} ${{ z }}":            {"{{ y }}"},
+		"é {{ y }}":                            {"{{ y }}"},
+		"$ {{ y }}":                            {"{{ y }}"},
+		"{{\n  y\n}}":                          {"{{\n  y\n}}"},
+		"${{ x }}":                             nil,
+		"$${{ x }}":                            nil,
+		"$${{ x }} {{ y }}":                    {"{{ y }}"},
+		"${{ '{{' }} x }}":                     nil,
+		"${{ '{{ x }}' }}":                     nil,
+		`${{ {a: {b: 1}} }}`:                   nil,
+		`{"a":{"b":1}}`:                        nil,
+		"a {{ b":                               nil,
+		"}} {{":                                nil,
+		"{{ a ${{ b }} }}":                     nil,
+		"{{ a }} ${{ b":                        {"{{ a }}"},
+		"${{ b {{ a }}":                        nil, // the open expression is its own error
+		"plain":                                nil,
+		"":                                     nil,
+		strings.Repeat("{{", 100_000) + "${{x": nil,
+	} {
+		var got []string
+		for _, p := range NoDollar(s) {
+			got = append(got, s[p[0]:p[1]])
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("NoDollar(%.60q) = %q, want %q", s, got, want)
+		}
+	}
+}

@@ -35,6 +35,7 @@ type Issue struct {
 	Warning bool
 
 	schema bool // found by a JSON Schema
+	keep   bool // shown also where a schema found an error
 }
 
 // Field is the issue's path as SPEC 1 writes it: columns[2].field.

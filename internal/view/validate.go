@@ -38,6 +38,11 @@ type Validator struct {
 	// config.yaml, or a provider's model, with "" when it can be used and
 	// else why not. nil doesn't check (P4-08 sets it in ForProject).
 	Model func(name string) string
+	// Saved says the config is saved already, and is checked again to run
+	// it, to mark it broken or for a migration: a rule that is newer than
+	// a saved pipeline, such as {{ … }} without the $, is left out, so an
+	// update of the app breaks none (TASK-094). A save is checked without.
+	Saved bool
 }
 
 // View checks a view. The view is nil when the config doesn't load; err
@@ -106,8 +111,8 @@ type run struct {
 	conns Connections
 	srch  func() bool
 	model func(string) string
+	old   bool // Validator.Saved
 	kind  store.ConfigKind
-	src   []byte
 	doc   *doc
 	res   Result
 	err   error // the first failure of the project; the check goes on without it
@@ -122,6 +127,10 @@ type run struct {
 	// or a step it reads (hostStep), and the inputs that those may read.
 	hostRefs, readInputs map[string]bool
 	hostStep             bool
+
+	// dollars are the offsets of the {{ … }} that noDollar gave a $, by the
+	// path of their text.
+	dollars map[string][]int
 
 	schemaPaths []string // where the schemas found errors; Go's issues under them are dropped
 
@@ -156,20 +165,19 @@ func (v *Validator) newRun(ctx context.Context, kind store.ConfigKind) *run {
 	if cat == nil {
 		cat = Steps
 	}
-	r := &run{ctx: ctx, reg: reg, env: v.Env, cat: cat, conns: v.Conns, srch: v.SearchProvider, model: v.Model}
+	r := &run{ctx: ctx, reg: reg, env: v.Env, cat: cat, conns: v.Conns, srch: v.SearchProvider, model: v.Model, old: v.Saved}
 	return r.other(kind)
 }
 
 // other is a new check, of another config, against the same project.
 func (r *run) other(kind store.ConfigKind) *run {
-	return &run{ctx: r.ctx, reg: r.reg, env: r.env, cat: r.cat, conns: r.conns, srch: r.srch, model: r.model, kind: kind,
+	return &run{ctx: r.ctx, reg: r.reg, env: r.env, cat: r.cat, conns: r.conns, srch: r.srch, model: r.model, old: r.old, kind: kind,
 		configs: map[string]*saved{}, ids: map[store.ConfigKind][]string{},
 		tables: map[string]*store.Table{}, queries: map[string]*prepared{}, hosts: map[string]bool{}, bare: map[string]bool{}, hostInputs: map[string]bool{},
-		hostRefs: map[string]bool{}, readInputs: map[string]bool{}}
+		hostRefs: map[string]bool{}, readInputs: map[string]bool{}, dollars: map[string][]int{}}
 }
 
 func (r *run) load(src []byte) (*doc, bool) {
-	r.src = src
 	d, err := load(src)
 	if err != nil {
 		var le *loadError
@@ -197,7 +205,7 @@ func (r *run) result() Result {
 	out := r.res
 	out.Issues = nil
 	for _, i := range r.res.Issues {
-		if !i.schema && r.underSchema(i.Path) {
+		if !i.schema && !i.keep && r.underSchema(i.Path) {
 			continue
 		}
 		out.Issues = append(out.Issues, i)
@@ -205,7 +213,7 @@ func (r *run) result() Result {
 	out.sort()
 	out.limit()
 	for k := range out.Issues {
-		out.Issues[k].schema = false
+		out.Issues[k].schema, out.Issues[k].keep = false, false
 	}
 	out.Hosts = slices.Sorted(maps.Keys(r.hosts))
 	out.Names = slices.Sorted(maps.Keys(r.bare))
