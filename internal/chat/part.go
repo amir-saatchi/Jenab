@@ -117,7 +117,7 @@ type NoticeKind string
 
 const (
 	NoticeTaskFinished  NoticeKind = "task_finished"  // starts a finish turn (8.3)
-	NoticeRunFinished   NoticeKind = "run_finished"   // a scheduled run (3.1)
+	NoticeRunFinished   NoticeKind = "run_finished"   // a scheduled run (3.1), or a task whose end starts no turn (8.3)
 	NoticePageOpened    NoticeKind = "page_opened"    // the user opened a page or changed its filters (5.9)
 	NoticeMemoryChanged NoticeKind = "memory_changed" // between cuts (3.6)
 	NoticeApprovalLevel NoticeKind = "approval_level" // 8.8
@@ -206,9 +206,9 @@ type Notice struct {
 	// came from a chat that read web pages (3.3, 3.5). The model doesn't
 	// get it.
 	Note string `json:"note,omitempty"`
-	// Outside: a run_finished notice whose error can quote data from
-	// outside the project, or a page_opened one with a filter value picked
-	// from it. Approvals treat it as ToolResult.Outside
+	// Outside: a run_finished or task_finished notice whose error can quote
+	// data from outside the project, or a page_opened one with a filter
+	// value picked from it. Approvals treat it as ToolResult.Outside
 	// (TASK-093).
 	Outside bool `json:"outside,omitempty"`
 }

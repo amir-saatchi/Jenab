@@ -22,12 +22,14 @@ import (
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
+	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/provider/fake"
 	"github.com/amir-saatchi/jenab/internal/secret"
 	"github.com/amir-saatchi/jenab/internal/skill"
 	"github.com/amir-saatchi/jenab/internal/store"
+	"github.com/amir-saatchi/jenab/internal/tool"
 	"github.com/amir-saatchi/jenab/internal/view"
 )
 
@@ -264,6 +266,7 @@ type run struct {
 	harness string
 	db      *sql.DB
 	fp      *fake.Provider // the scripted model, with Options.Script
+	stepsFP *fake.Provider // the same for the LLM steps of its pipelines
 
 	// The app: opened at the start and again after a restart.
 	paths  config.Paths
@@ -272,6 +275,9 @@ type run struct {
 	pm     *project.Manager
 	o      *agent.Orchestrator
 	stop   context.CancelFunc
+	opened bool             // and not closed again; the fields above and below can be nil when open failed
+	runs   *pipeline.Runner // P4-09
+	site   *site            // the web its steps reach
 	// svc are the app's services over the same projects and orchestrator,
 	// for the steps on pages (P3-13).
 	svc app.Bound
@@ -393,11 +399,12 @@ func (r *run) play(ctx context.Context) (*record, error) {
 	r.traces = agent.NewTraces()
 	if r.opt.Script != nil {
 		r.fp = fake.New(r.opt.Script.replies(r.sc.ID)...) // one per run, so a restart goes on with it
+		r.stepsFP = fake.New(fakeReplies(r.opt.Script.Steps[r.sc.ID])...)
 	}
+	defer func() { r.close(context.WithoutCancel(ctx)) }()
 	if err := r.open(ctx); err != nil {
 		return nil, late(err)
 	}
-	defer func() { r.close(context.WithoutCancel(ctx)) }()
 	if r.pid, err = r.pm.Create(ctx, r.sc.set.Title); err != nil {
 		return nil, late(err)
 	}
@@ -424,8 +431,10 @@ func (r *run) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.reg = reg
-	r.pm = project.NewManager(project.Deps{Paths: r.paths, Registry: reg, Log: r.opt.Log})
+	r.reg, r.opened = reg, true
+	var o *agent.Orchestrator // set below, before anything opens a project
+	r.pm = project.NewManager(project.Deps{Paths: r.paths, Registry: reg, Log: r.opt.Log,
+		Opened: func(p id.Project) { o.TasksAtOpen(p) }})
 	set := r.settings()
 	backends := r.opt.Backends
 	if r.fp != nil {
@@ -438,12 +447,23 @@ func (r *run) open(ctx context.Context) error {
 		}
 		backends = capturing(backends, r.capture)
 	}
-	models := provider.NewRegistry(provider.Deps{
+	modelDeps := provider.Deps{
 		Settings: set.LLM, Secrets: secret.New(r.opt.Models.keyring()), Gate: limit.NewGate(set.LLM.MaxParallelCalls),
 		Backends: backends, Catalog: provider.MustCatalog(), Log: r.opt.Log,
-	})
+	}
+	models := provider.NewRegistry(modelDeps)
+	stepModels := models
+	if r.stepsFP != nil {
+		modelDeps.Backends = counted(map[provider.Kind]provider.Factory{scriptedKind: r.stepsFP.Factory()}, &r.requests, &r.lists, &r.quota)
+		stepModels = provider.NewRegistry(modelDeps)
+	}
 	appCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	r.stop = stop
+	r.runs, err = r.newRuns(appCtx, stepModels, set, func(p id.Project, rid id.Run) { o.TaskEnded(p, tool.RunTask(rid)) })
+	if err != nil {
+		return err
+	}
+	runs := r.runs
 	card := func(context.Context, *project.Project) (string, error) { return r.sc.set.Card, nil }
 	if r.sc.set.ProjectCard {
 		card = func(ctx context.Context, p *project.Project) (string, error) { return view.Card(ctx, p.DB, r.now()) }
@@ -454,6 +474,15 @@ func (r *run) open(ctx context.Context) error {
 		Card:      card,
 		Now:       r.now,
 		Grounding: r.grounding().agent(),
+		// A chat's pipeline runs, as in the app (8.3, P4-09).
+		TaskEnd: func(ctx context.Context, p *project.Project, task string) (*tool.TaskEnd, error) {
+			return tool.RunEnd(ctx, runs, p.ID, task)
+		},
+		StopTask: func(p id.Project, task string) {
+			if rid, ok := tool.TaskRun(task); ok {
+				runs.Stop(p, rid)
+			}
+		},
 	}
 	if r.plain() {
 		d.Plain, d.NoHistoryCards, d.Card, d.Skills = true, true, nil, nil
@@ -461,7 +490,8 @@ func (r *run) open(ctx context.Context) error {
 	if r.opt.Deps != nil {
 		r.opt.Deps(&d)
 	}
-	r.o = agent.New(d)
+	o = agent.New(d)
+	r.o = o
 	r.svc = app.NewServices(app.Services{Orchestrator: r.o, Projects: r.pm, Registry: reg, Models: models, Log: r.opt.Log})
 	return nil
 }
@@ -491,18 +521,35 @@ func (r *run) now() time.Time {
 
 // close shuts the app down as it does on quit: no new turns, running ones
 // stopped, then the projects and the registry closed. A closed app is
-// closed again without effect.
+// closed again without effect, and of one that didn't open, what did.
 func (r *run) close(ctx context.Context) error {
-	if r.o == nil {
+	if !r.opened {
 		return nil
 	}
-	defer func() { r.o = nil }()
-	r.o.Refuse()
-	r.stop()
+	defer func() { r.opened, r.o, r.runs, r.stop, r.site = false, nil, nil, nil, nil }()
+	if r.o != nil {
+		r.o.Refuse()
+	}
+	if r.runs != nil {
+		r.runs.Refuse()
+	}
+	if r.stop != nil {
+		r.stop()
+	}
+	if r.site != nil {
+		defer r.site.close()
+	}
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := r.o.Wait(wctx); err != nil {
-		r.opt.Log.Warn("scenario: turns still running at the end", "scenario", r.sc.ID, "err", err)
+	if r.o != nil {
+		if err := r.o.Wait(wctx); err != nil {
+			r.opt.Log.Warn("scenario: turns still running at the end", "scenario", r.sc.ID, "err", err)
+		}
+	}
+	if r.runs != nil {
+		if err := r.runs.Wait(wctx); err != nil {
+			r.opt.Log.Warn("scenario: pipeline runs still going at the end", "scenario", r.sc.ID, "err", err)
+		}
 	}
 	return errors.Join(r.pm.CloseAll(ctx), r.reg.Close())
 }
@@ -871,7 +918,8 @@ func (r *run) nextChat(ctx context.Context) error {
 // pollEvery is how often the runner looks at the chat.
 const pollEvery = 25 * time.Millisecond
 
-// idle waits until the chat's turn has ended. A card or form the turn
+// idle waits until the chat's turn has ended, and the finish turns of the
+// pipeline runs it started (8.3). A card or form the turn
 // waits for is answered as a user without an opinion would: an approval
 // once, a question with its recommended or first option.
 func (r *run) idle(ctx context.Context) error {
@@ -880,7 +928,15 @@ func (r *run) idle(ctx context.Context) error {
 	for {
 		l := r.o.Live(r.pid, r.cid)
 		if !l.Running {
-			return nil
+			more, err := r.waitsForRun(ctx)
+			if err != nil {
+				return err
+			}
+			// A finish turn may have started, and taken the last task, since
+			// l was read.
+			if now := r.o.Live(r.pid, r.cid); !more && !now.Running && now.Turn == l.Turn {
+				return nil
+			}
 		}
 		if w := l.Waiting; w != nil {
 			if err := r.answer(ctx, *w); err != nil {

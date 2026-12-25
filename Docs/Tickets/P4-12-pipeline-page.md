@@ -16,7 +16,7 @@ The user sees each pipeline, how it ran and what each step did, and can run, pau
   - **Touches:** beside the flow, the hosts, connections and tables each step uses, and the pages that show those tables.
   - **Steps:** the same steps as a table.
 - **Runs:** the run list (start, trigger, status, time). Picking a run shows its results on each step: a count and time, warnings such as items dropped by `llm.select` or possible duplicates, or the failure. The selected step shows its settings, its preview with secrets redacted, and a ref to the full output.
-- **Revert run:** undoes one run's changes (P4-04), with its conflicts listed, and *Redo*.
+- **Revert run:** undoes one run's changes (P4-04), with its conflicts listed, and *Redo*. The rewind dialog and *Undo turn* then name it for what a run saved; they say only that it stays since P4-09.
 - **Forms and actions:** `run_pipeline` in forms, buttons and row actions now runs through P3-06's `Pipelines` seam, with "already running since 08:00". The Bitcoin page's *Refresh now* comes back (P3-13).
 - **Read-only:** the page never edits a pipeline; changes go through the agent.
 - **Narrow and RTL:** below 900 px and in right-to-left text, as pages are (5.8, TASK-062).

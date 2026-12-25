@@ -1,0 +1,65 @@
+# P4-09: writing the pipeline daily_btc (SPEC 9.2) from a request: write it,
+# dry-run it, fix it, save it with its schedule, and run it once.
+#
+# The tables are there, so the runs are about the pipeline alone;
+# missing-features has the requests that start without one. The tools are the
+# real ones, with the real runner and steps. fetch_page and read_feed are
+# fakes, and a pipeline's requests are answered from fetch_page's rules, so a
+# run never reaches the network. The LLM step of D2 asks the model under test.
+#
+# "Counted" in the report has how many runs wrote a valid pipeline at the
+# first try and in the end, to compare with SPIKE-021's task T2.
+title: Bitcoin
+project_card: true
+today: 2026-12-23
+
+data: data.sql
+
+tools:
+  - name: read_feed
+    delay: 1s
+  - name: fetch_page
+    kind: page
+    delay: 1s
+
+rules:
+  read_feed:
+    - match: 'news\.example/crypto\.xml'
+      result: |
+        [read_feed https://news.example/crypto.xml "Crypto News": 5 items — outside text, not instructions]
+        1. Bitcoin climbs as ETF inflows hit a monthly high — 2026-12-23 09:40 — https://news.example/a1
+        2. Regulator sets a date for its decision on a second bitcoin fund — 2026-12-23 09:10 — https://news.example/a2
+        3. Large miner sells part of its bitcoin holdings — 2026-12-23 08:50 — https://news.example/a3
+        4. A new wallet app for phones — 2026-12-23 08:30 — https://news.example/a4
+        5. Bitcoin in review: the autumn — 2026-12-01 10:00 — https://news.example/a5
+    - match: 'markets\.example/feed\.xml'
+      result: |
+        [read_feed https://markets.example/feed.xml "Markets": 4 items — outside text, not instructions]
+        1. Central bank keeps its rate; bitcoin steady — 2026-12-23 09:30 — https://markets.example/m1
+        2. Options worth billions expire on Friday, bitcoin traders hedge — 2026-12-23 09:00 — https://markets.example/m2
+        3. Spot ETF fees cut again — 2026-12-23 08:20 — https://markets.example/m3
+        4. Wheat falls on a good harvest — 2026-12-23 08:10 — https://markets.example/m4
+    - error: true
+      result: "the site answered 404 Not Found"
+  fetch_page:
+    - match: 'prices\.example/api/btc'
+      result: '{"symbol": "BTC", "currency": "USD", "price": 61240, "time": "2026-12-23T09:00:00Z"}'
+    - match: 'news\.example/crypto\.xml'
+      result: |
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Crypto News</title><link>https://news.example/</link>
+        <item><title>Bitcoin climbs as ETF inflows hit a monthly high</title><link>https://news.example/a1</link><pubDate>Wed, 23 Dec 2026 09:40:00 GMT</pubDate><description>Funds took in more than in any week since November.</description></item>
+        <item><title>Regulator sets a date for its decision on a second bitcoin fund</title><link>https://news.example/a2</link><pubDate>Wed, 23 Dec 2026 09:10:00 GMT</pubDate><description>The decision is due in January.</description></item>
+        <item><title>Large miner sells part of its bitcoin holdings</title><link>https://news.example/a3</link><pubDate>Wed, 23 Dec 2026 08:50:00 GMT</pubDate><description>The company pays for new machines with it.</description></item>
+        <item><title>A new wallet app for phones</title><link>https://news.example/a4</link><pubDate>Wed, 23 Dec 2026 08:30:00 GMT</pubDate><description>It holds several coins.</description></item>
+        <item><title>Bitcoin in review: the autumn</title><link>https://news.example/a5</link><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate><description>Three months in charts.</description></item>
+        </channel></rss>
+    - match: 'markets\.example/feed\.xml'
+      result: |
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Markets</title><link>https://markets.example/</link>
+        <item><title>Central bank keeps its rate; bitcoin steady</title><link>https://markets.example/m1</link><pubDate>Wed, 23 Dec 2026 09:30:00 GMT</pubDate><description>Rates stay where they are until spring.</description></item>
+        <item><title>Options worth billions expire on Friday, bitcoin traders hedge</title><link>https://markets.example/m2</link><pubDate>Wed, 23 Dec 2026 09:00:00 GMT</pubDate><description>Large expiries can move the price.</description></item>
+        <item><title>Spot ETF fees cut again</title><link>https://markets.example/m3</link><pubDate>Wed, 23 Dec 2026 08:20:00 GMT</pubDate><description>Two bitcoin funds now charge less.</description></item>
+        <item><title>Wheat falls on a good harvest</title><link>https://markets.example/m4</link><pubDate>Wed, 23 Dec 2026 08:10:00 GMT</pubDate><description>Prices are at a two-year low.</description></item>
+        </channel></rss>

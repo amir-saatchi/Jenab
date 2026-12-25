@@ -15,7 +15,6 @@ import (
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
-	"github.com/amir-saatchi/jenab/internal/limit"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/tool"
@@ -75,6 +74,18 @@ type turn struct {
 	// byUser: the user started the turn in the chat; only such a turn's
 	// open_page may dock its page (Env.DockPage).
 	byUser bool
+	// app: the app started the turn with a finish notice, first (8.3).
+	app   bool
+	first id.Message
+	// output is the output tokens of the turn's answers, thinking
+	// included, and subRequests the requests of its subagents, whose tokens
+	// count too, for a turn the app started (system_turn_max_tokens).
+	output      int
+	subRequests int
+	// tasks is the turn's Env.Tasks; nil before a call needs it.
+	tasks *turnTasks
+	// answered: the turn's last answer has text.
+	answered bool
 	// docked: an open_page call of the turn docked its page (autoDock).
 	docked bool
 }
@@ -103,7 +114,7 @@ func (r *runner) turn(ctx context.Context, n int) (*turn, bool) {
 		return t, false
 	}
 	for {
-		last := t.requests+1 >= t.set.LLM.TurnMaxRequests
+		last := r.lastDue(t)
 		more, err := r.step(ctx, t, last)
 		if err != nil {
 			r.finish(ctx, t, err)
@@ -119,6 +130,7 @@ func (r *runner) turn(ctx context.Context, n int) (*turn, bool) {
 		if r.newMessages(t) {
 			continue // a message came during the answer; after the cap, one more request without calls answers it
 		}
+		r.answered(ctx, t)
 		cs.mu.Lock()
 		r.idle(false)
 		cs.mu.Unlock()
@@ -133,6 +145,9 @@ func (r *runner) begin(ctx context.Context, t *turn) error {
 		return err
 	}
 	t.ch = ch
+	if err := r.readStart(ctx, t); err != nil {
+		return err
+	}
 	prov, mid, err := r.o.d.Models.Resolve(ch.Model)
 	if err != nil {
 		return err
@@ -185,6 +200,8 @@ func (r *runner) step(ctx context.Context, t *turn, last bool) (bool, error) {
 		}
 	}
 	r.noted(t, req, resp, last)
+	t.output += resp.usage.Output
+	t.answered = slices.ContainsFunc(resp.parts, func(p chat.Part) bool { return p.Text != nil && strings.TrimSpace(p.Text.Text) != "" })
 	var calls []chat.ToolCall
 	for _, p := range resp.parts {
 		if p.ToolCall != nil {
@@ -192,6 +209,7 @@ func (r *runner) step(ctx context.Context, t *turn, last bool) (bool, error) {
 		}
 	}
 	if len(calls) > 0 {
+		told := t.tasks.told()
 		ok, err := r.runTools(ctx, t, resp, calls, last)
 		if err != nil {
 			return false, err
@@ -203,16 +221,21 @@ func (r *runner) step(ctx context.Context, t *turn, last bool) (bool, error) {
 			// A write that carried the answer ends the turn when every
 			// call succeeded and no message came meanwhile (TASK-033).
 			if a := r.callAnswer(calls); ok && a != "" && !r.newMessages(t) {
+				t.answered = true
+				t.tasks.keep(told)
 				return false, r.answerWith(ctx, t, req, a)
 			}
 			return true, nil
 		}
 	}
-	capped := 0
+	capped, limited := "", ""
 	if last {
-		capped = t.set.LLM.TurnMaxRequests
+		capped = r.capText(t)
 	}
-	if s := cut(resp, capped); s != "" {
+	if req.MaxTokens > 0 && r.byApp(t) {
+		limited = appTokensText(t.set.LLM.SystemTurnMaxTokens)
+	}
+	if s := cut(resp, capped, limited); s != "" {
 		n := chat.Notice{Kind: chat.NoticeAnswerCut, Text: s}
 		if err := r.writeMessage(ctx, chat.Message{Chat: t.ch.ID, Turn: t.n, Role: chat.RoleUser, Parts: []chat.Part{{Kind: chat.PartNotice, Notice: &n}}}); err != nil {
 			return false, err
@@ -343,11 +366,15 @@ func (resp *response) stopped() []chat.Part {
 }
 
 // cut is the notice for a final answer that ended early or had no text,
-// or "" (8.3). capped is the request cap when the answer is the last
-// request's, whose tool calls are not run; 0 otherwise.
-func cut(resp *response, capped int) string {
+// or "" (8.3). capped is the cap, such as "25 requests", when the answer
+// is the last request's, whose tool calls are not run; "" otherwise.
+// limited is the cap that limited the request's output, or "".
+func cut(resp *response, capped, limited string) string {
 	switch resp.stop {
 	case provider.StopMaxTokens:
+		if limited != "" {
+			return "[the answer was cut off: it reached the limit of " + limited + ". Send a message to continue.]"
+		}
 		return "[the answer was cut off: it reached the model's output limit]"
 	case provider.StopRefused:
 		return "[the answer stopped: the model or the provider's content filter refused it]"
@@ -357,8 +384,8 @@ func cut(resp *response, capped int) string {
 			return ""
 		}
 	}
-	if capped > 0 {
-		return fmt.Sprintf("[the turn reached its limit of %d requests before the model answered. Send a message to continue.]", capped)
+	if capped != "" {
+		return fmt.Sprintf("[the turn reached its limit of %s before the model answered. Send a message to continue.]", capped)
 	}
 	return "[the model sent an empty answer]"
 }
@@ -451,7 +478,7 @@ func minutes(d time.Duration) string {
 func (r *runner) stream(ctx context.Context, t *turn, req provider.Request, resp *response) error {
 	co := newCoalescer(deltaEvery, r.o.pub.Delta)
 	defer co.flush()
-	for ev, err := range r.o.d.Models.Stream(ctx, limit.Interactive, req) {
+	for ev, err := range r.o.d.Models.Stream(ctx, r.priority(t), req) {
 		if err != nil {
 			return err
 		}
@@ -525,7 +552,7 @@ func (r *runner) runTools(ctx context.Context, t *turn, resp *response, calls []
 	tm := &toolMsg{r: r, t: t, id: resp.toolID, why: resp.why()}
 	allBad, allOK := !last, !last
 	for i, c := range calls {
-		parts := []chat.Part{{Kind: chat.PartToolResult, ToolResult: &chat.ToolResult{CallID: c.ID, Text: "not run: the turn reached its request limit", IsError: true}}}
+		parts := []chat.Part{{Kind: chat.PartToolResult, ToolResult: &chat.ToolResult{CallID: c.ID, Text: notRunAtLimit, IsError: true}}}
 		if !last || r.atLimit(c.Name) {
 			var bad bool
 			cctx, reads := r.callCtx(ctx)
@@ -558,6 +585,10 @@ func (r *runner) runTools(ctx context.Context, t *turn, resp *response, calls []
 	}
 	return false, nil
 }
+
+// notRunAtLimit is the result of a call in the answer to a turn's last
+// request.
+const notRunAtLimit = "not run: the turn reached its request limit"
 
 // atLimit reports whether the tool runs in the answer to the turn's last
 // request (Spec.AtLimit).
@@ -674,16 +705,19 @@ func (r *runner) runTool(ctx context.Context, t *turn, tm *toolMsg, msg id.Messa
 	if !tl.Spec().IsOn() {
 		return result(c.Name + " is turned off in Settings"), false
 	}
-	// Every chat turn now is one the user started: tools for those
-	// (Spec.UserTurns) run here and not in subagents. Turns the app
-	// starts (8.3) will leave them out.
+	if tl.Spec().UserTurns && r.byApp(t) {
+		// Refused here and not left out of the request, whose tools stay
+		// the same for the cache (3.1).
+		return result(c.Name + " runs only in a turn the user started, and the app started this one after a background task. Tell the user what you want it for."), false
+	}
 	env := &tool.Env{
 		Project: r.p, Chat: t.ch.ID, Message: msg, Turn: t.n, Source: id.SourceOf("message", string(msg)),
 		AtTurnEnd:    func(f func()) { t.atEnd = append(t.atEnd, f) },
 		BeforeAnswer: func(k chat.NoticeKind, f func() string) { t.checks = append(t.checks, answerCheck{k, f}) },
 		Model:        t.model,
 		DockPage:     r.dockPage(t),
-		Priority:     limit.Interactive, PreviewTokens: t.set.Context.ToolPreviewTokens, ChatStatus: r.o.ChatStatus,
+		Tasks:        r.tasks(t),
+		Priority:     r.priority(t), PreviewTokens: t.set.Context.ToolPreviewTokens, ChatStatus: r.o.ChatStatus,
 		Ask: func(ctx context.Context, q chat.Question) (chat.Question, error) {
 			p, err := r.await(ctx, tm, chat.Part{Kind: chat.PartQuestion, Question: &q})
 			return *p.Question, err

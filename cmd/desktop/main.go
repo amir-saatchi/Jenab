@@ -213,7 +213,11 @@ func run() (err error) {
 	// projects' events (P4-10); it is set once the runner exists.
 	projectEvents := &pipeline.SchedulerEvents{Publisher: pub}
 	tools := tool.NewRegistry()
+	var orch *agent.Orchestrator // set below, before anything opens a project
 	projects := project.NewManager(project.Deps{Paths: paths, Registry: registry, Log: log, Events: projectEvents,
+		// Finish notices of runs that ended while the project was closed
+		// (SPEC 8.3, P4-09).
+		Opened:    func(p id.Project) { orch.TasksAtOpen(p) },
 		OldTables: agent.OldTables(tools),
 		Level: func() project.Level {
 			l, err := project.ParseLevel(live.Get().Approvals.DefaultLevel)
@@ -263,7 +267,8 @@ func run() (err error) {
 	loginStarter := newLoginStarter()
 	alerts := &app.RunAlerts{Notify: notifyLater, Settings: live, Login: loginStarter, Events: pub, Log: log}
 	runs := pipeline.New(pipeline.Deps{Context: ctx, Projects: projects, MaxParallel: settings.Scheduler.MaxParallelRuns,
-		Alerts: alerts, Log: log})
+		Alerts: alerts, Log: log,
+		Ended: func(p id.Project, rid id.Run) { orch.TaskEnded(p, tool.RunTask(rid)) }})
 	// LLM steps (SPEC 6.5, P4-08): their model aliases are checked at
 	// save and at a run's start, against llm.models as it is then.
 	view.SetModels(llmstep.Aliases{Get: func() map[string]string { return live.Get().LLM.Models }, Resolve: models.Resolve})
@@ -291,7 +296,7 @@ func run() (err error) {
 		Paused: settings.Scheduler.Paused, Resumed: settings.Scheduler.ResumedAt, Scheduled: alerts.Scheduled, Log: log})
 	projectEvents.Set(sched)
 	alerts.Flags = sched
-	tools.Add(tool.Builtin(tool.Deps{Web: webClient, Search: search})...)
+	tools.Add(tool.Builtin(tool.Deps{Web: webClient, Search: search, Runs: runs})...)
 	tools.Add(agent.Tools()...)
 	var chatReset func(id.Project, id.Chat)
 	if runtime.GOOS == "windows" { // desktop control is Windows-only in v1 (SPEC 8.10)
@@ -312,8 +317,17 @@ func run() (err error) {
 	if settings.DevTools {
 		traces = agent.NewTraces()
 	}
-	orch := agent.New(agent.Deps{Context: ctx, Projects: projects, Models: models, Tools: tools,
+	orch = agent.New(agent.Deps{Context: ctx, Projects: projects, Models: models, Tools: tools,
 		Settings: live.Get, Events: pub, Skills: skills, Traces: traces, Log: log, ChatReset: chatReset,
+		// The chats' background tasks are pipeline runs (SPEC 8.3, P4-09).
+		TaskEnd: func(ctx context.Context, p *project.Project, task string) (*tool.TaskEnd, error) {
+			return tool.RunEnd(ctx, runs, p.ID, task)
+		},
+		StopTask: func(p id.Project, task string) {
+			if rid, ok := tool.TaskRun(task); ok {
+				runs.Stop(p, rid)
+			}
+		},
 		Card: func(ctx context.Context, p *project.Project) (string, error) {
 			return tool.ProjectCard(ctx, p, time.Now())
 		}})

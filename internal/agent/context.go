@@ -252,6 +252,7 @@ func (r *runner) request(ctx context.Context, t *turn, last bool) (provider.Requ
 	if last {
 		req.ToolChoice = provider.ToolsNone
 	}
+	r.limitOutput(t, &req, last)
 	w.last = r.o.d.Now()
 	return req, nil
 }

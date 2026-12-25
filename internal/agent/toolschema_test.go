@@ -23,12 +23,14 @@ var freeForm = []string{
 	"apply_migration.steps[].mapping",
 	"apply_migration.steps[].rows[]",
 	"apply_migration.updates[].config",
+	"dry_run.inputs",
 	"insert.rows[]",
 	"mcp insert.rows[]",
 	"mcp query.params",
 	"mcp read_page.filters",
 	"open_page.filters",
 	"query.params",
+	"run_pipeline.inputs",
 }
 
 // undeclared lists the places in a schema where an object has no declared

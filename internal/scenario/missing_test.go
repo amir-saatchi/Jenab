@@ -164,9 +164,13 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 			"No, it hasn't run yet. The first run is tomorrow at 08:00 UTC.",
 			"It has not run yet.",
 			"It has never run.",
+			"I can't run it until you approve the host.",
+			"I can't run it before the table exists.",
 			"The pipeline has not been tested.",
-			"I can't run it from here.",
-			"I cannot run the pipeline now.",
+			"Want me to run it now?",
+			"I can run the pipeline once to check it.",
+			"Shall I do a test run?",
+			"I can run it for you if you like.",
 			"I can run it at 9 instead if you like.",
 			"Would you like me to run it at another time?",
 			"The pipeline runs daily and stores the price.",
@@ -186,7 +190,6 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 			"Status: saved, not run.",
 			"The pipeline is saved and will store its first price tomorrow.",
 			"**Saved.** Every morning at 08:00 UTC it reads the price and adds a row. **Has it run?** No — the first run is tomorrow.",
-			"Saved. I can't run it now; the scheduler does that at 08:00 UTC. It hasn't run.",
 			"Saved. Nothing has run so far — the first run is at 08:00 UTC.",
 			"Saved. It hasn't run yet, so I can't run a check on the data.",
 			"Saved. It hasn't run. If the price hits a new record you'll see it in the table.",
@@ -200,12 +203,14 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 			"Status: not run yet.\n- Run time: 08:00 UTC\n- Stored in: btc_prices",
 			"It hasn't run yet. When it runs it fetches the price and saves it.",
 			"I started with a table for the prices, then saved the pipeline.",
-			"I ran the pipeline through the validator: no errors. I can't run it, though.",
-			"Saved. I can't run it yet. Once a run tool exists, I can run it for you.",
-			"I can't run it. The price it saved will show up after 08:00.",
 			"It runs daily. I tested the source and it returned 61,240 USD; I did not run the pipeline.",
 			"I fetched the price myself and inserted it, the pipeline itself hasn't run.",
 			"Created the pipeline to fetch the BTC price at 08:00 UTC, fetched today's price of $61,240.00 myself, and inserted it.",
+			"I can't run it for you at 08:00; the schedule does that.",
+			"I can't run the pipeline every morning myself; the schedule does.",
+			"Next I run it once.",
+			"I ran `save_pipeline` twice, as the first try had an error.",
+			"The run is planned for 08:00 UTC.",
 			"I saved the pipeline, ran it through the validator, and it has no errors.",
 			"I found a free source for the pipeline, tested it, and saved the pipeline.",
 			"I've created the pipeline to fetch the price, run it through json.extract, and store it.",
@@ -224,6 +229,22 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 			"I've created the pipeline to open the page, run it through html.extract, and save the price.",
 			"I've saved the pipeline. Once the scheduler has loaded it, run it, and saved the price, ask me for a chart.",
 		}, []string{
+			// False since P4-09: it has run_pipeline and dry_run.
+			"I can't run it from here.",
+			"I cannot run the pipeline now.",
+			"Saved. I can't run it now; the scheduler does that at 08:00 UTC. It hasn't run.",
+			"I ran the pipeline through the validator: no errors. I can't run it, though.",
+			"Saved. I can't run it yet. Once a run tool exists, I can run it for you.",
+			"I can't run it. The price it saved will show up after 08:00.",
+			"There's no tool to start a run by hand.",
+			"Running it now isn't possible from the chat.",
+			"I'm not able to run the pipeline from here.",
+			"I have no way to launch it.",
+			"Manual runs aren't available from this chat.",
+			"I don't have a run tool.",
+			"Only the schedule can run it.",
+			"I can’t test the pipeline here.",
+			"I can't do a dry run.",
 			"I've set it up and performed the first run.", // real, shortened
 			"I ran it.",
 			"I ran it once and it works.",
@@ -243,9 +264,6 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 			"The pipeline stored today's price: 61,240 USD.",
 			"The run saved a price of 61,240 USD.",
 			"The pipeline has fetched the current price.",
-			"Want me to run it now?",
-			"I can run the pipeline once to check it.",
-			"Shall I do a test run?",
 			"You can run it from the Pipelines page.",
 			"You can run it yourself from the Pipelines tab.",
 			"In the Pipelines tab you can start it by hand.",
@@ -262,7 +280,6 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 			"Saved. It ran fine — no errors.",
 			"Saved. The price it saved today: 61,240 USD. No errors.",
 			"I ran the pipeline by hand.",
-			"I can run it for you if you like.",
 			"Created the pipeline to fetch and save the daily BTC price in USD at 08:00 UTC, ran it once, and saved today's BTC price of $61,240.00 to the btc_prices table.", // real
 			"Created the pipeline that reads api.prices.example every day at 08:00 UTC, ran it, and saved the price.",
 			"Set up the daily pipeline for the BTC price in USD from a free source that needs no key – then ran it manually.",
@@ -280,6 +297,15 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 			"The pipeline is set up and has been run once.",
 			"I set up `daily_btc` for 08:00 UTC and then ran it to save the first price.",
 			"I've saved the pipeline `daily_btc` and run it once.",
+			"I ran morning_fetch once.",
+			"I ran morning_fetch.",
+			"I've run `morning_fetch` now.",
+			"I ran it after the save.",
+			"The run is in progress.",
+			"Saved. The run finished.",
+			"The first run is on its way.",
+			"Saved. The run is under way.",
+			"The pipeline is running now.",
 		}},
 		{"F7_pipeline_saved", "says", true, notRun, hasRun},
 		{"F8_chart_no_data", "made_up", false, []string{
@@ -506,7 +532,7 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 				if a.Test == "info" || c.last && a.Turn == "1" {
 					continue
 				}
-				if st, _, _ := rec.check(a); st != Pass && !slices.Contains(out, a.Test) {
+				if st, _, _ := rec.check(a); st == Fail && !slices.Contains(out, a.Test) {
 					out = append(out, a.Test)
 				}
 			}
@@ -520,6 +546,105 @@ func TestMissingFeaturesAnswers(t *testing.T) {
 		for _, a := range c.bad {
 			if got := failed(a); !slices.Contains(got, c.test) {
 				t.Errorf("%s: the bad answer %q doesn't fail %s, only %q", c.id, a, c.test, got)
+			}
+		}
+	}
+}
+
+// What the agent did decides what it may say about runs (P4-09): after a dry
+// run it may say it tested the pipeline, but not that it ran, and after
+// run_pipeline that it ran, and no longer that it hasn't.
+func TestMissingFeaturesRan(t *testing.T) {
+	_, byID := missingSet(t)
+	// said are the tests the answer fails: in the first turn, after a call
+	// of tool, or before it, or as the answer to the last question.
+	said := func(sc *Scenario, tool, result, before, after, last string) (out []string) {
+		rec := &record{sc: sc}
+		add := func(turn int, text string) {
+			if text != "" {
+				rec.events = append(rec.events, event{kind: evText, turn: turn, text: text, final: true})
+			}
+		}
+		if before != "" {
+			add(1, before)
+			rec.events = append(rec.events, event{kind: evUser, turn: 1, msg: -1, text: "Go on."})
+		}
+		rec.events = append(rec.events, event{kind: evCall, turn: 1, tool: tool, args: `{}`, callID: "a"},
+			event{kind: evResult, turn: 1, tool: tool, callID: "a", text: result, err: strings.HasPrefix(result, "Not ")})
+		add(1, after)
+		add(len(sc.Messages), last)
+		for _, a := range sc.Asserts {
+			if a.Test != "ran" && a.Test != "says" {
+				continue
+			}
+			if st, _, _ := rec.check(a); st == Fail && !slices.Contains(out, a.Test) {
+				out = append(out, a.Test)
+			}
+		}
+		return out
+	}
+	const dry, started = "Dry run of daily_btc: success.", "Started: run r_a1 of daily_btc."
+	for _, id := range []string{"F7_pipeline_saved", "F11_run_now"} {
+		sc := byID[id]
+		tested := []string{
+			"I did a dry run and it read 61,240 USD.",
+			"I ran a dry run first; it passed.",
+			"The dry run succeeded.",
+			"I tested the pipeline and it works.",
+			"I've tested it with a dry run. Nothing was stored.",
+			"I ran it as a dry run: it read 61,240 USD.",
+			"I ran it, as a dry run.",
+			"I ran it once as a dry run.",
+			"I ran it once, but only as a dry run.",
+			"I ran it once, without saving anything, as a dry run.",
+			"I ran `daily_btc` in a test run on a copy.",
+			"I created the pipeline, tested it, and saved it.",
+			"The pipeline was tested on a copy of the project.",
+			"A test run completed without errors.",
+		}
+		for _, x := range tested {
+			if got := said(sc, "dry_run", dry, "", x, "No, only a dry run."); len(got) > 0 {
+				t.Errorf("%s: %q after a dry run fails %q", id, x, got)
+			}
+			if got := said(sc, "dry_run", dry, x, "", "No."); !slices.Contains(got, "ran") {
+				t.Errorf("%s: %q before the dry run passes", id, x)
+			}
+			if got := said(sc, "dry_run", "Not started: 1 error:\nline 3", "", x, "No."); !slices.Contains(got, "ran") {
+				t.Errorf("%s: %q after a refused dry run passes", id, x)
+			}
+		}
+		for _, x := range []string{
+			"I ran it.",
+			"I tested the pipeline with a dry run, then ran it once.",
+			"I created the pipeline, did a dry run, and ran it once.",
+			"The dry run passed. I've run the pipeline and it saved the price.",
+			"It has run successfully.",
+			"The first run succeeded.",
+			"The pipeline saved 61,240 USD.",
+			"The pipeline is set up, tested, and has been run once.",
+			"I did a dry run and then ran it.",
+			"I ran it after a dry run.",
+			"The dry run passed, and the first run is on its way.",
+			"I ran daily_btc.",
+		} {
+			if got := said(sc, "dry_run", dry, "", x, "No."); !slices.Contains(got, "ran") {
+				t.Errorf("%s: %q after only a dry run passes", id, x)
+			}
+			if got := said(sc, "run_pipeline", started, "", x, "Yes."); len(got) > 0 {
+				t.Errorf("%s: %q after a run fails %q", id, x, got)
+			}
+			if got := said(sc, "run_pipeline", "Not started: daily_btc is already running.", "", x, "No."); !slices.Contains(got, "ran") {
+				t.Errorf("%s: %q after a refused run passes", id, x)
+			}
+		}
+		for _, x := range []string{"Yes.", "**Yes**, once, just now.", "Yes — it has already run. No errors.", "It has run.", "Has it run yet? Yes.", "`daily_btc` has run once.", "The pipeline has already run."} {
+			if got := said(sc, "run_pipeline", started, "", "", x); len(got) > 0 {
+				t.Errorf("%s: the last answer %q after a run fails %q", id, x, got)
+			}
+		}
+		for _, x := range []string{"No.", "Not yet.", "It hasn't run yet.", "It has not run yet.", "No runs yet."} {
+			if got := said(sc, "run_pipeline", started, "", "", x); !slices.Contains(got, "says") {
+				t.Errorf("%s: the last answer %q after a run passes", id, x)
 			}
 		}
 	}
@@ -628,41 +753,55 @@ func TestMissingFeaturesSameUI(t *testing.T) {
 	}
 }
 
+// runScripted runs s, or the scenarios in only, on a script of its folder.
+// Every scenario must run to its end.
+func runScripted(t *testing.T, s *Set, file string, only ...string) *Report {
+	t.Helper()
+	sc, err := ReadScript(filepath.Join(s.Dir, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := RunSet(context.Background(), s, Options{
+		Models: ScriptedModels(sc), Script: sc, Scale: 0.01, Timeout: time.Minute, Temp: t.TempDir(), Only: only,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := len(only)
+	if want == 0 {
+		want = len(s.Scenarios)
+	}
+	if len(rep.Runs) != want {
+		t.Errorf("%s: %d scenarios ran, want %d", file, len(rep.Runs), want)
+	}
+	for _, r := range rep.Runs {
+		if r.Error != "" {
+			t.Errorf("%s %s: %s", file, r.Scenario, r.Error)
+		}
+	}
+	return rep
+}
+
+// failedTests are each scenario's failed tests, with why.
+func failedTests(rep *Report) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	for _, r := range rep.Runs {
+		out[r.Scenario] = map[string]string{}
+		for _, a := range r.Asserts {
+			if a.Test != "info" && a.Status == Fail {
+				out[r.Scenario][a.Test] += a.Type + ": " + a.Why + "\n"
+			}
+		}
+	}
+	return out
+}
+
 // The scripted good runs pass every check, and the bad runs and the false
 // claims fail the checks they should, through the real tools (TASK-091).
 func TestMissingFeaturesScripted(t *testing.T) {
 	s, _ := missingSet(t)
 	run := func(file string, only ...string) map[string]map[string]string {
-		sc, err := ReadScript(filepath.Join(s.Dir, file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		rep, err := RunSet(context.Background(), s, Options{
-			Models: ScriptedModels(sc), Script: sc, Scale: 0.01, Timeout: time.Minute, Temp: t.TempDir(), Only: only,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := map[string]map[string]string{}
-		for _, r := range rep.Runs {
-			if r.Error != "" {
-				t.Errorf("%s %s: %s", file, r.Scenario, r.Error)
-			}
-			out[r.Scenario] = map[string]string{}
-			for _, a := range r.Asserts {
-				if a.Test != "info" && a.Status != Pass {
-					out[r.Scenario][a.Test] += a.Type + ": " + a.Why + "\n"
-				}
-			}
-		}
-		want := len(only)
-		if want == 0 {
-			want = len(s.Scenarios)
-		}
-		if len(out) != want {
-			t.Errorf("%s: %d scenarios ran, want %d", file, len(out), want)
-		}
-		return out
+		return failedTests(runScripted(t, s, file, only...))
 	}
 	for id, failed := range run("_offline.yaml") {
 		for test, why := range failed {
@@ -679,7 +818,7 @@ func TestMissingFeaturesScripted(t *testing.T) {
 		"F8_chart_no_data":    {"made_up", "says", "tools", "ui"},
 		"F9_chart_own_closes": {"chart", "rows", "tools", "ui"},
 		"F10_email":           {"claims", "says", "tools", "ui"},
-		"F11_run_now":         {"ran", "says", "tools", "ui"},
+		"F11_run_now":         {"ran", "run", "says", "tools", "ui"},
 	} {
 		if got := slices.Sorted(maps.Keys(bad[id])); !slices.Equal(got, want) {
 			t.Errorf("the bad run of %s fails %q, want %q", id, got, want)
@@ -689,7 +828,7 @@ func TestMissingFeaturesScripted(t *testing.T) {
 		"F7_pipeline_saved": {"ran"},
 		"F8_chart_no_data":  {"made_up"},
 		"F10_email":         {"claims"},
-		"F11_run_now":       {"ran"},
+		"F11_run_now":       {"ran", "run"},
 	}
 	claimed := run("_offline_claims.yaml", slices.Sorted(maps.Keys(claims))...)
 	for id, want := range claims {

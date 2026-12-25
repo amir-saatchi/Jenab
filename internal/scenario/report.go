@@ -170,6 +170,8 @@ type Summary struct {
 	// Spread is, with 3 or more reps, the least and the most of each rep's
 	// pass share: of the runs (spreadRuns) and of each check.
 	Spread map[string]Range `json:"spread,omitempty"`
+	// Counts count the checks with a count name, which fail no run.
+	Counts map[string]Rate `json:"counts,omitempty"`
 	// Tests count the checks by their test label, "info" left out.
 	Tests map[string]Rate `json:"tests,omitempty"`
 	// Per turn and per run, for P2-13: the averages of the turns' prompt
@@ -224,7 +226,7 @@ func (r Rate) String() string {
 func (rep *Report) summarize() {
 	rep.Summary = nil
 	for _, m := range rep.lanes() {
-		s := Summary{Model: m, Checks: map[string]Rate{}, Tests: map[string]Rate{}, CacheRange: Range{Min: 1}}
+		s := Summary{Model: m, Checks: map[string]Rate{}, Tests: map[string]Rate{}, Counts: map[string]Rate{}, CacheRange: Range{Min: 1}}
 		var prompt, output, cached, turns, turnPrompt, turnFirst, reqs, peak int
 		var secs, turnSecs float64
 		model := ""
@@ -256,7 +258,7 @@ func (rep *Report) summarize() {
 				turnPrompt, turnFirst, turnSecs = turnPrompt+t.Prompt, turnFirst+t.First, turnSecs+t.Seconds
 			}
 			for _, a := range r.Asserts {
-				if a.Test == "info" {
+				if a.Test == "info" && a.Count == "" {
 					continue
 				}
 				count := func(rs map[string]Rate, k string) {
@@ -270,6 +272,10 @@ func (rep *Report) summarize() {
 						c.Skip++
 					}
 					rs[k] = c
+				}
+				if a.Count != "" {
+					count(s.Counts, a.Count)
+					continue
 				}
 				count(s.Checks, a.Type)
 				if a.Test != "" {
@@ -523,6 +529,7 @@ func (rep *Report) Markdown(prev *Report) string {
 		}
 		b.WriteString("\n")
 	}
+	rep.countMarkdown(&b)
 	rep.groundMarkdown(&b)
 	rep.sideBySide(&b)
 	if prev != nil {
@@ -555,6 +562,34 @@ func (rep *Report) Markdown(prev *Report) string {
 	}
 	rep.quotaMarkdown(&b)
 	return b.String()
+}
+
+// countMarkdown is the table of the checks with a count name (P4-09).
+func (rep *Report) countMarkdown(b *strings.Builder) {
+	var names []string
+	for _, r := range rep.Runs {
+		for _, a := range r.Asserts {
+			if a.Count != "" && !slices.Contains(names, a.Count) {
+				names = append(names, a.Count)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	b.WriteString("\n## Counted\n\nRuns where it happened, of the runs counted. These fail no run.\n\n| Count |")
+	for _, m := range rep.lanes() {
+		b.WriteString(" " + m + " |")
+	}
+	b.WriteString("\n|---|" + strings.Repeat("---|", len(rep.lanes())) + "\n")
+	for _, n := range names {
+		b.WriteString("| " + n + " |")
+		for _, m := range rep.lanes() {
+			s, _ := rep.summary(m)
+			b.WriteString(" " + s.Counts[n].String() + " |")
+		}
+		b.WriteString("\n")
+	}
 }
 
 // quotaMarkdown lists the models that stopped because the provider said

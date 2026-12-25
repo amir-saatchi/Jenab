@@ -144,15 +144,9 @@ func backupBeforeUpdate(ctx context.Context, path, name string, v int, snapshots
 func vacuumInto(ctx context.Context, path, target string, edit func(*sql.Tx) error) error {
 	partial := target + ".partial"
 	removePartial(partial)
-	db, err := sql.Open("sqlite", dsn(path, false, common...))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", partial); err != nil {
+	if err := copyInto(ctx, path, partial); err != nil {
 		removePartial(partial)
-		return fmt.Errorf("store: copy %s: %w", filepath.Base(path), err)
+		return err
 	}
 	if edit != nil {
 		if err := editCopy(ctx, partial, edit); err != nil {
@@ -167,6 +161,21 @@ func vacuumInto(ctx context.Context, path, target string, edit func(*sql.Tx) err
 	if err := os.Rename(partial, target); err != nil {
 		removePartial(partial)
 		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
+// copyInto runs VACUUM INTO target, which must not exist, on a connection
+// of its own.
+func copyInto(ctx context.Context, path, target string) error {
+	db, err := sql.Open("sqlite", dsn(path, false, common...))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", target); err != nil {
+		return fmt.Errorf("store: copy %s: %w", filepath.Base(path), err)
 	}
 	return nil
 }

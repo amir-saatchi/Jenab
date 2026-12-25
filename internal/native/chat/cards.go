@@ -596,6 +596,7 @@ type undo struct {
 	partly bool
 	plan   agent.TurnPlan
 	migr   int
+	runs   []string
 	confl  []agent.TurnConflict
 	more   int // conflicts past those listed
 	skip   []store.UndoItem
@@ -650,6 +651,10 @@ func (s *Screen) undoTurn(c *kit.Context, t *state.Thread, turn int, rewind int6
 			pt := logic.PartlyOf(&st)
 			confirm := func(r bool, plan agent.TurnPlan, m int) {
 				u.open, u.redo, u.partly, u.rest, u.plan, u.migr, u.confl = true, r, pt != nil, logic.IsRest(pt, r), plan, m, nil
+				u.runs = nil
+				if !r {
+					u.runs = st.Runs
+				}
 			}
 			switch {
 			case (redo == nil || !*redo) && st.Undo.Changes > 0:
@@ -788,6 +793,9 @@ func (s *Screen) undoTurn(c *kit.Context, t *state.Thread, turn int, rewind int6
 			}
 			if u.migr > 0 {
 				text += " Table changes from migrations stay, since migrations are never undone."
+			}
+			if len(u.runs) > 0 {
+				text += " " + logic.RunsStay(u.runs)
 			}
 		}
 		kit.Text(c, text).FontSize(14).TextColor(kit.TokensOf(c).MutedForeground)

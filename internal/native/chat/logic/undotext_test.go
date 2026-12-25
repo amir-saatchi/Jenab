@@ -174,3 +174,10 @@ func TestMoreConflictsText(t *testing.T) {
 		}
 	}
 }
+
+func TestRunsStay(t *testing.T) {
+	want := "What the pipeline runs started here saved stays: " + Isolate("daily_btc") + ", " + Isolate("news") + "."
+	if got := RunsStay([]string{"daily_btc", "news"}); got != want {
+		t.Errorf("RunsStay = %q, want %q", got, want)
+	}
+}

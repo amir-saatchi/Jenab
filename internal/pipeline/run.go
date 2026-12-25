@@ -87,14 +87,17 @@ type run struct {
 	id   id.Run
 	proj *project.Project
 	// db is what the run reads, writes and logs to: proj.DB, or for a dry
-	// run (6.8, P4-09) a copy of it, which the run's steps get as
-	// Input.DB.
+	// run (6.8) a copy of it, which the run's steps get as Input.DB. temp
+	// is Input.Temp.
 	db         *store.ProjectDB
+	temp       string
+	dry        bool // a dry run (DryRun): no events, no alert
 	cfg        store.Config
 	pl         *view.Pipeline
 	loc        *time.Location
 	trigger    Trigger
 	src        id.Source
+	chat       id.Chat
 	inputs     map[string]any
 	schema     int // the schema version the steps were last checked against
 	redact     func(string) string
@@ -112,6 +115,9 @@ type run struct {
 	// writes marks its tables (Step.Inside, Request.Outside).
 	outside atomic.Bool
 	logged  bool // the run's row was written (or tried)
+	// late are the tries given up on that haven't returned.
+	late   sync.WaitGroup
+	gaveUp bool // there was one; only the run's goroutine uses it
 
 	mu           sync.Mutex
 	state        string // queued, running, or how it ended
@@ -161,6 +167,9 @@ func (ru *run) main() {
 				defer done()
 				r.alert(rec, ru.proj, ru.db, ru.status())
 			}()
+		}
+		if r.d.Ended != nil && ru.src.Kind() == "message" && ru.proj.Context().Err() == nil && r.d.Context.Err() == nil {
+			r.d.Ended(ru.proj.ID, ru.id)
 		}
 		ru.proj.Release()
 		close(ru.done)
@@ -507,7 +516,7 @@ func (ru *run) step(ctx context.Context, i int, st *view.PipelineStep, outputs m
 			return Output{}, err
 		}
 		w, _ := v.(map[string]any)
-		in := Input{Project: ru.proj, DB: ru.db, Run: ru.id, Pipeline: ru.pl.ID, Step: st.ID, Use: st.Use,
+		in := Input{Project: ru.proj, DB: ru.db, Temp: ru.temp, Dry: ru.dry, Run: ru.id, Pipeline: ru.pl.ID, Step: st.ID, Use: st.Use,
 			Source: id.SourceOf("run", string(ru.id)), Priority: limit.Background, With: w, Written: st.With, Hosts: ru.hosts, Names: ru.names, PerItem: per, Env: env,
 			Item: item, HasItem: hasItem, ItemIndex: index, Redact: ru.redact, Now: r.clock.Now, Log: r.d.Log}
 		out, attempts, tokens, err := ru.tries(ctx, i, st, rt, in, stepLimit)
@@ -757,8 +766,8 @@ type tryResult struct {
 // own transaction). A result within the grace is the try's result, as if
 // it had come in time, with the writes it made until then.
 //
-// The guard and the fence are on the run's db: for a dry run (P4-09),
-// the copy. If the fence times out (the writer is stuck behind a long
+// The guard and the fence are on the run's db: for a dry run (6.8), the
+// copy. If the fence times out (the writer is stuck behind a long
 // request), a write the writer had already taken can still commit after
 // the try was given up on; the log line says so.
 func (ru *run) try(sctx context.Context, rt Step, in *Input, writes bool) tryResult {
@@ -819,9 +828,12 @@ func (ru *run) try(sctx context.Context, rt Step, in *Input, writes bool) tryRes
 			"run", ru.id, "step", in.Step, "err", ru.redact(err.Error()))
 	}
 	n := r.abandoned.Add(1)
+	ru.late.Add(1)
+	ru.gaveUp = true
 	r.d.Log.Warn("pipeline: a step didn't stop within its grace after its context ended; given up on it",
 		"run", ru.id, "step", in.Step, "try", in.Attempt, "cause", context.Cause(sctx), "grace", grace, "abandoned", n)
 	go func() {
+		defer ru.late.Done()
 		res := <-resc
 		n := r.abandoned.Add(-1)
 		r.d.Log.Info("pipeline: a step given up on has returned; its result is dropped", "run", ru.id, "step", in.Step,
@@ -964,7 +976,7 @@ func (ru *run) waiting() {
 func (ru *run) status() Status {
 	ru.mu.Lock()
 	defer ru.mu.Unlock()
-	return Status{Project: ru.proj.ID, Run: ru.id, Pipeline: ru.pl.ID, Trigger: ru.trigger, StartedBy: ru.src, State: ru.state,
+	return Status{Project: ru.proj.ID, Run: ru.id, Pipeline: ru.pl.ID, Trigger: ru.trigger, StartedBy: ru.src, Chat: ru.chat, State: ru.state,
 		Step: ru.stepID, StepN: ru.stepN, Steps: len(ru.pl.Steps), QueuedAt: ru.queuedAt, StartedAt: ru.startedAt,
 		FinishedAt: ru.finishedAt, Error: ru.errText, Tokens: ru.tokens, Outside: ru.outside.Load()}
 }
@@ -973,7 +985,11 @@ func (ru *run) status() Status {
 func (ru *run) Status() []project.Status {
 	ru.mu.Lock()
 	defer ru.mu.Unlock()
-	st := project.Status{ID: string(ru.id), Kind: "run", Title: ru.pl.ID, State: ru.state, Started: ru.queuedAt,
+	title := ru.pl.ID
+	if ru.dry {
+		title += " (dry run)"
+	}
+	st := project.Status{ID: string(ru.id), Kind: "run", Title: title, State: ru.state, Started: ru.queuedAt,
 		LastActivity: ru.lastActivity, Err: ru.errText}
 	if ru.state == string(store.RunRunning) {
 		st.Started, st.Limit = ru.startedAt, ru.stepLimit
@@ -988,7 +1004,7 @@ func (ru *run) Status() []project.Status {
 }
 
 func (ru *run) publish() {
-	if ru.r.d.Events != nil {
+	if ru.r.d.Events != nil && !ru.dry {
 		ru.r.d.Events.RunStatus(ru.status())
 	}
 }

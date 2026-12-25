@@ -36,7 +36,7 @@ const saveViewDescription = `Save a view: a table, chart, stat or form that page
 
 const savePageDescription = `Save a page: rows of views, headings, text, filters and buttons the user opens from the sidebar. Pass the whole page as YAML in config; its id names it, and saving an id that exists replaces that page. Every view a page shows must be saved first. The page is validated first and saved only when it has no errors; the result lists every error with its line. To change a page you read, pass the revision read_config showed.`
 
-const savePipelineDescription = `Save a pipeline: steps from the step catalog that fetch, transform, store and notify, run on a schedule or by hand. Pass the whole pipeline as YAML in config; its id names it, and saving an id that exists replaces that pipeline. The pipeline is validated first and saved only when it has no errors; the result lists every error with its line, and the hosts its steps call. The user is asked to allow new hosts before the save. To change a pipeline you read, pass the revision read_config showed.`
+const savePipelineDescription = `Save a pipeline: steps from the step catalog that fetch, transform, store and notify, run on a schedule or by hand. Pass the whole pipeline as YAML in config; its id names it, and saving an id that exists replaces that pipeline. The pipeline is validated first and saved only when it has no errors; the result lists every error with its line, and the hosts its steps call. The user is asked to allow new hosts before the save. To change a pipeline you read, pass the revision read_config showed. Load the pipelines skill before your first pipeline, and try each new one with dry_run before you save it.`
 
 // validate has no repair limit of its own: it changes nothing, and the
 // request cap bounds it: llm.turn_max_requests a turn (25 by default) and
@@ -403,15 +403,27 @@ func (t *hostSave) Preflight(ctx context.Context, call Call) (Needs, error) {
 	case u.byForms():
 		by += ", with what its forms give it,"
 	}
-	n.Approvals = []chat.Approval{hostsApproval(by, u.ask)}
+	n.Approvals = []chat.Approval{hostsApproval(by, saveRisk, u.ask)}
 	return n, nil
 }
 
+// The risk lines of a card for a pipeline's hosts: at a save, for a run of
+// a saved pipeline, for a dry run, and for hosts that only the inputs of
+// one run name. The approval is the project's in each case, so those for
+// one run say that it stays.
+const (
+	saveRisk  = "The pipeline sends requests there each time it runs, also when no one is watching. They can carry data from this project."
+	dryRisk   = "The dry run sends real requests there now. They can carry data from this project. The host stays allowed for this project afterwards."
+	mixedRisk = "The pipeline sends requests to its own hosts each time it runs, also when no one is watching, and this run to those in the inputs the agent gives it. They can carry data from this project. The hosts stay allowed for this project afterwards."
+	givenRisk = "This run sends requests there, with the inputs the agent gives it. They can carry data from this project. The host stays allowed for this project afterwards."
+)
+
 // hostsApproval is the one card for the new hosts of a pipeline, or of a
-// form for its pipeline (6.7, 8.8); by names it.
-func hostsApproval(by string, hosts []string) chat.Approval {
+// form for its pipeline (6.7, 8.8); by names it, and risk says when the
+// requests go out.
+func hostsApproval(by, risk string, hosts []string) chat.Approval {
 	a := HostApproval(hosts[0], by)
-	a.Risk = "The pipeline sends requests there each time it runs, also when no one is watching. They can carry data from this project."
+	a.Risk = risk
 	if len(hosts) == 1 {
 		return a
 	}

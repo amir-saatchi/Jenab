@@ -40,6 +40,7 @@ type Alert struct {
 	Run         id.Run
 	Pipeline    string
 	Trigger     Trigger
+	Chat        id.Chat         // the chat that started it, or ""
 	State       store.RunStatus // failed, partial or success
 	At          time.Time       // when it ended
 	Error       string          // what went wrong, redacted; "" for a success
@@ -162,7 +163,7 @@ func (r *Runner) alert(ctx context.Context, proj *project.Project, db *store.Pro
 	if s != store.RunSuccess && (!st.Trigger.scheduled() || (s != store.RunFailed && s != store.RunPartial)) {
 		return
 	}
-	a := Alert{Project: proj.ID, ProjectName: proj.Name, Run: st.Run, Pipeline: st.Pipeline, Trigger: st.Trigger,
+	a := Alert{Project: proj.ID, ProjectName: proj.Name, Run: st.Run, Pipeline: st.Pipeline, Trigger: st.Trigger, Chat: st.Chat,
 		State: s, At: st.FinishedAt, Error: st.Error, Outside: st.Outside && st.Error != ""}
 	if a.At.IsZero() {
 		a.At = r.clock.Now()

@@ -273,6 +273,10 @@ func TestBuiltin(t *testing.T) {
 	if dd, ok := s.Get(chat.KindChat, "database-design"); !ok || !slices.Equal(dd.Needs, []string{"request_schema_change"}) {
 		t.Fatalf("database-design: %+v", dd)
 	}
+	pl, ok := s.Get(chat.KindChat, "pipelines")
+	if !ok || strings.Join(pl.LoadWith, ",") != "save_pipeline,dry_run" || !strings.Contains(pl.Description, "anything that runs on a schedule") {
+		t.Fatalf("pipelines: %+v", pl)
+	}
 	sq, ok := s.Get(chat.KindChat, "sql-queries")
 	if !ok || len(sq.LoadWith) != 0 || !strings.Contains(sq.Body, "describe_table") {
 		t.Fatalf("sql-queries: %+v", sq)

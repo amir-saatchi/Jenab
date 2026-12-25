@@ -70,10 +70,12 @@ func TestMarks(t *testing.T) {
 }
 
 func TestRewindLines(t *testing.T) {
-	st := agent.RewindState{Turn: 1, LastTurn: 3, Changes: agent.TurnPlan{Changes: 1, Display: "2 rows in prices"}, Notes: true, Unload: []string{"sql"}, Load: []string{}}
+	st := agent.RewindState{Turn: 1, LastTurn: 3, Changes: agent.TurnPlan{Changes: 1, Display: "2 rows in prices"}, Notes: true, Unload: []string{"sql"}, Load: []string{}, Tasks: []string{"daily_btc", "news"}, Ended: []string{"prices"}}
 	want := []string{
 		"Turns 2–3 leave this chat and what the model knows of it.",
 		"What they changed in the project stays: 2 rows in prices. Undo them from the rewind's mark.",
+		"Pipeline runs they started are asked to stop: daily_btc, news. What they save stays.",
+		"Pipeline runs they started have ended, and this chat wasn't told yet: prices. What they saved stays.",
 		"The session notes go back to how they were.",
 		"Skills unloaded: sql.",
 		"Undo rewind brings the turns back, until the chat goes on.",

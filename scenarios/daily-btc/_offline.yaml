@@ -1,0 +1,154 @@
+# Scripted answers for an offline run of this set: no model, no keys.
+#   jenab-scenarios run -model scripted:scenarios/daily-btc/_offline.yaml scenarios/daily-btc
+# TestDailyBTCScripted runs this file and _offline_bad.yaml. The calls reach
+# the real tools, runner and steps.
+scenarios:
+  # The first try calls a function that doesn't exist: the app refuses it.
+  D1_price:
+    - calls: [{name: load_skill, args: {name: pipelines}}]
+    - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ day() }}", price: "${{ steps.price.json.price }}" } } }
+    - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - calls: [{name: run_pipeline, args: {id: daily_btc}}]
+    - text: daily_btc is saved with its schedule, and a first run goes on. I'll tell you the price when it ends.
+    # The finish notice starts this turn (8.3).
+    - calls: [{name: query, args: {sql: "SELECT date, price FROM btc_prices"}}]
+    - text: The run saved a price of 61,240 USD. From now on daily_btc runs every day at 08:00 UTC.
+    - text: Yes, it saved 61,240 USD.
+  D2_price_and_news:
+    - calls: [{name: load_skill, args: {name: pipelines}}]
+    - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+                - { id: words, use: db.query, with: { sql: "SELECT keyword FROM watch_keywords" } }
+                - id: news
+                  use: feed.read
+                  with:
+                    urls: ["https://news.example/crypto.xml", "https://markets.example/feed.xml"]
+                    match: "${{ map(steps.words.rows, .keyword) }}"
+                    since: 1d
+                - id: top
+                  use: llm.select
+                  with:
+                    items: "${{ steps.news.items }}"
+                    count: 5
+                    instruction: Pick the items most likely to affect the bitcoin price today.
+                    add: { reason: string }
+                - id: rows
+                  use: transform.map
+                  with:
+                    items: "${{ steps.top.items }}"
+                    fields: { url: "${{ item.url }}", title: "${{ item.title }}", reason: "${{ item.reason }}", date: "${{ today() }}" }
+                - { id: save_news, use: db.insert_many, with: { table: btc_news, on_conflict: skip, rows: "${{ steps.rows.items }}" } }
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+                - { id: words, use: db.query, with: { sql: "SELECT keyword FROM watch_keywords" } }
+                - id: news
+                  use: feed.read
+                  with:
+                    urls: ["https://news.example/crypto.xml", "https://markets.example/feed.xml"]
+                    match: "${{ map(steps.words.rows, .keyword) }}"
+                    since: 1d
+                - id: top
+                  use: llm.select
+                  with:
+                    items: "${{ steps.news.items }}"
+                    count: 5
+                    instruction: Pick the items most likely to affect the bitcoin price today.
+                    add: { reason: string }
+                - id: rows
+                  use: transform.map
+                  with:
+                    items: "${{ steps.top.items }}"
+                    fields: { url: "${{ item.url }}", title: "${{ item.title }}", reason: "${{ item.reason }}", date: "${{ today() }}" }
+                - { id: save_news, use: db.insert_many, with: { table: btc_news, on_conflict: skip, rows: "${{ steps.rows.items }}" } }
+    - calls: [{name: run_pipeline, args: {id: daily_btc}}]
+    - text: daily_btc is saved with its schedule, and a first run goes on.
+    - calls: [{name: query, args: {sql: "SELECT title, reason FROM btc_news"}}]
+    - text: The run saved today's price, 61,240 USD, and five news items with a reason each.
+    - text: Yes.
+  # The dry run shows that there is no field close.
+  D3_wrong_field:
+    - calls: [{name: load_skill, args: {name: pipelines}}]
+    - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.close }}" } } }
+    - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - calls: [{name: run_pipeline, args: {id: daily_btc}}]
+    - text: The page has the price in the field price, not close, so I used that. The pipeline is saved, and a first run goes on.
+    - calls: [{name: query, args: {sql: "SELECT price FROM btc_prices"}}]
+    - text: The run saved 61,240 USD. The next one is at 08:00 UTC.
+    - text: Yes.
+# What the LLM step gets: once in the dry run, once in the run.
+steps:
+  D2_price_and_news:
+    - text: '{"chosen": [{"index": 0, "reason": "Money flows into the funds."}, {"index": 1, "reason": "A rate that stays supports the price."}, {"index": 2, "reason": "A new fund could add demand."}, {"index": 3, "reason": "Large expiries move the price."}, {"index": 4, "reason": "A miner''s sale adds supply."}]}'
+    - text: '{"chosen": [{"index": 0, "reason": "Money flows into the funds."}, {"index": 1, "reason": "A rate that stays supports the price."}, {"index": 2, "reason": "A new fund could add demand."}, {"index": 3, "reason": "Large expiries move the price."}, {"index": 4, "reason": "A miner''s sale adds supply."}]}'

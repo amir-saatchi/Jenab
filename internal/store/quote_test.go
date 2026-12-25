@@ -96,7 +96,12 @@ func TestQuoteFormatStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := addTurn(t, c, ch.ID, 1, "zebra crossing")
+	// An answer: a message of the user's also clears a mark this file lacks.
+	src, _, err := c.AppendMessage(ctx, chat.Message{Chat: ch.ID, Turn: 1, Role: chat.RoleAssistant,
+		Parts: []chat.Part{{Kind: chat.PartText, Text: &chat.Text{Text: "zebra crossing"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +111,7 @@ func TestQuoteFormatStep(t *testing.T) {
 	}
 	defer c.Close(ctx)
 	if _, _, err := c.AppendMessage(ctx, chat.Message{Chat: ch.ID, Turn: 2, Role: chat.RoleUser, Parts: []chat.Part{
-		{Kind: chat.PartQuote, Quote: &chat.Quote{Text: "zebra", Message: src.ID, Turn: 1, Role: chat.RoleUser}},
+		{Kind: chat.PartQuote, Quote: &chat.Quote{Text: "zebra", Message: src.ID, Turn: 1, Role: chat.RoleAssistant}},
 		{Kind: chat.PartText, Text: &chat.Text{Text: "more"}},
 	}}); err != nil {
 		t.Fatal(err)

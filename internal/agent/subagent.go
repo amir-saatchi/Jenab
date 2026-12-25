@@ -84,6 +84,9 @@ type transcript struct {
 func (r *runner) subagent(ctx context.Context, t *turn, parent *tool.Env, s tool.Subagent) (tool.SubagentResult, error) {
 	sr := &subRun{r: r, t: t, parent: parent, s: s, tools: map[string]tool.Tool{}, run: s.Name + ":" + id.New()}
 	defer sr.ended()
+	if !r.subRoom(t) {
+		return tool.SubagentResult{}, tool.Errorf("not run: a turn the app started has no room left for the %s; answer with what you have, and the user can ask you to go on", s.Name)
+	}
 	if err := sr.build(ctx); err != nil {
 		r.o.d.Log.Error("agent: starting a subagent", "subagent", s.Name, "chat", t.ch.ID, "err", err)
 		return tool.SubagentResult{}, err
@@ -160,12 +163,14 @@ func (sr *subRun) loop(ctx context.Context) (tool.SubagentResult, error) {
 	for {
 		last := res.Requests+1 >= subMaxRequests
 		req := provider.Request{Model: sr.t.model, System: sr.system, Messages: sr.msgs, Tools: sr.defs, Thinking: true, Image: sr.r.image}
+		last = sr.r.limitSub(sr.t, &req) || last
 		if last {
 			req.ToolChoice = provider.ToolsNone
 			req.Messages = append(req.Messages[:len(req.Messages):len(req.Messages)], chat.Message{Chat: sr.t.ch.ID, Turn: sr.t.n, Role: chat.RoleUser,
 				Parts: []chat.Part{{Kind: chat.PartText, Text: &chat.Text{Text: lastRequest}}}})
 		}
 		res.Requests++
+		sr.t.subRequests++
 		m, stop, err := sr.ask(ctx, req)
 		if err != nil {
 			return res, err
@@ -282,7 +287,7 @@ func (sr *subRun) failed(pe *provider.Error) error {
 func (sr *subRun) stream(ctx context.Context, req provider.Request) (chat.Message, provider.StopReason, error) {
 	m := chat.Message{ID: id.Message(id.New()), Chat: sr.t.ch.ID, Turn: sr.t.n, Role: chat.RoleAssistant, Model: sr.t.model}
 	var stop provider.StopReason
-	for ev, err := range sr.r.o.d.Models.Stream(ctx, limit.Interactive, req) {
+	for ev, err := range sr.r.o.d.Models.Stream(ctx, sr.r.priority(sr.t), req) {
 		if err != nil {
 			return m, stop, err
 		}
@@ -295,6 +300,7 @@ func (sr *subRun) stream(ctx context.Context, req provider.Request) (chat.Messag
 				m.Usage = *ev.Usage
 				sr.usage.Input += ev.Usage.Input
 				sr.usage.Output += ev.Usage.Output
+				sr.t.output += ev.Usage.Output
 				sr.usage.CacheRead += ev.Usage.CacheRead
 				sr.usage.CacheWrite += ev.Usage.CacheWrite
 			}
@@ -398,6 +404,20 @@ func (sr *subRun) runTool(ctx context.Context, msg id.Message, n int, c chat.Too
 		return failed(err)
 	}
 	return out, bad
+}
+
+// readTranscript reads the transcript at key.
+func readTranscript(ctx context.Context, db *store.ProjectDB, key string) (transcript, error) {
+	var tr transcript
+	_, f, err := db.OpenObject(ctx, key)
+	if err != nil {
+		return tr, err
+	}
+	defer f.Close()
+	if err := json.NewDecoder(f).Decode(&tr); err != nil {
+		return tr, fmt.Errorf("agent: the transcript %s: %w", key, err)
+	}
+	return tr, nil
 }
 
 // transcriptDir is where a chat's subagent transcripts are.

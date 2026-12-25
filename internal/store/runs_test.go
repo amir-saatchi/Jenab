@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -148,5 +149,36 @@ func TestWriteGuard(t *testing.T) {
 	}
 	if n := one[int](t, p.DB, `SELECT count(*) FROM _jenab_changes`); n != 2 {
 		t.Errorf("%d change-log entries, want 2", n)
+	}
+}
+
+// StartedRuns names the pipelines that messages started, each once.
+func TestStartedRuns(t *testing.T) {
+	ctx := context.Background()
+	p, err := OpenProject(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close(ctx)
+	at := time.Date(2026, 9, 27, 8, 0, 0, 0, time.UTC)
+	start := func(pipeline string, by id.Source) {
+		t.Helper()
+		if err := p.StartRun(ctx, Run{ID: id.Run(id.New()), Pipeline: pipeline, Revision: 1, Trigger: "manual", StartedBy: by,
+			Status: RunRunning, QueuedAt: at, StartedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m1, m2, m3 := id.SourceOf("message", id.New()), id.SourceOf("message", id.New()), id.SourceOf("message", id.New())
+	start("other", m1)
+	start("news", m3)
+	start("daily", m2)
+	start("daily", m2)
+	start("daily", id.SourceApp)
+	got, err := p.StartedRuns(ctx, []id.Source{m3, m2})
+	if err != nil || !slices.Equal(got, []string{"daily", "news"}) {
+		t.Errorf("started by the turn: %v, %v", got, err)
+	}
+	if got, err = p.StartedRuns(ctx, nil); err != nil || len(got) != 0 {
+		t.Errorf("by no message: %v, %v", got, err)
 	}
 }

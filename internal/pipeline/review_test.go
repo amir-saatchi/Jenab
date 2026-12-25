@@ -456,3 +456,55 @@ func TestProjectClosedUnderRun(t *testing.T) {
 		t.Errorf("steps %+v", ss)
 	}
 }
+
+// The end of a run a chat started is told once, when its status says it
+// ended, however it ended. A scheduled run's and the user's own aren't,
+// nor one the closing project stopped: its chat looks at the next open
+// (SPEC 8.3, P4-09).
+func TestEndedTellsChats(t *testing.T) {
+	e := newEnv(t, opts{})
+	e.save("version: 1\nid: ok\ntrigger: {manual: true}\nsteps:\n  - {id: a, use: test.echo, with: {value: x}}\n")
+	e.save("version: 1\nid: bad\ntrigger: {manual: true}\nsteps:\n  - {id: a, use: test.fail, with: {}}\n")
+	e.save("version: 1\nid: p\ntrigger: {manual: true}\nsteps:\n  - {id: w, use: test.wait, timeout: 10m, with: {gate: g}}\n")
+	chat := func(pl string) id.Run {
+		t.Helper()
+		rid, err := e.r.Start(e.ctx, Request{Project: e.pid, Pipeline: pl, Trigger: TriggerManual, Source: id.SourceOf("message", "m1")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rid
+	}
+	told := func(want id.Run, state store.RunStatus) {
+		t.Helper()
+		select {
+		case rid := <-e.ended:
+			if st, err := e.r.Status(e.ctx, e.pid, rid); rid != want || err != nil || !st.Done() || st.State != string(state) {
+				t.Errorf("told %s, %+v, %v; want %s, %s", rid, st, err, want, state)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("the end of %s wasn't told", want)
+		}
+	}
+	e.wait(e.start("ok", TriggerManual, nil))
+	e.wait(e.start("ok", TriggerSchedule, nil))
+	told(chat("ok"), store.RunSuccess)
+	told(chat("bad"), store.RunFailed)
+	rid := chat("p")
+	e.entered("g")
+	e.r.Stop(e.pid, rid)
+	told(rid, store.RunFailed)
+
+	chat("p")
+	e.entered("g")
+	if err := e.pm.CloseAll(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
+	defer cancel()
+	if err := e.r.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.ended); n != 0 {
+		t.Errorf("%d more ends told", n)
+	}
+}

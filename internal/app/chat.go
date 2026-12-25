@@ -249,7 +249,7 @@ func (s *ChatService) Archive(ctx context.Context, p id.Project, c id.Chat, arch
 		return proj.Chats.Archive(ctx, c, archived)
 	})
 	if err == nil && archived {
-		s.orch.PageClosed(p, c) // its page notice waits for no request
+		s.orch.Archived(p, c)
 	}
 	return err
 }

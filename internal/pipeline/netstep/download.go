@@ -10,7 +10,6 @@ import (
 	"io"
 	"mime"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/amir-saatchi/jenab/internal/bucket"
@@ -21,7 +20,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/web"
 )
 
-// download is http.download. The file goes to the project's tmp folder
+// download is http.download. The file goes to the run's temporary folder
 // first and is stored once it is whole: storing holds a lock that the
 // bucket's clean-up waits for, which a slow server must not hold.
 func (s *steps) download(ctx context.Context, in *pipeline.Input) (pipeline.Output, error) {
@@ -92,11 +91,10 @@ func (s *steps) download(ctx context.Context, in *pipeline.Input) (pipeline.Outp
 		return pipeline.Output{}, notAllowed(t, mt)
 	}
 
-	dir := filepath.Join(in.Project.Dir, "tmp")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(in.Temp, 0o755); err != nil {
 		return pipeline.Output{}, err
 	}
-	f, err := os.CreateTemp(dir, "download-*.partial")
+	f, err := os.CreateTemp(in.Temp, "download-*.partial")
 	if err != nil {
 		return pipeline.Output{}, err
 	}

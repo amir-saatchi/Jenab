@@ -31,6 +31,9 @@ type TurnUndoState struct {
 	Undo       TurnPlan `json:"undo"`
 	Redo       TurnPlan `json:"redo"`
 	Migrations int      `json:"migrations"` // kept by an undo (SPEC 2.6)
+	// Runs are the pipelines whose runs the turn started: what they wrote
+	// is the runs' own, so an undo keeps it.
+	Runs []string `json:"runs,omitempty"`
 }
 
 // UndoRequest is an Undo turn or a Redo turn from the footer, or its second
@@ -161,6 +164,9 @@ func turnState(ctx context.Context, proj *project.Project, turn int, srcs []id.S
 		if ms, err = proj.Registry.UserMemoryUndoState(ctx, srcs); err != nil {
 			return s, err
 		}
+	}
+	if s.Runs, err = proj.DB.StartedRuns(ctx, srcs); err != nil {
+		return s, err
 	}
 	s.Undo, s.Redo, s.Migrations = turnPlan(st.Undo, rs.Undo, ms.Undo), turnPlan(st.Redo, rs.Redo, ms.Redo), st.Migrations
 	var last *store.UndoAction

@@ -72,8 +72,15 @@ func Register(cat *view.Catalog, name string, s Step) error {
 type Input struct {
 	Project *project.Project
 	// DB is the database the step reads and writes. Steps use it, never
-	// Project.DB: for a dry run it is a copy of the project's (6.8, P4-09).
-	DB       *store.ProjectDB
+	// Project.DB: for a dry run it is a copy of the project's (6.8).
+	DB *store.ProjectDB
+	// Temp is the folder for a step's own temporary files: the project's
+	// tmp/, or for a dry run the copy's folder, which goes after it.
+	Temp string
+	// Dry: the run is a dry run (6.8). What a step writes through DB goes
+	// away with the copy; a step that reaches anything else in the app,
+	// such as the desktop's notifications, must leave it out.
+	Dry      bool
 	Run      id.Run
 	Pipeline string
 	Step     string // the step's ID

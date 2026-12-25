@@ -695,7 +695,7 @@ Where each tool is written:
 | Package | Tools |
 |---|---|
 | `tool` | `query`, `describe_table`, `insert`, `save_view`, `save_page`, `save_pipeline`, `read_config`, `validate`, `update_memory`, `update_session_notes`, `search_history`, `read_messages`, `read_ref`, `search_ref`, `web_search`, `read_feed`, `fetch_page`, `connect_api`, `call_api`, `list_files`, `read_file`, `search_code`, `bucket_*`, `save_link`, `list_chats` (the agent gives each chat's status); later `mcp_describe`, `mcp_call` (Phase 5), `edit_file`, `write_file`, `run_command` (Phase 6) |
-| `pipeline` | `dry_run`, `run_pipeline`, `run_status` |
+| `tool` (`runs.go`) | `dry_run`, `run_pipeline`, `run_status`: beside `save_pipeline`, whose host check they share |
 | `agent` | `subagent`, `task_status`, `ask_user`, `create_chat`, `send_to_chat`, `load_skill`, `request_schema_change`, `open_page` |
 
 ## 7. `agent`: the orchestrator (8.3, Q16)
@@ -883,6 +883,8 @@ P4-10 added the scheduler in `internal/pipeline/scheduler.go`: `NewScheduler(Sch
 P4-11 added the failure streak (`store.FailureStreak`, read from the run log) and alerts: `pipeline/alerts.go` and `failurekey.go` decide what is told, `app.RunAlerts` (`internal/app/schedules.go`) turns an alert into a notification row, a desktop notification and `agent.Orchestrator.RunEnded` (`internal/agent/runs.go`, Mother's notices). `Scheduler.SetPaused`, `Upcoming`, `Flagged` and `Runner.Active` feed `app.PipelineService.Schedules` for the rail and the bottom bar (`native/state/schedules.go`, `native/shell/schedules.go`). `internal/login` is start at login behind a `Values` seam (the Run key on Windows).
 
 P4-06 added `internal/pipeline/netstep` (`http.get`, `http.download`, `html.extract`, `web.search`, `feed.read`), on the one request path in `internal/web/call.go`. `internal/webcheck` holds the checks of URLs, hosts, headers, selectors and spans and opens no connection, so `view` and `viewrun` can use it without `web` (R-48). `view/pipeline_hosts.go` finds the hosts a pipeline or a form writes out; `internal/tool/config.go` asks for them in one card (`chat.Approval.Targets`); `app.FormService` checks them again at the submit; `view/pipeline_migrate.go` checks them after a migration's updates. The redirect rules are `tool.ApprovedRedirect` and `tool.PublicRedirect`.
+
+P4-09 added `store.DryCopy` (`drycopy.go`) and `pipeline.Runner.DryRun` (`dryrun.go`), the run tools in `internal/tool/runs.go`, and the finish notices in `internal/agent/background.go`, with a chat's open tasks in `chat_tasks` (`store/tasks.go`). `view.Validator.InputHosts` finds the hosts a call's inputs can bring in. The skill is `internal/skill/builtin/pipelines`. `web.Options.RootCAs` is for the scenario runner's servers in memory; the app leaves it nil.
 
 TASK-092 moved the reading of pages out of `internal/web`, which keeps the requests, feeds and search. `internal/webpage` takes a page's title, text and links and opens nothing; only `internal/pageworker`, the pool and the worker, calls it. Their limits are in `pageworker/limits.go`. A program that reads pages, and `TestMain` of a package whose tests do, calls `pageworker.IfWorker` first; without it a read is an error. `internal/webpage/webpagetest` holds the hostile pages.
 

@@ -33,16 +33,18 @@ var dataTools = []string{"query", "describe_table", "insert"}
 // on the project's empty database.
 var schemaTools = []string{"request_schema_change", "apply_migration"}
 
-// configTools save, read and open views, pages and pipelines (P3-03). A set that
-// fakes one of them, or a data tool, gets none of the real ones, which
-// would work on the project's database beside the fakes.
-var configTools = []string{"save_view", "save_page", "save_pipeline", "validate", "read_config", "open_page", "delete_config"}
+// configTools save, read and open views, pages and pipelines (P3-03), and
+// run pipelines (P4-09). A set that fakes one of them, or a data tool, gets
+// none of the real ones, which would work on the project's database beside
+// the fakes.
+var configTools = []string{"save_view", "save_page", "save_pipeline", "validate", "read_config", "open_page", "delete_config",
+	"dry_run", "run_pipeline", "run_status"}
 
 // tools are the run's tools: the real ones that need no network, with the
 // set's fakes in place of real ones of the same name.
 func (r *run) tools() *tool.Registry {
 	reg := tool.NewRegistry()
-	for _, t := range r.sc.set.realTools() {
+	for _, t := range r.sc.set.realTools(tool.Deps{Runs: r.runs}) {
 		reg.Add(t)
 	}
 	for _, t := range r.sc.set.Tools {
@@ -62,7 +64,7 @@ func (r *run) tools() *tool.Registry {
 
 // realTools are the app's tools a run of the set gets: those that need
 // no network, without the ones its fakes replace.
-func (s *Set) realTools() []tool.Tool {
+func (s *Set) realTools(d tool.Deps) []tool.Tool {
 	fakes := func(names []string) bool {
 		return slices.ContainsFunc(names, func(n string) bool { return s.tool(n) != nil })
 	}
@@ -70,7 +72,7 @@ func (s *Set) realTools() []tool.Tool {
 	fakesSchema := fakesData || fakes(schemaTools)
 	fakesConfig := fakesData || fakes(configTools)
 	var out []tool.Tool
-	for _, t := range append(tool.Builtin(tool.Deps{}), agent.Tools()...) {
+	for _, t := range append(tool.Builtin(d), agent.Tools()...) {
 		n := t.Spec().Name
 		if !slices.Contains(realOff, n) && s.tool(n) == nil && !(fakesData && slices.Contains(dataTools, n)) &&
 			!(fakesSchema && n == "request_schema_change") && !(fakesConfig && slices.Contains(configTools, n)) {
@@ -88,7 +90,7 @@ func (s *Set) usableSkills() (*skill.Set, error) {
 	if err != nil {
 		return nil, err
 	}
-	real := s.realTools()
+	real := s.realTools(tool.Deps{})
 	return all.Usable(func(name string) bool {
 		if s.tool(name) != nil {
 			return true

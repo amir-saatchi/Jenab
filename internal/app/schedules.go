@@ -223,7 +223,7 @@ func (r *RunAlerts) RunAlert(a pipeline.Alert) {
 	if r.Mother != nil && (scheduled || a.Cleared()) {
 		r.Mother.RunEnded(a.Project, agent.RunNotice{Pipeline: a.Pipeline, Run: a.Run, Trigger: string(a.Trigger),
 			State: string(a.State), At: a.At, Error: a.Error, Outside: a.Outside, Failures: a.Failures, Before: a.Before, Flag: store.FlagAfter,
-			Repeats: a.Repeats, Since: a.Since})
+			Repeats: a.Repeats, Since: a.Since, Chat: a.Chat})
 	}
 	// A failure the user ran by hand shows where they ran it; a success
 	// is shown only when it clears a flag, from any trigger (SPEC 6.2:

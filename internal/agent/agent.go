@@ -70,6 +70,13 @@ type Deps struct {
 	// chat is deleted, for tools that keep state per chat and turn, such
 	// as the desktop session (8.10); nil calls nothing.
 	ChatReset func(p id.Project, c id.Chat)
+	// TaskEnd says how a background task a chat started ended (8.3): nil
+	// while it goes on. A task that is gone has ended too. Nil gives the
+	// chats no background tasks and no finish notices.
+	TaskEnd func(ctx context.Context, p *project.Project, task string) (*tool.TaskEnd, error)
+	// StopTask stops a task a rewind took the start of out of its chat;
+	// nil stops none.
+	StopTask func(p id.Project, task string)
 	// Grounding is SPIKE-032's number check. Spike-only: the scenario
 	// runner sets it to compare the check's conditions; the app leaves it
 	// off.
@@ -215,16 +222,23 @@ type chatState struct {
 	queued   bool          // turn waits for the runner
 	// byUser: the queued turn is one the user started in the chat, with a
 	// message or *Retry*; only those may dock a page (open_page, 5.9).
-	// Turns the app starts (8.3) will leave it false.
+	// Turns the app starts (8.3) leave it false.
 	byUser   bool
 	running  bool
 	stopping bool // Stop was called for the running turn
-	gen      int  // counts runners, so a finished one leaves a newer one alone
-	cancel   context.CancelCauseFunc
-	retryNow func() // set while a failed request waits to be tried again
-	retry    *chat.Retry
-	resp     *response // the answer streaming now
-	waiting  *pending  // the card or form the turn waits for (8.8)
+	// stopped: the user stopped the last turn and hasn't written since, so
+	// finish notices wait (background.go). stopNew: it isn't stored yet.
+	stopped bool
+	stopNew bool
+	// queuedOutside: the queued turn is one the app started, and has outside
+	// data already.
+	queuedOutside bool
+	gen           int // counts runners, so a finished one leaves a newer one alone
+	cancel        context.CancelCauseFunc
+	retryNow      func() // set while a failed request waits to be tried again
+	retry         *chat.Retry
+	resp          *response // the answer streaming now
+	waiting       *pending  // the card or form the turn waits for (8.8)
 	// untrusted: the chat read outside data since the user's message
 	// that started the turn, so Auto asks where the rules say so (8.8).
 	// A message that joins the turn leaves it set.
@@ -308,8 +322,9 @@ func (o *Orchestrator) leave() {
 // Send adds a user message to the chat. It joins the running turn at its
 // next step, or queues a new turn (8.3). After Stop, a message starts a
 // new turn. A card the turn waits for closes as Deny with the message as
-// its note; a question form gets the message as its answer (8.8). It
-// returns once the message is stored.
+// its note; a question form gets the message as its answer (8.8). A turn
+// the app queued that hasn't begun becomes the user's. It returns once the
+// message is stored.
 func (o *Orchestrator) Send(ctx context.Context, p id.Project, c id.Chat, m UserMessage) (id.Message, error) {
 	var parts []chat.Part
 	if strings.TrimSpace(m.Text) != "" {
@@ -356,9 +371,14 @@ func (o *Orchestrator) Send(ctx context.Context, p id.Project, c id.Chat, m User
 	if err != nil {
 		return "", err
 	}
-	cs.lastUser = msg.ID
-	if !join {
-		cs.untrusted, cs.savedRows = false, false // only a new turn clears the marks (8.8)
+	cs.lastUser, cs.stopped, cs.stopNew = msg.ID, false, false
+	// Only a new turn of the user's clears the marks (8.8). One the app
+	// queued is that too, unless it has outside data of its own.
+	if !join || cs.queued && !cs.byUser && !cs.queuedOutside {
+		cs.untrusted, cs.savedRows = false, false
+	}
+	if cs.queued {
+		cs.byUser = true
 	}
 	if w := cs.waiting; w != nil {
 		a := Answer{Message: w.w.Message, Index: w.w.Index, Note: strings.TrimSpace(m.Text)}
@@ -419,6 +439,12 @@ func (o *Orchestrator) Retry(ctx context.Context, p id.Project, c id.Chat) error
 	}
 	if !cs.failed {
 		return ErrNoRetry
+	}
+	if cs.stopped { // from before: the user goes on now
+		if err := proj.Chats.SetStopped(ctx, c, false); err != nil {
+			return err
+		}
+		cs.stopped, cs.stopNew = false, false
 	}
 	cs.failed, cs.queued = false, true
 	cs.byUser = true
@@ -511,13 +537,17 @@ func (o *Orchestrator) empty(ctx context.Context, p id.Project, c id.Chat, fn fu
 		return err
 	}
 	cs.clears++
+	cs.stopped, cs.stopNew = false, false
 	cs.loaded, cs.turn, cs.lastUser, cs.failed, cs.untrusted, cs.savedRows, cs.outside, cs.retry, cs.win = true, 0, "", false, false, false, 0, nil, window{}
 	o.publishStatus(cs)
+	// Notices that waited for a failed turn's Retry or after Stop come now.
+	o.tellChatTasks(p, c)
 	return nil
 }
 
 // Stop cancels the chat's running turn and a queued one (8.3). It returns
 // at once; the turn closes its open tool calls and keeps the text so far.
+// Finish notices wait for the user's next message then (saveStop).
 func (o *Orchestrator) Stop(p id.Project, c id.Chat) {
 	cs := o.find(p, c)
 	if cs == nil {
@@ -525,6 +555,9 @@ func (o *Orchestrator) Stop(p id.Project, c id.Chat) {
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	if cs.queued || cs.running && !cs.stopping {
+		cs.stopped, cs.stopNew = true, true
+	}
 	if cs.queued {
 		cs.queued = false
 		o.publishStatus(cs)
@@ -697,7 +730,9 @@ func (o *Orchestrator) Wait(ctx context.Context) error {
 // outside data since the user's last message, so Retry after a restart
 // keeps Auto's mark (8.8). It also finds the newest turn with outside
 // data among those the next window can hold: the first turn after a
-// restart cuts, keeping history_min_turns turns (3.3, 3.6). cs.mu is held.
+// restart cuts, keeping history_min_turns turns (3.3, 3.6). Turns the app
+// started count with the user's turn before them. And it reads whether the
+// user stopped the chat (Stop). cs.mu is held.
 func (o *Orchestrator) load(ctx context.Context, cs *chatState, p *project.Project) error {
 	if cs.loaded {
 		return nil
@@ -710,27 +745,64 @@ func (o *Orchestrator) load(ctx context.Context, cs *chatState, p *project.Proje
 	if err != nil {
 		return err
 	}
-	failed, web, rows := false, 0, 0
+	o.saveStop(ctx, cs, p)
+	stopped, err := p.Chats.Stopped(ctx, cs.key.c)
+	if err != nil {
+		return err
+	}
+	failed, web, rows, since := false, 0, 0, turn
 	if turn > 0 {
-		ms, _, err := p.Chats.Messages(ctx, cs.key.c, max(1, turn-o.d.Settings().Context.HistoryMinTurns), turn)
-		if err != nil {
-			return err
+		var ms []chat.Message
+		// Back to the user's last turn: those the app started after it
+		// don't clear Auto's marks (8.3).
+		for n := max(1, o.d.Settings().Context.HistoryMinTurns); ; n *= 2 {
+			first := max(1, turn-n)
+			if ms, _, err = p.Chats.Messages(ctx, cs.key.c, first, turn); err != nil {
+				return err
+			}
+			if since = lastUserTurn(ms); since > first || first == 1 {
+				break
+			}
 		}
 		for i := len(ms) - 1; i >= 0; i-- {
-			ps := ms[i].Parts
-			if refreshCard(ms[i]) || !slices.ContainsFunc(ps, func(p chat.Part) bool { return p.Notice == nil || !aside(p.Notice.Kind) }) {
+			if notHowEnded(ms[i]) {
 				continue
 			}
+			ps := ms[i].Parts
 			last := ps[len(ps)-1]
 			failed = last.Notice != nil && last.Notice.Kind == chat.NoticeTurnFailed
 			break
 		}
 		web, rows = outsideTurns(o.d.Tools, ms)
 	}
-	cs.turn, cs.failed, cs.loaded = turn, failed, true
-	cs.untrusted, cs.savedRows, cs.outside = web > 0 && web == turn, rows > 0 && rows == turn, max(web, rows)
+	cs.turn, cs.failed, cs.stopped, cs.loaded = turn, failed, stopped, true
+	cs.untrusted, cs.savedRows, cs.outside = web > 0 && web >= since, rows > 0 && rows >= since, max(web, rows)
 	cs.bumpSeq(seq)
 	return nil
+}
+
+// notHowEnded reports whether m doesn't say how its turn ended: a
+// refresh's card, or aside notices only.
+func notHowEnded(m chat.Message) bool {
+	return refreshCard(m) || !slices.ContainsFunc(m.Parts, func(p chat.Part) bool { return p.Notice == nil || !aside(p.Notice.Kind) })
+}
+
+// lastUserTurn is the newest turn of ms that the user started or took over
+// before it began (Send), or the first one when the app started them all.
+func lastUserTurn(ms []chat.Message) int {
+	n := 0
+	for i := len(ms); i > 0; {
+		j := i - 1
+		for j > 0 && ms[j-1].Turn == ms[i-1].Turn {
+			j--
+		}
+		n = ms[j].Turn
+		if !startsTurn(ms[j]) || takenOver(ms[j:i]) {
+			break
+		}
+		i = j
+	}
+	return n
 }
 
 // outsideTurns are the newest turns in ms with outside data: web is the
@@ -863,6 +935,20 @@ func (o *Orchestrator) run(cs *chatState, proj *project.Project, gen int) {
 		for {
 			tctx, tcancel := context.WithCancelCause(ctx)
 			cs.mu.Lock()
+			o.saveStop(ctx, cs, proj)
+			// Tasks that ended meanwhile get a turn, after one the user
+			// queued.
+			if !cs.queued && !cs.refresh.on && ctx.Err() == nil {
+				fctx, fcancel := context.WithTimeout(ctx, finishWait)
+				queued, err := o.finishTasks(fctx, cs, proj)
+				fcancel()
+				if err != nil && ctx.Err() == nil {
+					o.d.Log.Warn("agent: a finish notice isn't written now; it comes at the chat's next turn or the project's next open", "project", proj.ID, "chat", cs.key.c, "err", err)
+				}
+				if queued {
+					o.publishStatus(cs)
+				}
+			}
 			// A refresh that started after the last turn keeps a queued
 			// one, and starts a runner at its end.
 			if !cs.queued || cs.refresh.on || ctx.Err() != nil {

@@ -133,6 +133,7 @@ type rewindState struct {
 	ReviewedUpTo *id.Message     `json:"reviewed_up_to,omitempty"`
 	Chunks       []ReviewChunk   `json:"chunks,omitempty"`
 	TurnState    []turnStateRow  `json:"turn_state,omitempty"`
+	Tasks        []ChatTask      `json:"tasks,omitempty"` // background tasks without a finish notice yet
 }
 
 // RewindPreview is what a rewind to Turn would do, for its dialog.
@@ -299,8 +300,9 @@ func (c *ChatsDB) RewindPreview(ctx context.Context, ch id.Chat, turn int) (Rewi
 // Rewind takes the chat back to the end of turn: the messages of later
 // turns move out of the chat and the history index, and the session
 // notes, loaded skills and Refresh memory's progress go back to how they
-// were after turn. notice, if not nil, is written in turn after the
-// rewind, in the same transaction. It is ErrNothingToRewind when the
+// were after turn. The background tasks those turns started leave with
+// them, without a notice; the caller stops them. notice, if not nil, is written in
+// turn after the rewind, in the same transaction. It is ErrNothingToRewind when the
 // chat has no turn after turn.
 func (c *ChatsDB) Rewind(ctx context.Context, ch id.Chat, turn int, notice *chat.Message) (Rewound, error) {
 	return Do(ctx, c.DB, limit.Interactive, func(tx *sql.Tx) (Rewound, error) {
@@ -353,6 +355,13 @@ func (c *ChatsDB) Rewind(ctx context.Context, ch id.Chat, turn int, notice *chat
 		}
 		st.TurnState = rows
 		if _, err := tx.Exec(`DELETE FROM turn_state WHERE chat_id = ? AND turn > ?`, ch, turn); err != nil {
+			return out, err
+		}
+		if st.Tasks, err = queryTx(tx, `SELECT id, chat_id, title, turn, started_at FROM chat_tasks WHERE chat_id = ? AND turn > ? ORDER BY started_at, id`,
+			[]any{ch, turn}, scanTask); err != nil {
+			return out, err
+		}
+		if _, err := tx.Exec(`DELETE FROM chat_tasks WHERE chat_id = ? AND turn > ?`, ch, turn); err != nil {
 			return out, err
 		}
 
@@ -463,7 +472,8 @@ func moveOut(tx *sql.Tx, rid int64, ch id.Chat, turn int) error {
 
 // UndoRewind brings back the turns the rewind took out of the chat, with
 // their place in the history index, and the notes, skills and Refresh
-// memory's progress as they were before it. The rewind's notice leaves.
+// memory's progress as they were before it, and the background tasks that
+// wait for their notice. The rewind's notice leaves.
 // Only the chat's newest rewind can be undone, and only while the chat
 // has not gone on: ErrRewindMoved. A rewind undone already or past the
 // undo window is ErrRewindGone.
@@ -543,6 +553,12 @@ func (c *ChatsDB) UndoRewind(ctx context.Context, ch id.Chat, rid int64) (Rewoun
 		for _, x := range st.TurnState {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO turn_state (chat_id, turn, kind, state) VALUES (?, ?, ?, ?)`,
 				ch, x.Turn, x.Kind, string(x.State)); err != nil {
+				return out, err
+			}
+		}
+		for _, k := range st.Tasks {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO chat_tasks (id, chat_id, title, turn, started_at) VALUES (?, ?, ?, ?, ?)`,
+				k.ID, ch, k.Title, k.Turn, formatTime(k.At)); err != nil {
 				return out, err
 			}
 		}

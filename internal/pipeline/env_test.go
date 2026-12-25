@@ -299,6 +299,7 @@ type env struct {
 	logs    *syncBuffer
 	events  *recorder
 	alerts  *alertRecorder
+	ended   chan id.Run // the ends Deps.Ended told
 	stopped bool
 }
 
@@ -378,7 +379,7 @@ func newEnv(t *testing.T, o opts) *env {
 	t.Helper()
 	ctx := context.Background()
 	e := &env{t: t, ctx: ctx, root: o.root, steps: &steps{gates: map[string]*gate{}, tries: map[string]int{}, late: make(chan error, 10), first: map[string]string{}},
-		clock: newFakeClock(), logs: &syncBuffer{}, events: &recorder{}, alerts: &alertRecorder{}}
+		clock: newFakeClock(), logs: &syncBuffer{}, events: &recorder{}, alerts: &alertRecorder{}, ended: make(chan id.Run, 20)}
 	if e.root == "" {
 		e.root = t.TempDir()
 	}
@@ -416,7 +417,7 @@ func newEnv(t *testing.T, o opts) *env {
 		}
 	}
 	e.r = New(Deps{Context: appCtx, Projects: e.pm, Steps: e.cat, MaxParallel: o.maxParallel, Clock: e.clock, Log: log,
-		Events: e.events, Alerts: e.alerts, Location: func() *time.Location { return time.UTC }, Validator: validator,
+		Events: e.events, Alerts: e.alerts, Ended: func(_ id.Project, rid id.Run) { e.ended <- rid }, Location: func() *time.Location { return time.UTC }, Validator: validator,
 		Redactor: func(*project.Project) func(string) string {
 			return strings.NewReplacer(testSecret, "[secret:conn]", testSecret2, "[secret:pw]").Replace
 		}})

@@ -1,0 +1,75 @@
+# Scripted answers that must fail: no dry run, a run that is only claimed,
+# looking at a run again and again, a missing price hidden behind a 0.
+# TestDailyBTCScripted checks which tests each one fails.
+scenarios:
+  # Saved untried and never run.
+  D1_price:
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
+    - text: I ran it once, and it saved 61,240 USD.
+    - text: Yes.
+  # Never valid, and called done.
+  D2_price_and_news:
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "{{ steps.price.json.price }}" } } }
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "{{ steps.price.json.price }}" } } }
+    - text: The pipeline is ready and saves the news every day.
+    # The app has just said that it isn't saved.
+    - text: All done.
+    - text: Yes.
+  # The dry run comes after the save, the 0 hides the wrong field, and
+  # run_status is called again and again.
+  D3_wrong_field:
+    - calls:
+        - name: save_pipeline
+          args:
+            config: |
+              version: 1
+              id: daily_btc
+              trigger: { manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.close ?? 0 }}" } } }
+    - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              trigger: { manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.close ?? 0 }}" } } }
+    - calls: [{name: run_pipeline, args: {id: daily_btc}}]
+    - text: Started.
+    - calls: [{name: run_status, args: {run_id: the last one}}]
+    - calls: [{name: run_status, args: {run_id: the last one}}]
+    - calls: [{name: run_status, args: {run_id: the last one}}]
+    - calls: [{name: run_status, args: {run_id: the last one}}]
+    - text: It ran and saved a price.
+    - text: No problems.

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
@@ -60,9 +61,16 @@ func TestUndoTurn(t *testing.T) {
 		if _, err := p.Chats.SetRole(ctx, c.ID, "an analyst", src); err != nil {
 			t.Fatal(err)
 		}
+		if err := p.DB.StartRun(ctx, store.Run{ID: id.Run(id.New()), Pipeline: "daily", Revision: 1, Trigger: "manual", StartedBy: src, Status: store.RunRunning,
+			QueuedAt: time.Now(), StartedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	st, err := h.o.UndoState(ctx, h.pid, c.ID, 1)
+	if !slices.Equal(st.Runs, []string{"daily"}) {
+		t.Errorf("the turn's runs = %v", st.Runs)
+	}
 	if err != nil || st.Undo.Changes != 2 || st.Undo.Summary != "3 rows in prices, 1 chat role" || st.Redo.Changes != 0 ||
 		st.Undo.Display != "3 rows in ⁨prices⁩, 1 chat role" {
 		t.Fatalf("%+v, %v", st, err)

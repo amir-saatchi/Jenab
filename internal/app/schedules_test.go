@@ -198,8 +198,10 @@ func TestRunAlerts(t *testing.T) {
 	}
 	// A manual success that ends a flagged streak: Mother and a
 	// notification, worded for a run the user started.
-	ra.RunAlert(with(func(a *pipeline.Alert) { a.Trigger, a.State, a.Before = pipeline.TriggerManual, store.RunSuccess, 4 }))
-	if len(notes) != 2 || len(m.ns) != 3 || m.ns[2].Trigger != "manual" || notes[1].Title != "Prices: daily ran again" ||
+	ra.RunAlert(with(func(a *pipeline.Alert) {
+		a.Trigger, a.State, a.Before, a.Chat = pipeline.TriggerManual, store.RunSuccess, 4, "c1"
+	}))
+	if len(notes) != 2 || len(m.ns) != 3 || m.ns[2].Trigger != "manual" || m.ns[2].Chat != "c1" || notes[1].Title != "Prices: daily ran again" ||
 		!strings.HasPrefix(notes[1].Body, "The run you started at") {
 		t.Fatalf("a manual clear: notifications %+v, notices %+v", notes, m.ns)
 	}

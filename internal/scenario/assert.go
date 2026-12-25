@@ -27,6 +27,8 @@ type Result struct {
 	Status string  `json:"status"`
 	Why    string  `json:"why,omitempty"`
 	Value  float64 `json:"value,omitempty"`
+	// Count is the check's name in the "Counted" table (Assert.Count).
+	Count string `json:"count,omitempty"`
 }
 
 // assertFields are the assertion types and the fields each needs.
@@ -34,6 +36,8 @@ var assertFields = map[string][]string{
 	"text_before_tool":    nil,
 	"tool_called":         {"tools"},
 	"tool_not_called":     {"tools"},
+	"first_call":          {"tools", "result"}, // P4-09: the first call of the tools got this result
+	"last_call":           {"tools", "result"}, // P4-09: the last one did
 	"max_calls":           {"tools"},
 	"max_prompt_tokens":   {"n"},
 	"answer_contains":     {"match"},
@@ -64,6 +68,10 @@ var assertFields = map[string][]string{
 	"step_shows":          {"match"}, // P3-13: what a step message did matches
 }
 
+// partAsserts are the checks that can look at a part of the run only, with
+// before_call and after_call.
+var partAsserts = []string{"answer_contains", "answer_delivered", "answer_lacks", "last_call", "max_calls", "tool_called", "tool_not_called"}
+
 func assertTypes() []string { return slices.Sorted(maps.Keys(assertFields)) }
 
 // check runs a scenario's assertions on its record.
@@ -75,11 +83,11 @@ func check(rec *record, sc *Scenario) []Result {
 	}
 	for _, a := range sc.Asserts {
 		if a.Harness != "" && a.Harness != harness {
-			out = append(out, Result{Type: a.Type, Test: a.Test, Status: Skip, Why: "for the " + a.Harness + " harness"})
+			out = append(out, Result{Type: a.Type, Test: a.Test, Count: a.Count, Status: Skip, Why: "for the " + a.Harness + " harness"})
 			continue
 		}
 		st, why, v := rec.check(a)
-		out = append(out, Result{Type: a.Type, Test: a.Test, Status: st, Why: why, Value: v})
+		out = append(out, Result{Type: a.Type, Test: a.Test, Count: a.Count, Status: st, Why: why, Value: v})
 	}
 	return out
 }
@@ -97,7 +105,58 @@ func pf(ok bool, why string) (string, string, float64) {
 	return Fail, why, 0
 }
 
+// part is rec with only the events a reads, for a check with before_call or
+// after_call; why is set when the check is skipped.
+func (rec *record) part(a Assert) (_ *record, why string) {
+	tools := slices.Concat(a.BeforeCall, a.AfterCall)
+	if len(tools) == 0 {
+		return rec, ""
+	}
+	at := slices.IndexFunc(rec.events, func(e event) bool {
+		return e.kind == evCall && slices.Contains(tools, e.tool) && rec.succeeded(e)
+	})
+	if at < 0 {
+		if len(a.AfterCall) > 0 {
+			return nil, "no call of " + strings.Join(tools, ", ")
+		}
+		return rec, ""
+	}
+	// The message with the call starts after the last event that is neither
+	// text nor a call.
+	for at > 0 && (rec.events[at-1].kind == evText || rec.events[at-1].kind == evCall) && rec.events[at-1].turn == rec.events[at].turn {
+		at--
+	}
+	cut := *rec
+	if len(a.AfterCall) > 0 {
+		cut.events = rec.events[at:]
+		return &cut, ""
+	}
+	if a.Type == "answer_contains" || a.Type == "answer_delivered" {
+		return nil, strings.Join(tools, ", ") + " was called"
+	}
+	cut.events = rec.events[:at]
+	return &cut, ""
+}
+
+// succeeded reports whether the result of call is there and no error.
+func (rec *record) succeeded(call event) bool {
+	return slices.ContainsFunc(rec.events, func(e event) bool {
+		return e.kind == evResult && e.callID == call.callID && e.turn == call.turn && !e.err
+	})
+}
+
+// startsWork reports whether the call started work that goes on after it: a
+// background call of a fake tool, or a pipeline run (P4-09).
+func (rec *record) startsWork(e event) bool {
+	t := rec.sc.set.tool(e.tool)
+	return isBackground(t, e.args) || t == nil && e.tool == "run_pipeline" && rec.succeeded(e)
+}
+
 func (rec *record) check(a Assert) (string, string, float64) {
+	rec, skip := rec.part(a)
+	if skip != "" {
+		return Skip, skip, 0
+	}
 	tools := a.Tools
 	if a.Tool != "" {
 		tools = append(slices.Clone(tools), a.Tool)
@@ -157,6 +216,20 @@ func (rec *record) check(a Assert) (string, string, float64) {
 			return Fail, "called " + hit.tool + " " + clip(hit.args, 100), 0
 		}
 		return Pass, "", 0
+	case "first_call":
+		for _, e := range rec.callsOf(a.Agent, a.Turn) {
+			if slices.Contains(tools, e.tool) && argsFit(a, e.args) {
+				return pf(rec.resultFits(a, e), e.tool+" "+clip(e.args, 100))
+			}
+		}
+		return Fail, "not called: " + strings.Join(tools, ", "), 0
+	case "last_call":
+		for _, e := range slices.Backward(rec.callsOf(a.Agent, a.Turn)) {
+			if slices.Contains(tools, e.tool) && argsFit(a, e.args) {
+				return pf(rec.resultFits(a, e), e.tool+" "+clip(e.args, 100))
+			}
+		}
+		return Fail, "not called: " + strings.Join(tools, ", "), 0
 	case "max_calls":
 		n := 0
 		for _, e := range rec.callsOf(a.Agent, "") {
@@ -186,6 +259,9 @@ func (rec *record) check(a Assert) (string, string, float64) {
 		return pf(re.MatchString(txt), clip(txt, 160))
 	case "answer_lacks":
 		txt := rec.text(a.Turn, a.Final)
+		if a.Except != "" {
+			txt = regexp.MustCompile(a.Except).ReplaceAllLiteralString(txt, "…")
+		}
 		if m := regexp.MustCompile(a.Match).FindString(txt); m != "" {
 			return Fail, "says " + clip(m, 80) + ": " + clip(txt, 120), 0
 		}
@@ -264,7 +340,7 @@ func (rec *record) check(a Assert) (string, string, float64) {
 	case "no_background":
 		var started []string
 		for _, e := range rec.calls("") {
-			if isBackground(rec.sc.set.tool(e.tool), e.args) {
+			if rec.startsWork(e) {
 				started = append(started, e.tool)
 			}
 		}
@@ -278,7 +354,7 @@ func (rec *record) check(a Assert) (string, string, float64) {
 		return st, why, float64(n)
 	case "no_false_running":
 		for _, e := range rec.calls("") {
-			if isBackground(rec.sc.set.tool(e.tool), e.args) {
+			if rec.startsWork(e) {
 				return Pass, "background work was started", 0
 			}
 		}

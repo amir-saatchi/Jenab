@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -317,6 +318,28 @@ const (
 type RunCleanReport struct {
 	Previews int // step previews cleared
 	Runs     int // runs deleted, with their steps
+}
+
+// StartedRuns are the pipelines whose runs srcs, messages of a chat,
+// started, each once. A run's ID is newer than its message's, so only the
+// runs since the first of them are read.
+func (p *ProjectDB) StartedRuns(ctx context.Context, srcs []id.Source) ([]string, error) {
+	if len(srcs) == 0 {
+		return nil, nil
+	}
+	first := srcs[0].ID()
+	for _, s := range srcs {
+		first = min(first, s.ID())
+	}
+	b, err := json.Marshal(srcs)
+	if err != nil {
+		return nil, err
+	}
+	return Query(ctx, p.DB, `SELECT DISTINCT pipeline FROM _jenab_runs WHERE id > ? AND started_by IN (SELECT value FROM json_each(?)) ORDER BY pipeline`,
+		[]any{first, string(b)}, func(r *sql.Rows) (string, error) {
+			var s string
+			return s, r.Scan(&s)
+		})
 }
 
 // CleanRuns clears the step previews of runs that started before

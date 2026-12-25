@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
@@ -27,18 +28,51 @@ var yamlBlock = regexp.MustCompile("(?s)```yaml\n(.*?)```")
 // use, and saves each, so a later example can use an earlier one. An
 // example that fails would teach the model a config the app refuses.
 func TestConfigGuideExamples(t *testing.T) {
+	skillExamples(t, "config-guide", 5, guideTables, nil)
+}
+
+// pipelineTables are the tables the pipelines skill's examples use: the
+// row of a day and coin, and news with one row per page.
+var pipelineTables = []string{
+	`CREATE TABLE coins(symbol TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID`,
+	`CREATE TABLE prices(date TEXT NOT NULL, coin TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY (date, coin)) WITHOUT ROWID`,
+	`CREATE TABLE news(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL, published TEXT)`,
+}
+
+// TestPipelinesSkillExamples does the same for the pipelines skill
+// (P4-09), as saves without a search provider. It must show an expression
+// with its $ and quotes (TASK-094) and name every step there is.
+func TestPipelinesSkillExamples(t *testing.T) {
+	body := skillExamples(t, "pipelines", 3, pipelineTables, func() bool { return false })
+	if want := `price: "${{ steps.get.json.price }}"`; !strings.Contains(body, want) {
+		t.Errorf("the skill doesn't show %s", want)
+	}
+	for _, s := range builtinSteps() {
+		if named := strings.Contains(body, "`"+s.Name+"`"); named != (s.Later == "") {
+			t.Errorf("%s: named %v in the skill, in this version %v", s.Name, named, s.Later == "")
+		}
+	}
+	if noDollar := regexp.MustCompile(`(?:^|[^$])\{\{`).FindString(body); noDollar != "" {
+		t.Errorf("an expression without its $: %q", noDollar)
+	}
+}
+
+// skillExamples checks and saves the YAML examples of a built-in skill,
+// at least min, and returns the skill's text.
+func skillExamples(t *testing.T, name string, min int, tables []string, search func() bool) string {
+	t.Helper()
 	ctx := context.Background()
 	s, err := skill.Builtin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, ok := s.Get(chat.KindChat, "config-guide")
+	g, ok := s.Get(chat.KindChat, name)
 	if !ok {
-		t.Fatal("no config-guide skill")
+		t.Fatalf("no %s skill", name)
 	}
 	examples := yamlBlock.FindAllStringSubmatch(g.Body, -1)
-	if len(examples) < 5 {
-		t.Fatalf("%d examples, want 5 or more", len(examples))
+	if len(examples) < min {
+		t.Fatalf("%d examples, want %d or more", len(examples), min)
 	}
 	p, err := store.OpenProject(ctx, t.TempDir())
 	if err != nil {
@@ -46,7 +80,7 @@ func TestConfigGuideExamples(t *testing.T) {
 	}
 	defer p.Close(ctx)
 	_, err = store.Do(ctx, p.DB, limit.Interactive, func(tx *sql.Tx) (struct{}, error) {
-		for _, q := range guideTables {
+		for _, q := range tables {
 			if _, err := tx.Exec(q); err != nil {
 				return struct{}{}, err
 			}
@@ -56,7 +90,7 @@ func TestConfigGuideExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := &Validator{Env: ProjectEnv{DB: p}}
+	v := &Validator{Env: ProjectEnv{DB: p}, SearchProvider: search}
 	for i, m := range examples {
 		src := m[1]
 		kind, parsed, res, err := v.Config(ctx, []byte(src))
@@ -73,9 +107,12 @@ func TestConfigGuideExamples(t *testing.T) {
 			save.ID, save.Type, save.Title = c.ID, c.Type, c.Title
 		case *Page:
 			save.ID, save.Title = c.ID, c.Title
+		case *Pipeline:
+			save.ID, save.Title = c.ID, c.Description
 		}
 		if _, err := p.SaveConfig(ctx, save); err != nil {
 			t.Fatalf("example %d: %v", i+1, err)
 		}
 	}
+	return g.Body
 }

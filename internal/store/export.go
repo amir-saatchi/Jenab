@@ -76,9 +76,20 @@ func (p *ProjectDB) ExportCopy(ctx context.Context, target string, e CopyEdit) (
 }
 
 // ExportCopy copies chats.db to target with the safe-copy rule, as of one
-// moment, for an export (SPEC 2.1, 7.5).
+// moment, for an export (SPEC 2.1, 7.5). The background tasks belong to
+// this project's runs, so the copy has none, and no finish turn that is
+// open here goes on there: its chats wait for the user, as after Stop.
 func (c *ChatsDB) ExportCopy(ctx context.Context, target string) error {
-	return vacuumInto(ctx, c.path, target, func(*sql.Tx) error { return nil })
+	return vacuumInto(ctx, c.path, target, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM chat_tasks`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE rewinds SET state = json_remove(state, '$.tasks')`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE chats SET stopped = 1`)
+		return err
+	})
 }
 
 // OpenStored reads the file in objects/ with hash, for an export.

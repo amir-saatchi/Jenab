@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
@@ -21,6 +22,10 @@ import (
 type Script struct {
 	Name      string                   `yaml:"-"` // the model's ID in reports
 	Scenarios map[string][]ScriptReply `yaml:"scenarios"`
+	// Steps are the replies the LLM steps of a scenario's pipelines get, in
+	// order (P4-09). They are apart from the chat's, as a run goes on beside
+	// the chat.
+	Steps map[string][]ScriptReply `yaml:"steps"`
 }
 
 // ScriptReply is one answer: text, tool calls, or both.
@@ -59,8 +64,13 @@ func ReadScript(path string) (*Script, error) {
 	if len(s.Scenarios) == 0 {
 		return nil, fmt.Errorf("%s: no scenarios", path)
 	}
+	for id := range s.Steps {
+		if _, ok := s.Scenarios[id]; !ok {
+			return nil, fmt.Errorf("%s: steps: no scenario %s", path, id)
+		}
+	}
 	for id, rs := range s.Scenarios {
-		for i, r := range rs {
+		for i, r := range slices.Concat(rs, s.Steps[id]) {
 			if strings.TrimSpace(r.Text) == "" && len(r.Calls) == 0 {
 				return nil, fmt.Errorf("%s: %s[%d]: a reply needs text or calls", path, id, i)
 			}
@@ -95,9 +105,11 @@ func ScriptedModels(s *Script) *Models {
 }
 
 // replies are a scenario's answers for the fake provider.
-func (s *Script) replies(scenario string) []fake.Reply {
+func (s *Script) replies(scenario string) []fake.Reply { return fakeReplies(s.Scenarios[scenario]) }
+
+func fakeReplies(rs []ScriptReply) []fake.Reply {
 	var out []fake.Reply
-	for i, r := range s.Scenarios[scenario] {
+	for i, r := range rs {
 		var ev []provider.Event
 		if r.Text != "" {
 			ev = append(ev, provider.Event{Kind: provider.EventPart, Part: &chat.Part{Kind: chat.PartText, Text: &chat.Text{Text: r.Text}}})

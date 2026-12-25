@@ -32,6 +32,16 @@ const (
 	pdi = string(rune(0x2069))
 )
 
+// RunsStay says in Undo turn's dialog what stays of the runs of pipelines
+// that the turn started.
+func RunsStay(pipelines []string) string {
+	names := make([]string, len(pipelines))
+	for i, p := range pipelines {
+		names[i] = Isolate(p)
+	}
+	return "What the pipeline runs started here saved stays: " + strings.Join(names, ", ") + "."
+}
+
 // keyText is a row's primary key, stored in SQLite's json_array form, as
 // the user reads it: "[2]" is 2, "[1,\"a\"]" is 1, a. Each part is isolated.
 func keyText(key string) string {

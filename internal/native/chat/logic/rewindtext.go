@@ -98,6 +98,12 @@ func RewindLines(st agent.RewindState, edit bool) []string {
 		}
 		lines = append(lines, fmt.Sprintf("What %s changed in the project stays: %s. Undo them from the rewind's mark.", they, what))
 	}
+	if len(st.Tasks) > 0 {
+		lines = append(lines, fmt.Sprintf("Pipeline runs %s started are asked to stop: %s. What they save stays.", they, strings.Join(st.Tasks, ", ")))
+	}
+	if len(st.Ended) > 0 {
+		lines = append(lines, fmt.Sprintf("Pipeline runs %s started have ended, and this chat wasn't told yet: %s. What they saved stays.", they, strings.Join(st.Ended, ", ")))
+	}
 	if st.Notes {
 		lines = append(lines, "The session notes go back to how they were.")
 	}

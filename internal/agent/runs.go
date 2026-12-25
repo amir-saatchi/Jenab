@@ -31,6 +31,8 @@ type RunNotice struct {
 	At       time.Time
 	Error    string
 	Outside  bool // Error can quote data from outside the project
+	// Chat is the chat that started the run, or "".
+	Chat id.Chat
 	// Failures is the pipeline's scheduled failures in a row after this
 	// run; Before, before it. Flag is the count that flags it.
 	Failures, Before, Flag int
@@ -270,6 +272,9 @@ func (o *Orchestrator) runNoticeNow(ctx context.Context, p id.Project, n RunNoti
 	m, err := proj.Chats.EnsureMother(ctx)
 	if err != nil {
 		return "", err
+	}
+	if n.Chat == m.ID {
+		return m.ID, nil // a run she started herself: its finish notice tells her (8.3)
 	}
 	cs := o.state(p, m.ID)
 	cs.mu.Lock()

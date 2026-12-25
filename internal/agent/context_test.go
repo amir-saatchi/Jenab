@@ -23,8 +23,9 @@ import (
 
 // Block 1 tells the model only of work its tools can do (TASK-011,
 // TASK-014). With the built-in tools, which work on tables (P2-05) and
-// views (P3-03), pipelines, the prompt rule and Mother's delegation lines
-// are left out; the sql-queries and config-guide skills are listed.
+// views (P3-03) and run pipelines in the background (P4-09), the prompt
+// rule is there and Mother's delegation lines are left out; the
+// sql-queries and config-guide skills are listed.
 func TestBlockOneBuiltin(t *testing.T) {
 	tools := append(tool.Builtin(tool.Deps{Web: testWeb(nil)}), Tools()...)
 	h := newHarness(t, t.TempDir(), "", testSettings(), tools...)
@@ -38,7 +39,7 @@ func TestBlockOneBuiltin(t *testing.T) {
 	h.turn(h.mother().ID, "hi")
 	for i, req := range h.fp.Calls() {
 		sys := req.System[0].Text
-		if strings.Contains(sys, "Requests with several parts") || strings.Contains(sys, "You direct the other chats") ||
+		if !strings.Contains(sys, "Requests with several parts") || strings.Contains(sys, "You direct the other chats") ||
 			!strings.Contains(sys, "- config-guide: ") || !strings.Contains(sys, "- sql-queries: ") ||
 			!strings.Contains(sys, "keeps a project: tables in a local database, pipelines that fetch data, and views. You work") ||
 			!strings.Contains(sys, "If no tool can do what the user asks") {

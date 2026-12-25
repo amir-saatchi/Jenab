@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/appinfo"
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
+	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/web"
 )
@@ -325,6 +327,9 @@ type Deps struct {
 	// Search is the user's search provider for web_search (6.5); the
 	// zero value has none.
 	Search Search
+	// Runs starts the pipeline runs of dry_run, run_pipeline and
+	// run_status; nil where the tools are only listed.
+	Runs *pipeline.Runner
 }
 
 // Builtin returns the tools of this package.
@@ -335,5 +340,5 @@ func Builtin(d Deps) []Tool {
 		newWebSearch(d.Web, d.Search), newReadFeed(d.Web, nil),
 		bucketList(), bucketRead(), bucketPut(), bucketDelete(),
 		UpdateMemory(), UpdateSessionNotes(),
-	}, append(append(DataTools(), ConfigTools()...), WorkspaceTools()...)...)
+	}, slices.Concat(DataTools(), ConfigTools(), RunTools(d.Runs), WorkspaceTools())...)
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -109,7 +110,9 @@ var ChatsFormat = Format{Name: "chats", Steps: []func(*sql.Tx) error{
 			DELETE FROM messages_fts WHERE rowid = old.rowid;
 		END`,
 	),
-	rewindTables, // TASK-018
+	rewindTables,   // TASK-018
+	chatTasksTable, // P4-09
+	chatMarks,      // P4-09
 }}
 
 // Limits from SPEC 3.4 and 8.6. Tokens are estimated at 4 bytes each, as
@@ -516,7 +519,8 @@ func (c *ChatsDB) DeleteChat(ctx context.Context, ch id.Chat) error {
 
 // Clear removes a chat's messages, session notes, review results and
 // rewinds, and keeps the chat with its title, role and model. It works on every chat,
-// the Mother chat too.
+// the Mother chat too. The chat still gets the finish notices of its
+// background tasks.
 func (c *ChatsDB) Clear(ctx context.Context, ch id.Chat) (uint64, error) {
 	return Do(ctx, c.DB, limit.Interactive, func(tx *sql.Tx) (uint64, error) {
 		for _, q := range []string{
@@ -525,7 +529,8 @@ func (c *ChatsDB) Clear(ctx context.Context, ch id.Chat) (uint64, error) {
 			`DELETE FROM review_chunks WHERE chat_id = ?`,
 			`DELETE FROM rewinds WHERE chat_id = ?`,
 			`DELETE FROM turn_state WHERE chat_id = ?`,
-			`UPDATE chats SET memory_reviewed_up_to = '' WHERE id = ?`,
+			`UPDATE chat_tasks SET turn = 0 WHERE chat_id = ?`, // its turns start again from 1
+			`UPDATE chats SET memory_reviewed_up_to = '', stopped = 0, resumed = '' WHERE id = ?`,
 		} {
 			if _, err := tx.Exec(q, ch); err != nil {
 				return 0, err
@@ -537,7 +542,8 @@ func (c *ChatsDB) Clear(ctx context.Context, ch id.Chat) (uint64, error) {
 
 // AppendMessage writes a message with the parts it has so far, in one
 // transaction. An assistant message and its tool_call part are written
-// before the tool runs (SPEC 2.3). The ID and time are set if empty.
+// before the tool runs (SPEC 2.3). The ID and time are set if empty. A
+// message the user wrote takes the mark of a stop back (SetStopped).
 func (c *ChatsDB) AppendMessage(ctx context.Context, m chat.Message) (chat.Message, uint64, error) {
 	if m.ID == "" {
 		m.ID = id.Message(id.New())
@@ -554,6 +560,11 @@ func (c *ChatsDB) AppendMessage(ctx context.Context, m chat.Message) (chat.Messa
 	s, err := Do(ctx, c.DB, limit.Interactive, func(tx *sql.Tx) (uint64, error) {
 		if err := insertMessage(tx, &m); err != nil {
 			return 0, err
+		}
+		if m.Role == chat.RoleUser && slices.ContainsFunc(m.Parts, func(p chat.Part) bool { return p.Text != nil || p.Image != nil }) {
+			if _, err := tx.Exec(`UPDATE chats SET stopped = 0 WHERE id = ? AND stopped`, m.Chat); err != nil {
+				return 0, err
+			}
 		}
 		return bump(tx, m.Chat)
 	})

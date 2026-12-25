@@ -62,7 +62,7 @@ var Limits = []Limit{
 	{"Requests per app-started turn", "", 2, 0,
 		func(s *config.Settings) int { return s.LLM.SystemTurnMaxRequests },
 		func(s *config.Settings, v int) { s.LLM.SystemTurnMaxRequests = v }},
-	{"Tokens per app-started turn", "", 1000, 0,
+	{"Tokens per app-started turn", "Can be passed below 20000: each answer may use 4000", 1000, 0,
 		func(s *config.Settings) int { return s.LLM.SystemTurnMaxTokens },
 		func(s *config.Settings, v int) { s.LLM.SystemTurnMaxTokens = v }},
 	{"Minutes per model answer", "An answer still streaming after this is cut", 1, config.MaxAnswerMinutes,

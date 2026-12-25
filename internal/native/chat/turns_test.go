@@ -7,6 +7,7 @@ import (
 
 	"github.com/amir-saatchi/jenab/internal/agent"
 	jc "github.com/amir-saatchi/jenab/internal/chat"
+	"github.com/amir-saatchi/jenab/internal/native/chat/logic"
 	"github.com/amir-saatchi/jenab/internal/native/kit"
 	"github.com/amir-saatchi/jenab/internal/native/state/statetest"
 )
@@ -28,12 +29,12 @@ func toolTurn() []jc.Message {
 func TestUndoTurnRevertsAndPutsBack(t *testing.T) {
 	both(t, func(t *testing.T, dark bool) {
 		f := statetest.New()
-		f.TurnUndo = agent.TurnUndoState{Turn: 1, Undo: agent.TurnPlan{Changes: 13, Display: "12 rows in prices, 1 file"}}
+		f.TurnUndo = agent.TurnUndoState{Turn: 1, Undo: agent.TurnPlan{Changes: 13, Display: "12 rows in prices, 1 file"}, Runs: []string{"daily_btc"}}
 		x := openOn(t, dark, f, toolTurn()...)
 		shows(t, x.tt, "Undo turn")
 		click(t, x, "Undo turn")
 		x.until(t, "the dialog", func() bool { return kit.Shows(x.tt, "Undo turn 1?") })
-		shows(t, x.tt, "This reverts 12 rows in prices, 1 file.")
+		shows(t, x.tt, "This reverts 12 rows in prices, 1 file. "+logic.RunsStay([]string{"daily_btc"}))
 		shot(t, x, "undo-turn")
 		// Cancel changes nothing.
 		click(t, x, "Cancel")

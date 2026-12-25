@@ -60,6 +60,11 @@ type Deps struct {
 	// it: until it has run, every table of such a project counts as one
 	// that does (SPEC 8.8).
 	OldTables func(ctx context.Context, p *Project) error
+	// Opened is told of each project that opened and isn't damaged, for
+	// work that waited while it was closed, such as finish notices (SPEC
+	// 8.3). It must not block or open the project itself: that waits for
+	// the open that calls it. nil tells nothing.
+	Opened func(p id.Project)
 }
 
 // Manager keeps one Project per open project, with its leases (Q29).
@@ -331,6 +336,9 @@ func (m *Manager) load(ctx context.Context, p *Project) error {
 		return fmt.Errorf("project %s: %w", p.ID, err)
 	}
 	cleanExports(p.Dir, m.d.Log)
+	if err := store.RemoveDryCopies(filepath.Join(p.Dir, "tmp")); err != nil {
+		m.d.Log.Warn("project: what a dry run left in tmp/ could not be removed", "project", p.ID, "err", err)
+	}
 	crashed := false
 	if _, err := os.Stat(lockPath(p.Dir)); err == nil {
 		crashed = true
@@ -387,6 +395,9 @@ func (m *Manager) load(ctx context.Context, p *Project) error {
 					m.d.Log.Warn("project: checking the tables of an old project failed; it runs again at the next open", "project", p.ID, "err", err)
 				}
 			})
+		}
+		if m.d.Opened != nil {
+			m.d.Opened(p.ID)
 		}
 	}
 	switch {

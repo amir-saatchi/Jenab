@@ -636,6 +636,7 @@ func (rf *refresh) run(ctx context.Context, cancel context.CancelCauseFunc) {
 		cs.mu.Lock()
 		defer cs.mu.Unlock()
 		cs.refresh.on, cs.refresh.cancel, cs.doing = false, nil, ""
+		o.saveStop(ctx, cs, proj)
 		if cs.queued && !cs.runner {
 			if closed {
 				cs.queued = false
@@ -643,6 +644,10 @@ func (rf *refresh) run(ctx context.Context, cancel context.CancelCauseFunc) {
 				o.startRunner(cs, proj)
 				handed = true
 			}
+		} else if !closed {
+			// A task that ended before the refresh, as a turn's runner ended,
+			// had no look.
+			o.tellChatTasks(proj.ID, cs.key.c)
 		}
 		o.publishStatus(cs)
 	}()

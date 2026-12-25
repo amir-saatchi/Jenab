@@ -872,8 +872,12 @@ func (d DataSteps) runNotify(ctx context.Context, in *Input) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
+	shown := fmt.Sprintf("%s: %s — %s", level, n.Title, n.Message)
+	if in.Dry {
+		return Output{Values: map[string]any{}, Preview: "not sent, as this is a dry run: " + shown}, nil
+	}
 	if d.Notify != nil && !n.Repeated {
 		d.Notify(in.Project, n)
 	}
-	return Output{Values: map[string]any{}, Preview: fmt.Sprintf("%s: %s — %s", level, n.Title, n.Message)}, nil
+	return Output{Values: map[string]any{}, Preview: shown}, nil
 }

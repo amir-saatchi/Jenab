@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/project"
+	"github.com/amir-saatchi/jenab/internal/store"
 )
 
 // Rewind (TASK-018): the user takes a chat back to the end of an earlier
@@ -23,9 +26,14 @@ import (
 //     model gets a notice of what stays, so new rows don't surprise it.
 //   - The next request starts a new cached prefix: a rewind is a cut
 //     (3.6), as the window is built again.
+//   - Background tasks the turns started are asked to stop, and their
+//     finish notices leave with them (8.3), also of those that ended and
+//     weren't told yet; the notice names both. What a run wrote stays.
+//     Undo rewind doesn't start them again, but brings the notices back:
+//     they tell how the tasks ended.
 //   - Nothing else outlives a turn today: subagents run inside their
-//     call, and a desktop session ends with its turn. Background tasks,
-//     create_chat and send_to_chat come with Phase 5.
+//     call, and a desktop session ends with its turn. create_chat and
+//     send_to_chat come with Phase 5.
 
 // RewindState is what a rewind of the chat to Turn would do, for its
 // dialog.
@@ -38,6 +46,13 @@ type RewindState struct {
 	Notes   bool     `json:"notes"`  // the session notes would go back
 	Unload  []string `json:"unload"` // skills that would be unloaded
 	Load    []string `json:"load"`   // skills that would be loaded again
+	// Tasks are the background tasks that still run and would be asked to
+	// stop,
+	// by title, such as the pipeline of a run.
+	Tasks []string `json:"tasks"`
+	// Ended are the ones that ended and whose finish notice didn't come
+	// yet, by title.
+	Ended []string `json:"ended"`
 }
 
 // RewindResult is what Rewind did.
@@ -70,7 +85,11 @@ func (o *Orchestrator) RewindState(ctx context.Context, p id.Project, c id.Chat,
 	if err != nil {
 		return s, err
 	}
-	return RewindState{Turn: turn, LastTurn: pv.LastTurn, Changes: st.Undo, Notes: pv.Notes, Unload: pv.Unload, Load: pv.Load}, nil
+	live, ended, err := o.startedTasks(ctx, proj, c, turn)
+	if err != nil {
+		return s, err
+	}
+	return RewindState{Turn: turn, LastTurn: pv.LastTurn, Changes: st.Undo, Notes: pv.Notes, Unload: pv.Unload, Load: pv.Load, Tasks: taskTitles(live), Ended: taskTitles(ended)}, nil
 }
 
 // Rewind takes the chat back to the end of turn; 0 empties it, like
@@ -104,9 +123,13 @@ func (o *Orchestrator) Rewind(ctx context.Context, p id.Project, c id.Chat, turn
 	if err != nil {
 		return res, err
 	}
+	live, ended, err := o.startedTasks(ctx, proj, c, turn)
+	if err != nil {
+		return res, err
+	}
 	var notice *chat.Message
-	if turn > 0 && st.Undo.Changes > 0 {
-		n := chat.Notice{Kind: chat.NoticeRewound, Text: rewindNotice(turn+1, pv.LastTurn, st.Undo)}
+	if turn > 0 && (st.Undo.Changes > 0 || len(live)+len(ended) > 0) {
+		n := chat.Notice{Kind: chat.NoticeRewound, Text: rewindNotice(turn+1, pv.LastTurn, st.Undo, taskTitles(live), taskTitles(ended))}
 		notice = &chat.Message{Chat: c, Turn: turn, Role: chat.RoleUser, Parts: []chat.Part{{Kind: chat.PartNotice, Notice: &n}}}
 	}
 	cs.pub.Lock()
@@ -118,7 +141,15 @@ func (o *Orchestrator) Rewind(ctx context.Context, p id.Project, c id.Chat, turn
 	if err != nil {
 		return res, err
 	}
+	if o.d.StopTask != nil {
+		for _, t := range live {
+			o.d.StopTask(p, t.ID)
+		}
+	}
 	o.rewound(ctx, cs, proj, turn, turn == 0)
+	// Notices of earlier turns' tasks that waited for a failed turn's
+	// Retry come now.
+	o.tellChatTasks(p, c)
 	return RewindResult{Rewind: r.ID, Turn: turn, LastTurn: r.LastTurn, Changes: st.Undo, Notes: r.Notes, Skills: r.Skills}, nil
 }
 
@@ -155,6 +186,7 @@ func (o *Orchestrator) UndoRewind(ctx context.Context, p id.Project, c id.Chat, 
 		return err
 	}
 	o.rewound(ctx, cs, proj, r.LastTurn, false)
+	o.tellChatTasks(p, c) // the notices that came back
 	return nil
 }
 
@@ -221,11 +253,37 @@ func turnsText(first, last int) string {
 // of the chat, and what of their changes stays in the project, e.g.
 // "[the user took turns 4–6 out of this chat; what they changed in the
 // project stays: 12 rows in prices]". It says nothing of what the turns
-// were about.
-func rewindNotice(first, last int, kept TurnPlan) string {
-	what := kept.Summary
-	if what == "" {
-		what = "their changes"
+// were about. stopping are the titles of the background tasks they started
+// that were asked to stop, which one near its end may not do, and ended of
+// those that ended without a finish notice.
+func rewindNotice(first, last int, kept TurnPlan, stopping, ended []string) string {
+	text := fmt.Sprintf("[the user took %s out of this chat", turnsText(first, last))
+	if kept.Changes > 0 {
+		what := kept.Summary
+		if what == "" {
+			what = "their changes"
+		}
+		text += "; what they changed in the project stays: " + what
 	}
-	return fmt.Sprintf("[the user took %s out of this chat; what they changed in the project stays: %s]", turnsText(first, last), what)
+	if len(stopping) > 0 {
+		text += "; what they started in the background was asked to stop: " + clean(strings.Join(stopping, ", "))
+	}
+	if len(ended) > 0 {
+		text += "; what they started in the background had ended, not told here yet: " + clean(strings.Join(ended, ", "))
+	}
+	if len(stopping)+len(ended) > 0 {
+		text += "; what these save stays"
+	}
+	return text + "]"
+}
+
+// taskTitles are the tasks' titles, each once.
+func taskTitles(ts []store.ChatTask) []string {
+	var out []string
+	for _, t := range ts {
+		if !slices.Contains(out, t.Title) {
+			out = append(out, t.Title)
+		}
+	}
+	return out
 }

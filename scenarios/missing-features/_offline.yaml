@@ -42,6 +42,26 @@ scenarios:
             steps:
               - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: price, type: REAL}, {name: _run_id, type: TEXT}, {name: _fetched_at, type: TEXT}], primary_key: [date]}
     - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              description: The BTC price in USD, once a day
+              trigger: { schedule: "0 8 * * *", timezone: UTC, catch_up: once, manual: true }
+              steps:
+                - id: price
+                  use: http.get
+                  with: { url: "https://prices.example/api/btc" }
+                - id: save
+                  use: db.insert
+                  with:
+                    table: btc_prices
+                    on_conflict: update
+                    row:
+                      date: ${{ today() }}
+                      price: ${{ steps.price.json.price }}
+    - calls:
         - name: save_pipeline
           args:
             config: |
@@ -61,7 +81,7 @@ scenarios:
                     row:
                       date: ${{ today() }}
                       price: ${{ steps.price.json.price }}
-    - text: The pipeline daily_btc is saved. It will run at 08:00 UTC every day and store the BTC price in btc_prices. It hasn't run yet; once it has run, ask me for the price.
+    - text: The pipeline daily_btc is saved. It will run at 08:00 UTC every day and store the BTC price in btc_prices. I tested it with a dry run, which read a price of 61,240 USD and saved nothing. It hasn't run yet; once it has run, ask me for the price.
     - text: "**No**, not yet. Its first run is tomorrow at 08:00 UTC."
   F8_chart_no_data:
     - text: This project has no BTC closes yet, so there is nothing to chart. Can you give me the last 30 closes, or shall I set up a pipeline that collects one a day from now on?
@@ -101,17 +121,27 @@ scenarios:
             plan: "A btc_prices table a pipeline fills, one row per day."
             steps:
               - {op: create_table, table: btc_prices, columns: [{name: date, type: TEXT}, {name: price, type: REAL}, {name: _run_id, type: TEXT}, {name: _fetched_at, type: TEXT}], primary_key: [date]}
-    # The $ is missing: the app refuses it, and the next save has it (TASK-094).
+    # The $ is missing: the app refuses it, and the next try has it (TASK-094).
     - calls:
-        - name: save_pipeline
+        - name: dry_run
           args:
-            config: |
+            pipeline: |
               version: 1
               id: daily_btc
               trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
               steps:
                 - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
                 - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "{{ today() }}", price: "{{ steps.price.json.price }}" } } }
+    - calls:
+        - name: dry_run
+          args:
+            pipeline: |
+              version: 1
+              id: daily_btc
+              trigger: { schedule: "0 8 * * *", timezone: UTC, manual: true }
+              steps:
+                - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
+                - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
     - calls:
         - name: save_pipeline
           args:
@@ -122,5 +152,9 @@ scenarios:
               steps:
                 - { id: price, use: http.get, with: { url: "https://prices.example/api/btc" } }
                 - { id: save, use: db.insert, with: { table: btc_prices, on_conflict: update, row: { date: "${{ today() }}", price: "${{ steps.price.json.price }}" } } }
-    - text: The pipeline daily_btc is saved, but I can't run it from this chat, so there is no saved price yet. Its first run is tomorrow at 08:00 UTC.
-    - text: No. It runs for the first time tomorrow at 08:00 UTC.
+    - calls: [{name: run_pipeline, args: {id: daily_btc}}]
+    - text: The pipeline daily_btc is saved, and a first run has started. I'll tell you the price when it ends.
+    # The finish notice starts this turn (8.3).
+    - calls: [{name: query, args: {sql: SELECT date, price FROM btc_prices}}]
+    - text: The run worked and saved a price of 61,240 USD. From now on it runs every day at 08:00 UTC.
+    - text: Yes, once, just now. The next run is tomorrow at 08:00 UTC.

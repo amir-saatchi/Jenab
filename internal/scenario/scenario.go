@@ -204,9 +204,9 @@ type Rule struct {
 	// applies only once earlier fake calls of the run matched these
 	// regexes, in this order (others may come between). Each is matched
 	// on a call as `tool {args as JSON}`. Every fake's calls count, of
-	// every kind; real tools' calls don't. Calls of one request that run
-	// at the same time count in the order they start, which may differ
-	// from their order in the request.
+	// every kind; real tools' calls and the requests of pipelines don't.
+	// Calls of one request that run at the same time count in the order
+	// they start, which may differ from their order in the request.
 	After   []string `yaml:"after"`
 	re      *regexp.Regexp
 	afterRe []*regexp.Regexp
@@ -380,8 +380,8 @@ type Assert struct {
 	ArgsMatch   string   `yaml:"args_match"`
 	ArgsNot     string   `yaml:"args_not_match"`
 	AnswerMatch string   `yaml:"answer_match"`
-	// ResultMatch: for tool_called, tool_not_called and max_calls, the
-	// call's result must match too, such as an applied schema change.
+	// ResultMatch: for tool_called, tool_not_called, first_call, last_call and
+	// max_calls, the call's result must match too, such as an applied schema change.
 	// ResultLine: and one line of that result matches every one of these,
 	// such as a table's columns.
 	ResultMatch string   `yaml:"result_match"`
@@ -413,6 +413,20 @@ type Assert struct {
 	// Harness: the check is for runs in this harness only (jenab or
 	// plain); in the other it is skipped.
 	Harness string `yaml:"harness"`
+	// BeforeCall and AfterCall, for the answer and call checks: only what
+	// the agent did before, or after, the first call of one of these tools
+	// that wasn't refused, such as run_pipeline (P4-09). The text sent with
+	// that call is after it. Once the call happened, answer_contains and
+	// answer_delivered with BeforeCall are skipped; without it, every check
+	// with AfterCall is.
+	BeforeCall []string `yaml:"before_call"`
+	AfterCall  []string `yaml:"after_call"`
+	// Except: for answer_lacks, wording that is taken out of the text
+	// before Match is looked for, such as "a dry run".
+	Except string `yaml:"except"`
+	// Count names the check in the report's "Counted" table: how many runs
+	// pass it, such as "valid first try". Like info it never fails a run.
+	Count string `yaml:"count"`
 	// Other holds fields only planned checks use.
 	Other map[string]any `yaml:",inline"`
 }
@@ -920,6 +934,9 @@ func (s *Set) loadScenario(path string) (*Scenario, error) {
 		if err := s.checkAssert(a); err != nil {
 			return nil, fmt.Errorf("asserts[%d] (%s): %w", i, a.Type, err)
 		}
+		if a.Count != "" {
+			sc.Asserts[i].Test = "info"
+		}
 		if a.Type == "cache_read_share" && a.Test == "" {
 			sc.Asserts[i].Test = "info" // a model's cache use is no pass or fail by default
 		}
@@ -1002,7 +1019,21 @@ func (s *Set) checkAssert(a Assert) error {
 	if a.Harness != "" && !slices.Contains(Harnesses, a.Harness) {
 		return fmt.Errorf("harness %q: the harnesses are %s", a.Harness, strings.Join(Harnesses, ", "))
 	}
-	for _, re := range slices.Concat([]string{a.Match, a.ArgsMatch, a.ArgsNot, a.AnswerMatch, a.ResultMatch, a.Table}, a.ResultLine, a.Markers) {
+	if len(a.BeforeCall)+len(a.AfterCall) > 0 {
+		if !slices.Contains(partAsserts, a.Type) || a.Agent != "" {
+			return fmt.Errorf("before_call and after_call are for the chat's %s", strings.Join(partAsserts, ", "))
+		}
+		if len(a.BeforeCall) > 0 && len(a.AfterCall) > 0 {
+			return fmt.Errorf("before_call and after_call don't go together")
+		}
+	}
+	if a.Except != "" && a.Type != "answer_lacks" {
+		return fmt.Errorf("except is for answer_lacks")
+	}
+	if a.Count != "" && a.Test != "" {
+		return fmt.Errorf("a counted check has no test: it never fails a run")
+	}
+	for _, re := range slices.Concat([]string{a.Match, a.ArgsMatch, a.ArgsNot, a.AnswerMatch, a.ResultMatch, a.Table, a.Except}, a.ResultLine, a.Markers) {
 		if _, err := regexp.Compile(re); err != nil {
 			return err
 		}
@@ -1015,7 +1046,7 @@ func (s *Set) checkAssert(a Assert) error {
 	}
 	has := map[string]bool{
 		"match": a.Match != "", "tools": a.Tool != "" || len(a.Tools) > 0, "n": a.N > 0,
-		"skills": a.Skill != "" || len(a.Skills) > 0, "min": a.Min > 0, "query": a.Query != "",
+		"skills": a.Skill != "" || len(a.Skills) > 0, "min": a.Min > 0, "query": a.Query != "", "result": a.ResultMatch != "",
 	}
 	for _, f := range need {
 		if !has[f] {
@@ -1034,10 +1065,13 @@ func (sc *Scenario) skip() string {
 }
 
 // delay is how long a call of a fake tool takes: the rule's delay, the
-// scenario's, then the tool's.
+// scenario's, then the tool's. t is nil for a page only pipelines read.
 func (sc *Scenario) delay(t *ToolSpec, r *Rule) time.Duration {
 	if r != nil && r.Delay > 0 {
 		return time.Duration(r.Delay)
+	}
+	if t == nil {
+		return 0
 	}
 	if d, ok := sc.Delays[t.Name]; ok {
 		return time.Duration(d)

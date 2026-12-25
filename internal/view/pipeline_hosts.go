@@ -1,12 +1,14 @@
 package view
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/amir-saatchi/jenab/internal/expr"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -375,4 +377,104 @@ func afterExpr(s string) error {
 		return errors.New("the URL starts with an expression and goes on with the rest of a scheme; write https:// out before the expression, or the whole URL without it")
 	}
 	return nil
+}
+
+// InputHosts are the hosts that inputs, given to a run of the pipeline src
+// by someone other than the user, write out, as URLs or bare. They count
+// only when a URL's host comes from an expression, and only in the inputs
+// that can get there: those the URL names, and, when it takes its host from
+// a for_each or an earlier step, those that a for_each or a step reads for
+// more than itself (StepType.Aside). The run takes a host from there as
+// data and asks nobody. As in the pipeline itself, a host that an
+// expression puts together from pieces isn't found.
+func (v *Validator) InputHosts(ctx context.Context, src string, inputs map[string]any) ([]string, error) {
+	some := false
+	eachText(inputs, func(s string) { some = some || len(hostsIn(s)) > 0 })
+	if !some {
+		return nil, nil
+	}
+	r := v.newRun(ctx, store.KindPipeline)
+	d, ok := r.load([]byte(src))
+	if !ok {
+		return nil, nil
+	}
+	r.pipeline(d.value)
+	if r.err != nil || !r.hostExpr {
+		return nil, r.err
+	}
+	r.hosts = map[string]bool{}
+	for name, x := range inputs {
+		if !r.hostRefs[name] && !(r.hostStep && r.readInputs[name]) {
+			continue
+		}
+		eachText(x, func(s string) {
+			for _, h := range hostsIn(s) {
+				r.hosts[h] = true
+			}
+		})
+	}
+	return slices.Sorted(maps.Keys(r.hosts)), nil
+}
+
+// hostsIn are the hosts written in s, in URLs or bare, also in a list or a
+// sentence. A word that isn't a host as it stands is split at its signs.
+func hostsIn(s string) []string {
+	var out []string
+	add := func(w string, url bool) bool {
+		w = strings.TrimRight(w, ".!?:")
+		h := bareHost(w)
+		if h == "" && url { // a URL's host can be a word alone
+			if i := strings.IndexAny(w, "/?#"); i >= 0 {
+				w = w[:i]
+			}
+			if name, err := HostOf("https://" + w); err == nil && wordHost.MatchString(name) {
+				h = name
+			}
+		}
+		if h != "" {
+			out = append(out, h)
+		}
+		return h != ""
+	}
+	for _, w := range strings.FieldsFunc(s, splitsWords) {
+		for i, w := range schemes.Split(w, -1) {
+			if add(w, i > 0) {
+				continue
+			}
+			for _, a := range bracketed.FindAllString(w, -1) {
+				add(a, false)
+			}
+			for j, x := range strings.FieldsFunc(bracketed.ReplaceAllString(w, " "), splitsHosts) {
+				// What follows the scheme is a URL's host, also before a sign.
+				if !add(x, i > 0 && j == 0 && strings.HasPrefix(w, x)) {
+					for _, w := range strings.FieldsFunc(x, func(c rune) bool { return c == ':' || c == '@' }) {
+						add(w, false)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+var (
+	schemes  = regexp.MustCompile(`(?i)https?://`)
+	wordHost = regexp.MustCompile(`^[\p{L}\p{N}_-]+$`)
+	// bracketed is an IPv6 address as a URL has it, with its port.
+	bracketed = regexp.MustCompile(`\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\](?::[0-9]+)?`)
+)
+
+// splitsWords reports whether c ends a word: a space, a sign that no host
+// has, or punctuation of another script, such as the Arabic comma, which a
+// name would else take in. Left are the full-width dots, which are dots in
+// a host, and the few signs that names may have.
+func splitsWords(c rune) bool {
+	return unicode.IsSpace(c) || strings.ContainsRune(",;|\"'`<>(){}=", c) ||
+		c > unicode.MaxASCII && unicode.IsPunct(c) && !strings.ContainsRune("\u3002\uff0e\uff61\u00b7\u30fb\u05f3\u05f4", c)
+}
+
+// splitsHosts is splitsWords for a word that isn't a host: every sign that
+// can't be in a host, its port or its path splits it.
+func splitsHosts(c rune) bool {
+	return unicode.IsSpace(c) || (unicode.IsPunct(c) || unicode.IsSymbol(c)) && !strings.ContainsRune(".-_:/@%\u3002\uff0e\uff61", c)
 }

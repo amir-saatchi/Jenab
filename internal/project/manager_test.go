@@ -444,6 +444,35 @@ func TestOldTablesCheck(t *testing.T) {
 	})
 }
 
+// Each open of a project is told once, and the one told can open the
+// project itself from another goroutine (P4-09).
+func TestOpenedTold(t *testing.T) {
+	e := newEnv(t, t.TempDir())
+	told := make(chan error, 5)
+	calls := 0 // Opened is called before Open returns
+	e.m = NewManager(Deps{Paths: e.paths, Registry: e.reg, Events: e.pub, Opened: func(p id.Project) {
+		calls++
+		go func() {
+			q, err := e.m.OpenQuietly(context.Background(), p)
+			if err == nil {
+				q.Release()
+			}
+			told <- err
+		}()
+	}})
+	defer e.stop(t)
+	pid := create(t, e.m, "BTC")
+	p := open(t, e.m, pid)
+	defer p.Release()
+	open(t, e.m, pid).Release() // open already
+	if err := <-told; err != nil {
+		t.Error(err)
+	}
+	if calls != 1 {
+		t.Errorf("told %d times", calls)
+	}
+}
+
 func TestOnCloseNewestFirstAndPanics(t *testing.T) {
 	e := newEnv(t, t.TempDir())
 	p := open(t, e.m, create(t, e.m, "BTC"))

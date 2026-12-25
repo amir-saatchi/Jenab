@@ -123,13 +123,13 @@ func TestHostsApprovalNamesAll(t *testing.T) {
 	for i := range chat.AskTargets {
 		hosts = append(hosts, fmt.Sprintf("h%d.example", i))
 	}
-	a := hostsApproval("The pipeline p", hosts)
+	a := hostsApproval("The pipeline p", saveRisk, hosts)
 	contains(t, a.Ask, hosts...)
 	if a.Listed() != nil {
 		t.Errorf("lists %q, which it names", a.Listed())
 	}
 	hosts = append(hosts, "h8.example")
-	a = hostsApproval("The pipeline p", hosts)
+	a = hostsApproval("The pipeline p", saveRisk, hosts)
 	if a.Ask != "Allow requests to 9 hosts for this project?" || !slices.Equal(a.Listed(), hosts) {
 		t.Errorf("ask %q, lists %q", a.Ask, a.Listed())
 	}

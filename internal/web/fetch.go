@@ -6,6 +6,8 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +93,9 @@ type Options struct {
 	// Dial connects to an address the rules have already allowed; nil is
 	// net.Dialer. Tests answer a public address from a local server.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// RootCAs are the certificate authorities to trust; nil is the
+	// system's. The scenario runner answers https from its own server.
+	RootCAs *x509.CertPool
 	// Sources are the search services' addresses; tests point them at
 	// local servers. A zero field is the real service.
 	Sources Sources
@@ -118,12 +123,13 @@ type Client struct {
 	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	agent    string
 	sources  Sources
+	roots    *x509.CertPool
 	now      func() time.Time
 }
 
 // NewClient returns a Client.
 func NewClient(o Options) *Client {
-	c := &Client{resolver: o.Resolver, dial: o.Dial, agent: o.UserAgent, sources: o.Sources.withDefaults(), now: o.Now}
+	c := &Client{resolver: o.Resolver, dial: o.Dial, agent: o.UserAgent, sources: o.Sources.withDefaults(), roots: o.RootCAs, now: o.Now}
 	if c.resolver == nil {
 		c.resolver = net.DefaultResolver
 	}
@@ -141,7 +147,12 @@ func NewClient(o Options) *Client {
 }
 
 func (c *Client) transport(allow HostCheck, f *fetchState) *http.Transport {
+	var conf *tls.Config
+	if c.roots != nil {
+		conf = &tls.Config{RootCAs: c.roots}
+	}
 	return &http.Transport{
+		TLSClientConfig:       conf,
 		Proxy:                 nil, // a proxy would make the address checks meaningless
 		DialContext:           c.dialer(allow, f),
 		ForceAttemptHTTP2:     true,

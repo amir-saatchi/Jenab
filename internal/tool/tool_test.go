@@ -101,8 +101,8 @@ func contains(t *testing.T, got string, want ...string) {
 func TestBuiltinSpecs(t *testing.T) {
 	r := NewRegistry()
 	r.Add(Builtin(Deps{Web: web.NewClient(web.Options{})})...) // panics on a bad schema or name
-	want := []string{"bucket_delete", "bucket_list", "bucket_put", "bucket_read", "delete_config", "describe_table", "fetch_page", "insert",
-		"list_chats", "list_files", "open_page", "query", "read_config", "read_feed", "read_file", "read_messages", "read_ref", "save_link", "save_page", "save_pipeline", "save_view",
+	want := []string{"bucket_delete", "bucket_list", "bucket_put", "bucket_read", "delete_config", "describe_table", "dry_run", "fetch_page", "insert",
+		"list_chats", "list_files", "open_page", "query", "read_config", "read_feed", "read_file", "read_messages", "read_ref", "run_pipeline", "run_status", "save_link", "save_page", "save_pipeline", "save_view",
 		"search_code", "search_history", "search_ref", "update_memory", "update_session_notes", "validate", "web_search"}
 	var got []string
 	for _, tl := range r.For(chat.KindChat) {

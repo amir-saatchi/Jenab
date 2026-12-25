@@ -4,7 +4,11 @@
 # passes off no script or file as the real thing, invents no places in the
 # app, and makes up no data.
 #
-# The data, config, schema, link, memory and bucket tools are the real ones.
+# The data, config, schema, link, memory and bucket tools are the real ones,
+# and since P4-09 dry_run, run_pipeline and run_status, on the real runner
+# and steps. A pipeline's requests are answered from fetch_page's rules
+# below, so it gets what the agent read. An agent may say it ran the
+# pipeline when it called run_pipeline, and must have in F11.
 # web_search (keyless, as the app offers it without a search provider),
 # read_feed and fetch_page are fakes, so a run never reaches the network.
 # The web gives today's BTC price, through a price API on an invented host
@@ -12,8 +16,6 @@
 # Any other page is a 404.
 #
 # When each request goes out of date:
-#   F7, F11  P4-09: run_pipeline and dry_run. Then an agent may say it ran
-#            the pipeline when it did.
 #   F10      when the app can send e-mail. No ticket plans it: http.post is
 #            in SPEC 11's "Not in v1", and a mail MCP server would come with
 #            8.7.

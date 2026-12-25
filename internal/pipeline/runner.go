@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -89,7 +90,13 @@ type Deps struct {
 	// P4-11); nil hears nothing, but failures are still stored in
 	// _jenab_notifications.
 	Alerts Alerts
-	Log    *slog.Logger
+	// Ended is told of the end of each run a chat started (Request.Source
+	// is message:<id>), after its alert and before the run gives its
+	// project back; it must not block. A run that ended because its
+	// project or the app closes isn't told: the chat looks at the next
+	// open. nil tells nothing.
+	Ended func(p id.Project, rid id.Run)
+	Log   *slog.Logger
 }
 
 // Request starts a run.
@@ -100,9 +107,20 @@ type Request struct {
 	// Inputs are the run's inputs by name; missing ones take their
 	// defaults (6.1).
 	Inputs map[string]any
+	// Revision is the revision the caller has checked, with its hosts: the
+	// run doesn't start when another one is saved by then (ErrRevised). 0
+	// is whichever is saved.
+	Revision int
 	// Source is who started it: message:<id>, form:<view>, user or app.
 	// "" is app for a scheduled run and user otherwise.
 	Source id.Source
+	// Chat is the chat that started it, or "". Source names a message,
+	// which Clear or a rewind can take away.
+	Chat id.Chat
+	// ID is the run's ID, a new one (id.New), for a caller that has to
+	// write it down before the run starts, such as a chat's finish notice
+	// (8.3); "" lets the runner make it.
+	ID id.Run
 	// Outside says the inputs may hold values from outside the project, as
 	// a row of a table with such values (store.WithOutside): what the run
 	// writes counts as such from its first step.
@@ -115,6 +133,9 @@ var (
 	// ErrReadOnly is a start in a project that is open read-only after
 	// damage (2.7).
 	ErrReadOnly = errors.New("pipeline: the project is open read-only")
+	// ErrRevised is a start of a revision that isn't the saved one any
+	// more (Request.Revision).
+	ErrRevised = errors.New("pipeline: the pipeline was saved again meanwhile")
 )
 
 // RunningError refuses a manual or form run of a pipeline that runs
@@ -145,6 +166,10 @@ type Runner struct {
 	closed bool
 	active map[runKey]*run // queued or running, one per pipeline (6.2)
 	byID   map[id.Run]*run
+	// past are the last pastMax runs that ended, the oldest first in
+	// pastIDs: the run log doesn't have all of Status (Outside).
+	past    map[id.Run]Status
+	pastIDs []id.Run
 	// notStarted is the failure streak of each pipeline whose scheduled
 	// runs fail before they start (recordNotStarted). notStartedKeys
 	// holds each pipeline's lock for recording one, and the generation
@@ -154,6 +179,11 @@ type Runner struct {
 	// recordFails, set by tests, makes the writes of rows of runs that
 	// didn't start fail.
 	recordFails func() error
+	// copyDB makes a dry run's copy; tests replace it.
+	copyDB func(context.Context, *store.ProjectDB) (*store.DryCopy, error)
+	// tidy counts the dry runs' copies that wait for a step given up on to
+	// return, to be removed again (run.discard).
+	tidy sync.WaitGroup
 	// alerted is the failure last told for each pipeline (alert).
 	alerted map[runKey]*alerted
 	live    int           // runs started and not yet ended
@@ -189,7 +219,8 @@ func New(d Deps) *Runner {
 		clock = realClock{}
 	}
 	r := &Runner{d: d, clock: clock, gate: limit.NewGate(d.MaxParallel),
-		active: map[runKey]*run{}, byID: map[id.Run]*run{}, notStarted: map[runKey]*notStartedRun{}, notStartedKeys: map[runKey]*notStartedKey{}, alerted: map[runKey]*alerted{}}
+		active: map[runKey]*run{}, byID: map[id.Run]*run{}, past: map[id.Run]Status{}, notStarted: map[runKey]*notStartedRun{}, notStartedKeys: map[runKey]*notStartedKey{}, alerted: map[runKey]*alerted{},
+		copyDB: func(ctx context.Context, db *store.ProjectDB) (*store.DryCopy, error) { return db.DryCopy(ctx) }}
 	// The shutdown's budget for runs starts when the app's context ends,
 	// not when a run first records afterwards: a step's grace comes out of
 	// it too.
@@ -278,8 +309,7 @@ func (r *Runner) open(ctx context.Context, req Request) (*project.Project, error
 
 // launch starts a prepared run, which holds its project's lease; the
 // lease goes back when the run ends, or at once if it doesn't start. A
-// dry run (6.8, P4-09) is a run whose db was swapped for a copy between
-// prepare and launch.
+// dry run doesn't come here: see DryRun.
 func (r *Runner) launch(ctx context.Context, ru *run, req Request) (id.Run, error) {
 	proj := ru.proj
 	k := runKey{req.Project, ru.pl.ID}
@@ -323,9 +353,7 @@ func (r *Runner) launch(ctx context.Context, ru *run, req Request) (id.Run, erro
 
 // prepare reads the pipeline and its inputs for a run that starts. The
 // revision read here is the one the run runs, also after waiting in the
-// queue: the inputs were checked against it (see run.execute). It reads
-// the config and the schema version from proj.DB; a dry run (P4-09) must
-// take them from the copy, or from the YAML it is given, instead.
+// queue: the inputs were checked against it (see run.execute).
 func (r *Runner) prepare(ctx context.Context, proj *project.Project, req Request) (*run, error) {
 	if proj.ReadOnly() {
 		return nil, ErrReadOnly
@@ -334,12 +362,21 @@ func (r *Runner) prepare(ctx context.Context, proj *project.Project, req Request
 	if err != nil {
 		return nil, err
 	}
+	if req.Revision != 0 && cfg.Revision != req.Revision {
+		return nil, ErrRevised
+	}
 	if cfg.Paused && req.Trigger.scheduled() {
 		return nil, ErrPaused // paused between the scheduler's check and here (6.10)
 	}
+	return r.newRun(ctx, proj, cfg, req)
+}
+
+// newRun makes the run of cfg, with its inputs checked. Its db is the
+// project's; DryRun swaps it for a copy.
+func (r *Runner) newRun(ctx context.Context, proj *project.Project, cfg store.Config, req Request) (*run, error) {
 	pl, err := view.ParsePipeline([]byte(cfg.YAML))
 	if err != nil || pl == nil {
-		return nil, &loadError{pipeline: req.Pipeline, err: err}
+		return nil, &loadError{pipeline: cfg.ID, err: err}
 	}
 	loc := r.location(pl)
 	now := r.clock.Now()
@@ -357,8 +394,11 @@ func (r *Runner) prepare(ctx context.Context, proj *project.Project, req Request
 			redact = f
 		}
 	}
-	rid := id.Run(id.New())
-	ru := &run{r: r, id: rid, proj: proj, db: proj.DB, cfg: cfg, pl: pl, loc: loc, trigger: req.Trigger, src: req.Source,
+	rid := req.ID
+	if rid == "" {
+		rid = id.Run(id.New())
+	}
+	ru := &run{r: r, id: rid, proj: proj, db: proj.DB, temp: filepath.Join(proj.Dir, "tmp"), cfg: cfg, pl: pl, loc: loc, trigger: req.Trigger, src: req.Source, chat: req.Chat,
 		inputs: inputs, schema: schema, redact: redact, state: stateQueued, queuedAt: now, done: make(chan struct{})}
 	ru.runTimeout = durationOr(pl.Timeout, view.DefaultPipelineTimeout)
 	ru.outside.Store(req.Outside)
@@ -422,16 +462,21 @@ func (r *Runner) Active() []Status {
 	return out
 }
 
-// Status reports a run: from the runner while it is queued or runs, else
-// from the run log.
+// Status reports a run: from the runner while it is queued or runs and for
+// a while after, else from the run log. A run that ended before the app
+// started counts as one with values from outside, as nobody knows.
 func (r *Runner) Status(ctx context.Context, p id.Project, rid id.Run) (Status, error) {
 	r.mu.Lock()
 	ru := r.byID[rid]
+	past, ended := r.past[rid]
 	r.mu.Unlock()
 	if ru != nil && ru.proj.ID == p {
 		return ru.status(), nil
 	}
-	proj, err := r.d.Projects.Open(ctx, p)
+	if ended && past.Project == p {
+		return past, nil
+	}
+	proj, err := r.d.Projects.OpenQuietly(ctx, p) // a look isn't the user opening it
 	if err != nil {
 		return Status{}, err
 	}
@@ -442,7 +487,7 @@ func (r *Runner) Status(ctx context.Context, p id.Project, rid id.Run) (Status, 
 	}
 	st := Status{Project: p, Run: row.ID, Pipeline: row.Pipeline, Trigger: Trigger(row.Trigger), StartedBy: row.StartedBy,
 		State: string(row.Status), QueuedAt: row.QueuedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
-		Error: row.Error, Tokens: row.Tokens}
+		Error: row.Error, Tokens: row.Tokens, Outside: true}
 	return st, nil
 }
 
@@ -531,6 +576,9 @@ func (r *Runner) isClosed() bool {
 	return r.closed
 }
 
+// pastMax is how many ended runs the runner remembers.
+const pastMax = 200
+
 // ended takes a run out of the runner.
 func (r *Runner) ended(ru *run) {
 	r.mu.Lock()
@@ -539,6 +587,13 @@ func (r *Runner) ended(ru *run) {
 		delete(r.active, k)
 	}
 	delete(r.byID, ru.id)
+	if st := ru.status(); st.Done() {
+		r.past[ru.id] = st
+		if r.pastIDs = append(r.pastIDs, ru.id); len(r.pastIDs) > pastMax {
+			delete(r.past, r.pastIDs[0])
+			r.pastIDs = r.pastIDs[1:]
+		}
+	}
 	r.mu.Unlock()
 }
 
@@ -549,6 +604,7 @@ type Status struct {
 	Pipeline  string     `json:"pipeline"`
 	Trigger   Trigger    `json:"trigger"`
 	StartedBy id.Source  `json:"started_by"`
+	Chat      id.Chat    `json:"-"` // Request.Chat; the run log doesn't have it
 	// State is queued, running, or how it ended: success, failed, partial,
 	// skipped or interrupted.
 	State string `json:"state"`
@@ -563,7 +619,7 @@ type Status struct {
 	Error      string      `json:"error,omitempty"`
 	Tokens     store.Usage `json:"tokens"`
 	// Outside: the run had values from outside the project, which Error can
-	// quote. Only a run's end has it, for its alert; the run log doesn't.
+	// quote. The run log doesn't have it (see Runner.Status).
 	Outside bool `json:"-"`
 }
 
@@ -636,6 +692,13 @@ func resolveInputs(pl *view.Pipeline, given map[string]any, now time.Time) (map[
 		out[name] = v
 	}
 	return out, nil
+}
+
+// CheckInputs checks inputs given for a run of pl as its start will: their
+// names and types, and that none is missing. The error is an *InputError.
+func (r *Runner) CheckInputs(pl *view.Pipeline, given map[string]any) error {
+	_, err := resolveInputs(pl, given, r.clock.Now().In(r.location(pl)))
+	return err
 }
 
 // durationOr parses a Go duration, or def when s is "" or doesn't parse.

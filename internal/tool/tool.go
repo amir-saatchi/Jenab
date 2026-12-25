@@ -268,9 +268,45 @@ type Env struct {
 	// chat's own turns; nil, as in subagents and the turns the app starts,
 	// leaves the page to its chip.
 	DockPage func() bool
+	// Tasks are the chat's background tasks (8.3). The agent sets it for a
+	// chat's own turns; nil where no finish notice can come, such as in a
+	// subagent.
+	Tasks Tasks
 	// Model is the turn's model, "provider/id", for what a call records
 	// of who made it.
 	Model string
+}
+
+// Tasks are a chat's background tasks, as a call of its turn uses them
+// (SPEC 8.3).
+type Tasks interface {
+	// Start starts t and has the chat get its finish notice when it ends,
+	// also after a restart. At the chat's limit of background tasks it is
+	// an *Error, and nothing starts. An error of t.Start is returned as it
+	// is.
+	Start(ctx context.Context, t Task) error
+	// Asked says what the turn knows of a task before it is looked at:
+	// waits, when an earlier call of the turn found it still running, so it
+	// isn't looked at again; notice, when its finish notice is still to
+	// come to this chat.
+	Asked(ctx context.Context, taskID string) (waits, notice bool, err error)
+	// Told notes what a call told the model about a task: that it runs, or
+	// how it ended. Its finish notice is dropped once the model has
+	// answered after reading the end.
+	Told(taskID string, ended bool)
+}
+
+// Task is work that goes on after its call returned.
+type Task struct {
+	ID    string // its kind and ID, such as "run:<id>"
+	Title string // for the user, such as "daily_btc"
+	Start func() error
+}
+
+// TaskEnd is how a background task ended, for its finish notice.
+type TaskEnd struct {
+	Text    string // e.g. "run r_1 of daily_btc finished: success after 2s"
+	Outside bool   // Text can quote data from outside the project
 }
 
 // Subagent is a run of its own inside a tool call (8.6): its messages

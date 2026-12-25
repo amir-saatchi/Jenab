@@ -87,7 +87,7 @@ Rules of thumb: **views read, pipelines write. Tables hold data, memory holds in
   - If the `.log` can't be written, the `.raw` file stays for the next start. At the third failed try, or at the first once it is 7 days old, it is deleted, since it can hold keys, and a toast that stays says the crash log couldn't be kept (TASK-073).
   - Nothing is sent anywhere.
 - A project folder is self-contained. Backup, export and delete work on the folder.
-- A folder is never copied while the project is open, because the `-wal` file may hold committed data that is not yet checkpointed. Export uses `VACUUM INTO` (or the SQLite backup API) for both databases, then copies `objects/`. `index.db` is left out, since it can be rebuilt (2.9). Every `VACUUM INTO` follows the safe-copy rule in 7.5.
+- A folder is never copied while the project is open, because the `-wal` file may hold committed data that is not yet checkpointed. Export uses `VACUUM INTO` (or the SQLite backup API) for both databases, then copies `objects/`. `index.db` is left out, since it can be rebuilt (2.9). So are the chats' background tasks (8.3), and an exported chat starts no turn by itself. Every `VACUUM INTO` follows the safe-copy rule in 7.5.
 - If `registry.db` is lost, it is rebuilt by scanning `projects/`. The project's name is also stored in `_jenab_meta`.
 - SQLite in WAL mode needs a local disk. Jenab warns when the data folder is on a network drive or inside a folder synced by OneDrive, Dropbox, iCloud Drive or Google Drive, since syncing the `-wal` file separately can corrupt the database. Backups go through export instead.
 
@@ -272,7 +272,7 @@ Every write that changes project state adds one entry to `_jenab_changes`, in th
 
 ### 2.6 Undo
 
-- **Undo turn** reverts all changes whose source is a message of that turn, in reverse order. Inserted rows are deleted, updated and deleted rows are restored, and configs, memory and objects return to their previous revision. Changes from other chats, forms and pipelines are not touched.
+- **Undo turn** reverts all changes whose source is a message of that turn, in reverse order. Inserted rows are deleted, updated and deleted rows are restored, and configs, memory and objects return to their previous revision. Changes from other chats, forms and pipelines are not touched, also not those of a pipeline run the turn started.
 - **A form's or row action's write**, and a form's file upload, is undone from its notice by its change ID. Only changes whose source is `form:` can be undone that way (P3-06).
 - **Revert run** does the same for one pipeline run. Large runs are reverted in chunks of 5,000 row entries, each its own short write. Before the first chunk the whole run is checked for conflicts, and nothing is written if one is found; each chunk checks its own rows again. A conflict list names the first 100 and counts the rest. If the app stops during a revert, the run shows as partly reverted, and *Revert run* again finishes it. *Undo turn* on a run's changes keeps its 20,000-row cap and points to *Revert run* (P4-04).
 - **Rewound turns:** a rewind (8.3) never undoes the turns' changes to project data. Its mark in the chat has *Undo changes*, which works like *Undo turn* (plan, conflicts, partly undone, redo) over the changes whose source is a rewound message. Its notice names the turns: `[the changes of turns 4–6, taken out of this chat, were undone: 12 rows in prices]`; after a rewind to the start there is no turn to hold it, so there is none.
@@ -1538,9 +1538,14 @@ The agent's own `fetch_page` tool (section 8) follows the same network rules. It
 ### 6.8 Dry runs
 
 - A dry run executes the pipeline against a `VACUUM INTO` copy in `tmp/`. Writes are discarded with the copy.
-- Network and LLM calls are real. Their token usage is recorded and shown. New hosts still need approval first.
+  - `dry_run` takes the whole pipeline as YAML, saved or not, or a saved pipeline's ID. It checks the pipeline as a save does.
+  - It waits for a run slot before it copies, and refuses when the drive has no room for the copy. Making the copy has a time limit of its own, as long as the run's.
+  - It has no row in the run log. A copy that a crash leaves behind goes when the project opens next.
+- Network and LLM calls are real. Their token usage is in the result and the app log, but not yet on the Usage page. New hosts still need approval first, in the card a save shows, so the save after it asks nothing more.
+- **Hosts in the inputs** (P4-09): when a URL's host comes from an expression, the hosts written in the inputs that can reach it, as a URL or bare, are asked for before the agent's `dry_run` or `run_pipeline` starts. One call can ask for at most 10 new hosts; with more it is refused.
+- **Hosts from data** get no card, at any approval level: a host read by a `db.query`, returned by a step, or put together by an expression or a `transform`, also without any inputs. The request to it can carry project data.
 - `app.notify` and `bucket.put` are simulated: they appear in the result but are not delivered or stored. `http.download` writes to a temporary area that is discarded.
-- The agent dry-runs every new pipeline before saving it.
+- The agent dry-runs every new pipeline before saving it. The `pipelines` skill's order is: write, dry-run, save with the schedule, run once.
 
 ### 6.9 Connections
 
@@ -1903,6 +1908,11 @@ Decided in SPIKE-023.
   - If the chat is in a turn, the notice waits until that turn ends.
   - Notices that are due together share one turn.
   - The notice is dropped only if the agent has already answered after seeing the final status.
+  - **Kept until told** (P4-09): a chat keeps each background task (`chat_tasks` in `chats.db`) until its notice is written, in the same transaction. So a task is never told twice, and an end that was missed, for example while the app was closed, is told at the next look.
+  - **Chain limit:** the app starts at most 3 turns in a row in a chat without a message from the user, counted from the stored messages. The last one is told so. After it, a finish notice is written without a turn.
+  - **After *Stop***, on a running or a queued turn, finish notices wait for the user's next message or *Retry*, also after a restart. A rewind doesn't bring an older *Stop* back. A chat whose last turn failed gets its notices after *Retry* or with the user's next message.
+  - **Without a turn:** a notice is also written without one in an archived chat, for a task started before *Clear*, and while *Undo rewind* is offered.
+  - **After a restart:** when a project opens, a chat whose last turn is a finish notice without an answer goes on with that turn, unless it was stopped. A turn goes on by itself once ever, and what its stored messages used counts in its caps. After that, or when its caps are used up, a notice says so and offers *Retry*. A card that was open is closed as stopped; the agent can ask again.
   - Scheduled runs don't start turns; they only add the notice described in 3.1.
 - **Polling:** from the second `task_status` or `run_status` call for the same ID in a turn, the orchestrator answers "still running; a notice will follow" without checking again. In SPIKE-023, polling was the main failure: models polled until the request cap, and the user never got the rest.
 - **Request cap:** a turn makes at most `turn_max_requests` model requests (`system_turn_max_requests` for turns the app starts; 7.6), the last one included. The last request asks for an answer without tool calls, so the user gets an answer. A message the user sends during that last request gets one more request like it. The starting values are tuned with the benchmark.
@@ -1912,6 +1922,9 @@ Decided in SPIKE-023.
 - **System-started turns:**
   - Such a turn is marked as started by the app and has its own *Undo turn*.
   - It has lower caps (`system_turn_max_tokens`, `system_turn_max_requests`).
+    - Each request may write at most what is left of the token cap, which counts output tokens, thinking included. Its subagents' requests and tokens count too.
+    - One answer may always use 4,000 tokens, so a model that thinks first can still answer. A cap under 20,000 can therefore be passed: by up to 2 × (4,000 − a fifth of the cap), or 3 × with a subagent, and 4,000 more when a check asks for another answer.
+    - Once the user writes in such a turn, it has a user turn's caps.
   - Changes that need approval wait for the user.
 - **User messages during a turn:**
   - The user can write while the agent works.
@@ -1932,7 +1945,7 @@ Decided in SPIKE-023.
   - **The mark:** a line after the kept turn, `Turns 4–6 taken out · 14:02`, with *Undo rewind* and, while the turns have changes in effect, *Undo changes*. A later rewind to an earlier turn moves older marks up to its place.
   - **Undo rewind** brings the turns back as they were, with their index entries, notes, skills and refresh progress, and drops the notice. Only for the chat's newest rewind, while the chat hasn't gone on, and within 90 days. After that the rewound turns are kept only for their changes' undo and for Usage.
   - **Cache:** a rewind is a cut (3.6).
-  - **Background work:** nothing a turn started runs between turns: subagents run inside their call. A title still being made from the first turn is dropped on a rewind to the start, as after *Clear*. When background tasks, `create_chat` and `send_to_chat` come (8.6), a rewind stops the tasks the dropped turns started, keeps the chats Mother made or messaged, and says so in its notice.
+  - **Background work:** a rewind asks the pipeline runs its dropped turns started to stop, and says so; what they saved stays, and *Undo rewind* doesn't start them again (P4-09). Subagents run inside their call. A title still being made from the first turn is dropped on a rewind to the start, as after *Clear*. When background subagents, `create_chat` and `send_to_chat` come (8.6), a rewind stops the tasks the dropped turns started, keeps the chats Mother made or messaged, and says so in its notice.
 - **Prompt rule for requests with several parts:**
   1. Answer the parts that need no tools first.
   2. Start slow work in the background.

@@ -101,6 +101,9 @@ func (r *Reads) NoteOutside() {
 	}
 }
 
+// NoteOutside is Reads.NoteOutside for what ctx watches, if it does.
+func NoteOutside(ctx context.Context) { readsOf(ctx).NoteOutside() }
+
 // carryOutside is to with the marks of from: a migration runs with the
 // writer's context, not its caller's.
 func carryOutside(to, from context.Context) context.Context {
