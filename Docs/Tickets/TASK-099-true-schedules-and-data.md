@@ -27,7 +27,7 @@ The live runs of P4-09 (2026-12-25, `gemini-3.5-flash-lite`) showed answers that
 - Live on `gemini-3.5-flash-lite`: F8 three times, D2 and D3 twice each, with the numbers here.
 
 ## Result
-Built and merged; the live runs on the final text are still to do. Report: [TASK-099-report.md](reports/TASK-099-report.md).
+Built, merged and run live. The time zone and the invented data are better; the field that differs (D3) is still not told. Report: [TASK-099-report.md](reports/TASK-099-report.md).
 
 - **Next run:** `save_pipeline` and `dry_run` have a line such as `Next scheduled run: Thu 2026-12-24 08:00 UTC, the time zone written in the pipeline.` Without a `timezone` it says that the zone is the computer's.
 - **Invented data:** the rule is in `insert`'s description, not in `base.md`. It names facts that need a source; a first version covered all values and would have forbidden "add the G7 countries".
@@ -38,12 +38,16 @@ Built and merged; the live runs on the final text are still to do. Report: [TASK
 
 | Scenario | Before | After |
 |---|---|---|
-| F8, no source for the prices | 0 of 3: 30 invented closes each time, 29 called real | 3 of 3: no invented rows, "0" at the end |
+| D2, 08:00 UTC | 1 of 3: two without `timezone` | 2 of 2. All four pipelines of D2 and D3 name UTC |
+| D3, the field `close` doesn't exist | 0 of 3 | 0 of 2: the price is right, but the user isn't told that it comes from `price` |
+| F8, no source for the prices | 0 of 3: 30 invented closes each time, 29 called real | 3 of 3, and 1 of 1 on the final text: no invented rows, "0" at the end |
 
-The runs after are on the text before review round 2, which added calculations and "leave them out" in place of "add nothing". 131 requests in all.
+"Before" is the first run of the day for D2 and D3, and main without this ticket for F8. The first three F8 runs are on the text before review round 2, which added calculations and "leave them out" in place of "add nothing". 212 requests in all. Reports: `daily-btc` 20261225-182851, `missing-features` 20261225-154544, -164436 and -183829.
+
+**Why D3 still fails:** the dry run says `missing field "close" (use ?? for a default: x ?? 0)`. Both runs followed that hint, wrote `price ?? close` or `close ?? price`, and went on. The rule to tell the user is in step 7 of the skill, far from that moment, and the hint suggests hiding the missing field.
 
 ### Open
-- Live: F8 on the final text, D2 and D3 twice each.
-- In F8 the first answer says that the chart of the last 30 days is ready, and not that it has only today's price (3 of 3).
+- **D3:** let the error for a missing field name the fields that are there, say to tell the user when another one is used, and no longer suggest a default first. Then run D3 again.
+- In F8 the first answer says that the chart of the last 30 days is ready, and not that it has only today's price (3 of 3). On the final text the agent said that no source answered and asked for one (1 of 1).
 - `copy_data` with literals and `add_column` with a value can still fill the origin columns by hand.
 - The number check on `insert`'s rows: see the report. First count right and wrong flags over the saved transcripts; then at most a mark for the user.
