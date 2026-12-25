@@ -23,7 +23,9 @@ import (
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
+	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/project"
+	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/web"
 )
 
@@ -275,6 +277,10 @@ type Env struct {
 	// chat's own turns; nil where no finish notice can come, such as in a
 	// subagent.
 	Tasks Tasks
+	// Timing is when a pipeline runs by its schedule once it is saved as c,
+	// from the scheduler (pipeline.Scheduler.Timing). Nil where there is
+	// none: the results then say nothing of it.
+	Timing func(c store.Config) pipeline.Timing
 	// Model is the turn's model, "provider/id", for what a call records
 	// of who made it.
 	Model string

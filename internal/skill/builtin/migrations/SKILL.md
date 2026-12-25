@@ -24,7 +24,7 @@ Each step is a JSON object with an `op`. Names of columns, keys and indexes are 
 | `create_index` | `table`, `columns`, `name` (optional), `unique` (true or false) |
 | `drop_index` | `name` |
 | `annotate_column` | `table`, `column`, `kind`: `object_ref`, or `""` to remove it |
-| `insert_rows` | `table`, `rows`: objects of column names and values, at most 50 |
+| `insert_rows` | `table`, `rows`: objects of column names and values, at most 50; never invent prices or other facts that need a source |
 | `copy_data` | `into`, `columns`, `from`: one SELECT that returns those columns in order |
 | `rebuild_table` | `table`, the new definition as in `create_table`, and `mapping` |
 | `widen_table` | `table`, `column`, `value`, `to` (optional) |

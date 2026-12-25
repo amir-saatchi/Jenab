@@ -73,6 +73,53 @@ func (s *Scheduler) Flagged() []Upcoming {
 	return out
 }
 
+// Timing is when a pipeline runs by its schedule, as the scheduler counts
+// it (TASK-099): what save_pipeline and dry_run tell the agent.
+type Timing struct {
+	// Scheduled is false for a pipeline without a schedule, or with one
+	// that doesn't load; the other fields are empty then.
+	Scheduled bool
+	// Next is the next scheduled time, in the schedule's zone. It is zero
+	// while the schedule doesn't run (Paused, AllPaused, Down).
+	Next time.Time
+	// OwnZone: the pipeline names its zone; else it is the computer's.
+	OwnZone bool
+	// Paused: the user paused this pipeline's schedule. AllPaused: Pause
+	// all is on.
+	Paused, AllPaused bool
+	// Down: the scheduler couldn't start, so it runs nothing.
+	Down bool
+}
+
+// Timing is when c runs by its schedule once it is what is saved. A save
+// reaches the registered jobs a moment later, and a text that is only tried
+// never does, so the time is counted from c, the way update will count it.
+// It works on a scheduler that wasn't started too.
+func (s *Scheduler) Timing(p id.Project, c store.Config) Timing {
+	now := s.now()
+	c.ID = store.NormConfigID(c.ID)
+	j := s.newJob(p, c, now)
+	if j == nil {
+		return Timing{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := Timing{Scheduled: true, OwnZone: j.ownZone, Paused: j.paused, AllPaused: s.paused, Down: s.down}
+	if t.Paused || t.AllPaused || t.Down {
+		return t
+	}
+	next := nextTime(s.jobs[j.key], j, now)
+	// A job that is due and not handled yet runs within a minute, but the
+	// line names the time after that one: a past time never reads as next.
+	if !next.After(now) {
+		next = j.sched.Next(now, j.loc)
+	}
+	if !next.IsZero() {
+		t.Next = next.In(j.loc)
+	}
+	return t
+}
+
 // Paused reports Pause all.
 func (s *Scheduler) Paused() bool {
 	s.mu.Lock()

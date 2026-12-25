@@ -2195,8 +2195,8 @@ func (r *run) annotate(s *step) error {
 	return nil
 }
 
-// insertRows adds seed rows, checked as the insert tool checks them
-// (SPEC 8.1).
+// insertRows adds seed rows, checked as the insert tool checks them, which
+// leaves the origin columns out (SPEC 8.1).
 func (r *run) insertRows(s *step) error {
 	t, err := r.table("table", s.table)
 	if err != nil {
@@ -2206,7 +2206,7 @@ func (r *run) insertRows(s *step) error {
 	if err != nil {
 		return err
 	}
-	rows, errs := desc.CheckRows(s.rows)
+	rows, note, errs := desc.CheckHandRows(s.rows)
 	if len(errs) > 0 {
 		var probs []Problem
 		for _, e := range errs {
@@ -2217,6 +2217,9 @@ func (r *run) insertRows(s *step) error {
 			probs = append(probs, Problem{Path: at, Msg: e.Msg})
 		}
 		return &MigrationError{Problems: probs}
+	}
+	if note != "" {
+		r.note("%s", note)
 	}
 	tab, err := loadTable(r.tx, t)
 	if err != nil {

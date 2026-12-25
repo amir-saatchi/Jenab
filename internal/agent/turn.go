@@ -729,6 +729,7 @@ func (r *runner) runTool(ctx context.Context, t *turn, tm *toolMsg, msg id.Messa
 			return r.approveNow(ctx, tm, a)
 		},
 		Trusted: r.trusted,
+		Timing:  r.timing(),
 		Progress: func(text string) {
 			r.cs.mu.Lock()
 			r.cs.doing = text

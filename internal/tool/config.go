@@ -257,6 +257,9 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	} else {
 		text = fmt.Sprintf("Saved %s, revision %d.", name, w.Config.Revision)
 	}
+	if kind == store.KindPipeline && (covered || coverErr != nil) {
+		text += timingLine(env, w.Config, false)
+	}
 	switch {
 	case coverErr != nil:
 		text += "\nThe approval for websites from its data couldn't be extended to this text, so the user may be asked again: " + coverErr.Error()

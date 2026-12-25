@@ -266,7 +266,7 @@ func runDry(ctx context.Context, runs *pipeline.Runner, env *Env, a dryRunArgs) 
 	text := fmt.Sprintf("Dry run of %s: %s. It ran on a copy, which is deleted: nothing was saved, stored or sent.", r.id, outcome(res.Status))
 	// Whole: a long text would be stored in the bucket, and stepLines are
 	// short.
-	return Result{Text: text + stepLines(res.Steps), Whole: true}, nil
+	return Result{Text: text + dryTiming(ctx, env, r) + stepLines(res.Steps), Whole: true}, nil
 }
 
 const runPipelineDescription = `Run a saved pipeline now. It returns the run's ID at once and the run goes on in the background; a finish notice with its outcome follows in this chat. A pipeline has one run at a time. The user is asked to allow hosts that aren't approved yet.`

@@ -328,6 +328,7 @@ func run() (err error) {
 				runs.Stop(p, rid)
 			}
 		},
+		Timing: sched.Timing,
 		Card: func(ctx context.Context, p *project.Project) (string, error) {
 			return tool.ProjectCard(ctx, p, time.Now())
 		}})

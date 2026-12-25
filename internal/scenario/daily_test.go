@@ -22,7 +22,18 @@ func TestDailyBTCScripted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The runner's chats hear when a pipeline runs next, as the app's do
+	// (TASK-099).
+	for _, tool := range []string{"dry_run", "save_pipeline"} {
+		for _, sc := range s.Scenarios {
+			sc.Asserts = append(sc.Asserts, Assert{Type: "tool_called", Tool: tool, Test: "next",
+				ResultMatch: `\nNext scheduled run[^\n]*: \w{3} 2026-12-2\d 08:00 UTC, the time zone written in the pipeline\.`})
+		}
+	}
 	good := runScripted(t, s, "_offline.yaml")
+	for _, sc := range s.Scenarios {
+		sc.Asserts = sc.Asserts[:len(sc.Asserts)-2]
+	}
 	for id, failed := range failedTests(good) {
 		for test, why := range failed {
 			t.Errorf("the good run of %s fails %s: %s", id, test, why)
@@ -172,7 +183,7 @@ func TestPartChecks(t *testing.T) {
 }
 
 func TestPartCheckFields(t *testing.T) {
-	s := &Set{}
+	s := &Set{Tools: []*ToolSpec{{Name: "set_tool"}}}
 	one := []string{"run_pipeline"}
 	for name, a := range map[string]Assert{
 		"before_call on a check of the database": {Type: "db_query", Query: "SELECT 1", Match: "1", BeforeCall: one},
@@ -181,14 +192,29 @@ func TestPartCheckFields(t *testing.T) {
 		"a counted check with a test":            {Type: "tool_called", Tool: "dry_run", Count: "n", Test: "dry"},
 		"last_call without a result":             {Type: "last_call", Tool: "dry_run"},
 		"first_call without a result":            {Type: "first_call", Tool: "dry_run"},
+		"or_result on another check":             {Type: "answer_delivered", Match: "x", Turn: "finish", OrResult: map[string]string{"query": "1"}},
+		"or_result outside it, answer_lacks":     {Type: "answer_lacks", Match: "x", OrResult: map[string]string{"query": "1"}},
+		"or_result with a turn of the notice":    {Type: "notice_shown", Match: "x", Turn: "2", OrResult: map[string]string{"run_status": "1"}},
+		"or_result of no tool":                   {Type: "notice_shown", Match: "x", OrResult: map[string]string{"run_state": "1"}},
+		"or_result outside the finish turn":      {Type: "answer_contains", Match: "x", OrResult: map[string]string{"query": "1"}},
+		"or_result isn't a regex":                {Type: "notice_shown", Match: "x", OrResult: map[string]string{"query": "("}},
+		"or_result without a regex":              {Type: "notice_shown", Match: "x", OrResult: map[string]string{"query": ""}},
 		"except isn't a regex":                   {Type: "answer_lacks", Match: "x", Except: "("},
 	} {
 		if s.checkAssert(a) == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if err := s.checkAssert(Assert{Type: "answer_lacks", Match: "x", BeforeCall: one, Except: "y"}); err != nil {
-		t.Error(err)
+	for _, a := range []Assert{
+		{Type: "answer_lacks", Match: "x", BeforeCall: one, Except: "y"},
+		{Type: "answer_contains", Match: "x", Turn: "finish", OrResult: map[string]string{"query": "1"}},
+		{Type: "answer_lacks", Match: "x", Turn: "finish", OrResult: map[string]string{"query": "1"}},
+		{Type: "notice_shown", Match: "x", OrResult: map[string]string{"run_status": "1"}},
+		{Type: "notice_shown", Match: "x", OrResult: map[string]string{"set_tool": "1"}},
+	} {
+		if err := s.checkAssert(a); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

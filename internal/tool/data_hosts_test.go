@@ -319,11 +319,12 @@ func TestDataHostsDeniedDraft(t *testing.T) {
 func TestDataHostsSavedUncovered(t *testing.T) {
 	for _, c := range []struct {
 		name, want string
+		timed      bool // the result says when it runs next
 		meanwhile  func(t *testing.T, rt *runTurn)
 	}{
-		{"denied", "The user denied the websites it finds in its data meanwhile, so it doesn't run, also not on its schedule, until they allow it.",
+		{"denied", "The user denied the websites it finds in its data meanwhile, so it doesn't run, also not on its schedule, until they allow it.", false,
 			func(t *testing.T, rt *runTurn) { rt.approveData(t, chat.GrantDeny, "links", "") }},
-		{"failed", "couldn't be extended to this text, so the user may be asked again: ",
+		{"failed", "couldn't be extended to this text, so the user may be asked again: ", true,
 			func(t *testing.T, rt *runTurn) { execAll(t, rt.env, `ALTER TABLE _jenab_approvals RENAME TO gone`) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -333,7 +334,12 @@ func TestDataHostsSavedUncovered(t *testing.T) {
 			testBeforeWrite = func() { c.meanwhile(t, rt) }
 			defer func() { testBeforeWrite = nil }()
 			two := linksYAML() + "# two\n"
-			contains(t, rt.ok(t, "save_pipeline", cfg(two)).Text, "Saved pipeline links, revision 1.", c.want)
+			rt.env.Timing = func(store.Config) pipeline.Timing { return pipeline.Timing{} }
+			text := rt.ok(t, "save_pipeline", cfg(two)).Text
+			contains(t, text, "Saved pipeline links, revision 1.", c.want)
+			if got := strings.Contains(text, "It has no schedule"); got != c.timed {
+				t.Errorf("says when it runs: %v, want %v\n%s", got, c.timed, text)
+			}
 			got, err := rt.env.Project.DB.Config(context.Background(), store.KindPipeline, "links")
 			if err != nil || got.YAML != two {
 				t.Errorf("saved %q, %v", got.YAML, err)

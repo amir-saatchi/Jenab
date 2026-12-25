@@ -424,6 +424,13 @@ type Assert struct {
 	// Except: for answer_lacks, wording that is taken out of the text
 	// before Match is looked for, such as "a dry run".
 	Except string `yaml:"except"`
+	// OrResult, by tool: once the chat started a run or other background
+	// work, a result of one of these tools that matches its regex shows
+	// that the work is done, as the finish notice does (TASK-099). It
+	// passes notice_shown, and answer_contains and answer_lacks with turn
+	// finish also read the text after that result in the same turn. A
+	// query of a table the agent inserted into doesn't count.
+	OrResult map[string]string `yaml:"or_result"`
 	// Count names the check in the report's "Counted" table: how many runs
 	// pass it, such as "valid first try". Like info it never fails a run.
 	Count string `yaml:"count"`
@@ -1029,6 +1036,18 @@ func (s *Set) checkAssert(a Assert) error {
 	}
 	if a.Except != "" && a.Type != "answer_lacks" {
 		return fmt.Errorf("except is for answer_lacks")
+	}
+	if answer := a.Type == "answer_contains" || a.Type == "answer_lacks"; len(a.OrResult) > 0 &&
+		!(a.Type == "notice_shown" && a.Turn == "" || answer && a.Turn == "finish") {
+		return fmt.Errorf("or_result is for notice_shown without a turn, and for answer_contains and answer_lacks with turn: finish")
+	}
+	for name, re := range a.OrResult {
+		if _, ok := realSpec(name); !ok && s.tool(name) == nil {
+			return fmt.Errorf("or_result: no tool %q", name)
+		}
+		if _, err := regexp.Compile(re); err != nil || re == "" {
+			return fmt.Errorf("or_result of %s: %q is no regex", name, re)
+		}
 	}
 	if a.Count != "" && a.Test != "" {
 		return fmt.Errorf("a counted check has no test: it never fails a run")

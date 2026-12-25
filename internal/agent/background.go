@@ -13,6 +13,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
+	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -610,6 +611,14 @@ func (r *runner) capText(t *turn) string {
 }
 
 func appTokensText(n int) string { return fmt.Sprintf("%d output tokens for turns the app starts", n) }
+
+// timing is Env.Timing for r's project; nil without a scheduler.
+func (r *runner) timing() func(store.Config) pipeline.Timing {
+	if r.o.d.Timing == nil {
+		return nil
+	}
+	return func(c store.Config) pipeline.Timing { return r.o.d.Timing(r.p.ID, c) }
+}
 
 // priority is t's place in the LLM and write queues (7.6).
 func (r *runner) priority(t *turn) limit.Priority {

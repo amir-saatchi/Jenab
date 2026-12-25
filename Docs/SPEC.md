@@ -1255,6 +1255,7 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
     - A fixed-time job whose time repeats runs only the first time.
     - Jobs with `*` in minute or hour follow the real clock.
   - **Time zones:** the app embeds `time/tzdata`, so zones work on machines without Go. A pipeline without `timezone` uses the computer's time zone as read when the pipeline is registered; a change of the computer's zone applies after a restart or the next save.
+  - **Told to the agent** (TASK-099): the results of `save_pipeline` and `dry_run` say when the pipeline runs next: date and time in the schedule's zone, the zone, and whether the pipeline names it or it is the computer's. The time is the scheduler's own calculation and never a past one. A paused schedule, *Pause all* and a pipeline without a schedule say that instead. After a denied approval for websites from data, and when the scheduler couldn't start, the line is left out.
   - Jenab finds the next run with its own search over the checked fields (day by day, then the first matching hour and minute), so the check and the search can't disagree about an expression (P4-10).
 - **Wall-clock check** (SPIKE-004):
   - The scheduler compares the wall clock with the job times every minute. Job times are never long timers, since those don't follow clock changes.
@@ -1495,7 +1496,7 @@ Pipelines cannot delete objects. Deletion is manual or through lifecycle rules.
 - A run is recorded when it leaves the queue (started, or skipped for waiting too long). The run log has no change-log entries and no undo.
 - Retention: step previews 90 days, run records 1 year (`scheduler.run_preview_days`, `scheduler.run_keep_days`), both counted from the run's start; a running run is never deleted.
 - HTTP response limit for `http.get` and `html.extract`: 5 MB.
-- If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `update` updates them, and `db.update` sets them on each row it updates. They always take the run's values; a step's own values for them are ignored. The schema agent adds these columns to tables it creates for pipeline data.
+- If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `update` updates them, and `db.update` sets them on each row it updates. They always take the run's values; a step's own values for them are ignored. The `insert` tool and a migration's `insert_rows` never write them: they leave values for them out and say so, so that rows written by hand don't look fetched. An update by `insert` keeps those of the row. Where such a column can't be empty, both refuse with the reason (TASK-099). Steps that move rows, such as `copy_data` and `rebuild_table`, keep both, and so do undo and *Revert run*. The schema agent adds these columns to tables it creates for pipeline data.
 
 ### 6.7 Network and secret rules
 
@@ -1545,7 +1546,7 @@ The agent's own `fetch_page` tool (section 8) follows the same network rules. It
 ### 6.8 Dry runs
 
 - A dry run executes the pipeline against a `VACUUM INTO` copy in `tmp/`. Writes are discarded with the copy.
-  - `dry_run` takes the whole pipeline as YAML, saved or not, or a saved pipeline's ID. It checks the pipeline as a save does.
+  - `dry_run` takes the whole pipeline as YAML, saved or not, or a saved pipeline's ID. It checks the pipeline as a save does. Its result says when the pipeline would run next (6.2).
   - It waits for a run slot before it copies, and refuses when the drive has no room for the copy. Making the copy has a time limit of its own, as long as the run's.
   - It has no row in the run log. A copy that a crash leaves behind goes when the project opens next.
 - Network and LLM calls are real. Their token usage is in the result and the app log, but not yet on the Usage page. New hosts still need approval first, in the card a save shows, so the save after it asks nothing more.
@@ -1867,7 +1868,7 @@ Every tool here is a native tool with its full schema. SPIKE-028 tried a short i
 | `create_index` | `table`, `columns`, `name`, `unique` (`true` / `false`) | no |
 | `drop_index` | `name` | no |
 | `annotate_column` | `table`, `column`, `kind` (e.g. `object_ref`) | no |
-| `insert_rows` | `table`, `rows` (seed data, at most 50 rows) | no |
+| `insert_rows` | `table`, `rows` (seed data, at most 50 rows; `_run_id` and `_fetched_at` are left out, 6.6) | no |
 | `copy_data` | `into`, `columns`, `from` (one read-only query, checked by the SQL guard, 2.2) | no |
 | `rebuild_table` | `table`, the new definition as in `create_table`, and `mapping` (new column names and their SQL on the old row) | yes, if columns or rows are dropped |
 | `set_match_on` | `table`, `match_on` (an empty list removes the match columns, 2.2) | no |
@@ -1907,6 +1908,7 @@ Decided in SPIKE-023.
   - The notice is for the user. In its place the model reads `[the turn stopped here on an error, and the user retried it]` when *Retry* continued that turn, or `[the turn stopped here on an error]` when the user went on without it. The line names no cause: a tool call's error is already in its result, and the other causes are the user's settings. It is decided where the history is shaped for a request, the same for every provider (TASK-080).
   - **Subagents** try up to 3 times within 2 minutes, then fail. The parent agent gets the error with its kind and wait, e.g. `rate_limited, retry after 60 s`, and decides whether to wait, try again or do the work itself.
   - `quota` and `request` errors are never retried. The chat says what the user can do, e.g. add credit or pick another model.
+- **No invented facts** (TASK-099): `insert`'s description says that facts that need a source, such as prices, come from the user, a tool result or a calculation from those, and are left out when no source gave them. Example rows only on request, named as such. General knowledge and text the user asked for are fine.
 - **Answer with a write** (TASK-033): `insert` has a required `answer` argument that may be empty. When the model's message carries one and every call in it succeeds, the answer is stored as the turn's reply and the turn ends, without a request whose only work is to say "done". The tool never sees the argument, and the answer gets the number check like any answer (SPIKE-032). A failed call or a message the user sent meanwhile drops it, and the turn goes on as usual. Only `insert` carries it: on `update_memory` it once ended a turn before the day's insert.
 - **Answers that end early:** when an answer without tool calls stops at the output limit, is refused, or has no text, an `answer_cut` notice says so. A tool call cut off at the output limit is dropped first.
 - **Tool calls that can't run:** a call with arguments that are not a JSON object (3.8), an unknown tool, or arguments that don't match the schema gets an error result, and the model can fix the call on its next request. After 3 requests in a row whose calls all failed this way, the turn stops with a `turn_failed` notice. A call that runs resets the count. Nothing is repaired or guessed.
@@ -2383,7 +2385,7 @@ Each bad field gives its own error, naming the file and the field.
 | Skill | Content | `load_with` |
 |---|---|---|
 | `config-guide` | Views (table, chart, stat and form), filters, formats, actions and row actions, page rows and blocks (5), with examples, and when to delete one | `save_view`, `save_page`, `delete_config` |
-| `pipelines` | Steps, expressions, `for_each`, schedules, dry runs (6). The description says to load it for anything that runs on a schedule | `save_pipeline`, `dry_run` |
+| `pipelines` | Steps, expressions, `for_each`, schedules, dry runs (6). It says to write `timezone` whenever the user names a zone, and to tell the user when the source differs from what they described (TASK-099). The description says to load it for anything that runs on a schedule | `save_pipeline`, `dry_run` |
 | `database-design` | Tables, keys, annotations, when to widen a table (8.2 guidelines) | – |
 | `migrations` | Migration steps, destructive changes, updating dependents (7.5, 8.2) | `request_schema_change` |
 | `sql-queries` | The SQLite dialect, window functions, the SQL guard rules (2.2) | – |

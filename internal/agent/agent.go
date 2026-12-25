@@ -23,9 +23,11 @@ import (
 	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
+	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/project"
 	"github.com/amir-saatchi/jenab/internal/provider"
 	"github.com/amir-saatchi/jenab/internal/skill"
+	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/tool"
 )
 
@@ -77,6 +79,10 @@ type Deps struct {
 	// StopTask stops a task a rewind took the start of out of its chat;
 	// nil stops none.
 	StopTask func(p id.Project, task string)
+	// Timing is when a pipeline runs by its schedule, for the results of
+	// save_pipeline and dry_run (pipeline.Scheduler.Timing); nil tells
+	// none.
+	Timing func(p id.Project, c store.Config) pipeline.Timing
 	// Grounding is SPIKE-032's number check. Spike-only: the scenario
 	// runner sets it to compare the check's conditions; the app leaves it
 	// off.

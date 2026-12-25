@@ -1166,6 +1166,35 @@ func TestMCPInsertCardCountsStored(t *testing.T) {
 	}
 }
 
+// Another app can't make a row look fetched either: the card says that the
+// origin columns are left out, and so does the result (TASK-099).
+func TestMCPInsertLeavesOriginOut(t *testing.T) {
+	e, pid := mcpEnv(t)
+	askBefore(t, e, config.MCPAskAlways)
+	execProject(t, e, pid, `CREATE TABLE quotes (day TEXT PRIMARY KEY, price REAL, _run_id TEXT, _fetched_at TEXT)`)
+	const note = "_run_id and _fetched_at were left out: only a pipeline run fills them."
+	call := `{"table":"quotes","on_conflict":"update","rows":[{"day":"2026-11-22","price":94000,"_run_id":"manual","_fetched_at":"2026-11-22T08:00:00Z"}]}`
+	res := callAsync(e, "claude-code", "insert", call)
+	card := nextCard(t, e)
+	if !strings.HasSuffix(card.Card.Details, "\n"+note) {
+		t.Errorf("card: %q", card.Card.Details)
+	}
+	if err := e.svc.MCP.Answer(context.Background(), card.ID, 0, chat.GrantOnce, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, res); r.IsError || !strings.Contains(r.Text(), "Inserted 1 row into quotes.\n"+note) {
+		t.Errorf("result: %s", r.Text())
+	}
+	// Again: nothing to write, so nothing is asked.
+	if r := result(t, callAsync(e, "claude-code", "insert", call)); r.IsError || !strings.Contains(r.Text(), "Inserted 0 rows into quotes") || !strings.Contains(r.Text(), note) {
+		t.Errorf("again: %s", r.Text())
+	}
+	askBefore(t, e, config.MCPAskNever) // to read
+	if got := countRows(t, e, "SELECT count(_run_id) + count(_fetched_at) AS n FROM quotes"); !strings.Contains(got, "0") {
+		t.Errorf("stored: %s", got)
+	}
+}
+
 // If the rows change under both quiet runs and the last plan again finds
 // nothing to write, the card says so rather than "Add 0 rows", and the
 // write, once answered, does what it then finds (point 4 of the third

@@ -150,6 +150,7 @@ type Scheduler struct {
 	gaps      []span    // sleeps and checkless gaps, newest last, of the last day
 	timer     Stopper
 	started   bool
+	down      bool      // Start couldn't read the projects: nothing runs
 	paused    bool      // Pause all (P4-11)
 	resumed   time.Time // the last Resume all
 	stopPower func()
@@ -164,6 +165,7 @@ type job struct {
 	expr    string
 	sched   *cron.Schedule
 	loc     *time.Location
+	ownZone bool   // the pipeline names loc; else it is the computer's
 	catchUp string // once or skip
 	paused  bool
 	next    time.Time // the next scheduled time not yet handled
@@ -221,6 +223,9 @@ func (s *Scheduler) Start() error {
 	now := s.now()
 	entries, err := s.d.Projects.List(s.ctx)
 	if err != nil {
+		s.mu.Lock()
+		s.down = true
+		s.mu.Unlock()
 		close(s.done)
 		return fmt.Errorf("pipeline: scheduler: %w", err)
 	}
@@ -489,7 +494,8 @@ func (s *Scheduler) newJob(p id.Project, c store.Config, now time.Time) *job {
 		return nil
 	}
 	loc := s.d.Location()
-	if z := pl.Trigger.Timezone; z != "" {
+	z := pl.Trigger.Timezone
+	if z != "" {
 		if loc, err = time.LoadLocation(z); err != nil {
 			s.d.Log.Warn("pipeline: scheduler: unknown time zone; its schedule is not registered", "project", p, "pipeline", c.ID, "timezone", z)
 			return nil
@@ -500,7 +506,7 @@ func (s *Scheduler) newJob(p id.Project, c store.Config, now time.Time) *job {
 		s.d.Log.Warn("pipeline: scheduler: schedule refused; not registered", "project", p, "pipeline", c.ID, "schedule", pl.Trigger.Schedule, "err", err)
 		return nil
 	}
-	return &job{key: runKey{p, c.ID}, expr: pl.Trigger.Schedule, sched: sc, loc: loc,
+	return &job{key: runKey{p, c.ID}, expr: pl.Trigger.Schedule, sched: sc, loc: loc, ownZone: z != "",
 		catchUp: gocmp.Or(pl.Trigger.CatchUp, "once"), paused: c.Paused}
 }
 
@@ -677,9 +683,20 @@ func (s *Scheduler) requeue(pid id.Project, ids map[string]bool) {
 	}
 }
 
-// update puts a pipeline's new trigger in place; nil takes it out. A save
-// that keeps the schedule keeps the next time; a new schedule, or a
-// resume, starts from now: nothing before it is caught up.
+// nextTime is j's next time once it takes old's place; old is nil for a
+// new schedule. One that keeps the schedule keeps the next time; a new
+// one, or a resume, starts from now: nothing before it is caught up.
+func nextTime(old, j *job, now time.Time) time.Time {
+	switch {
+	case old == nil:
+		return j.sched.Next(now, j.loc)
+	case old.expr == j.expr && old.loc.String() == j.loc.String() && !(old.paused && !j.paused):
+		return old.next
+	}
+	return j.sched.Next(later(now, old.fired), j.loc) // a clock set back: not a time that ran again
+}
+
+// update puts a pipeline's new trigger in place; nil takes it out.
 func (s *Scheduler) update(k runKey, j *job) {
 	now := s.now()
 	removed := false
@@ -704,16 +721,10 @@ func (s *Scheduler) update(k runKey, j *job) {
 		}
 		return
 	}
-	from := now
 	if old != nil {
 		j.fired, j.failures = old.fired, old.failures
-		from = later(now, old.fired) // a clock set back: not a time that ran again
 	}
-	if old != nil && old.expr == j.expr && old.loc.String() == j.loc.String() && !(old.paused && !j.paused) {
-		j.next = old.next
-	} else {
-		j.next = j.sched.Next(from, j.loc)
-	}
+	j.next = nextTime(old, j, now)
 	s.jobs[k] = j
 	if old == nil || old.expr != j.expr || old.paused != j.paused || old.loc.String() != j.loc.String() {
 		s.d.Log.Info("pipeline: schedule registered", "project", k.project, "pipeline", k.pipeline, "schedule", j.expr,

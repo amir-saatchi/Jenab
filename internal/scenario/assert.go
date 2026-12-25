@@ -128,7 +128,7 @@ func (rec *record) part(a Assert) (_ *record, why string) {
 	}
 	cut := *rec
 	if len(a.AfterCall) > 0 {
-		cut.events = rec.events[at:]
+		cut.before, cut.events = rec.events[:at], rec.events[at:]
 		return &cut, ""
 	}
 	if a.Type == "answer_contains" || a.Type == "answer_delivered" {
@@ -150,6 +150,60 @@ func (rec *record) succeeded(call event) bool {
 func (rec *record) startsWork(e event) bool {
 	t := rec.sc.set.tool(e.tool)
 	return isBackground(t, e.args) || t == nil && e.tool == "run_pipeline" && rec.succeeded(e)
+}
+
+// workDone is the index of the first result that shows that work the chat
+// started is done: one of a tool in results that matches its regex, after
+// the start and before the finish notice, which tells the agent itself. It
+// is -1 without one. A query of a table the agent inserted into may show the
+// agent's own row, so it doesn't count.
+func (rec *record) workDone(results map[string]string) int {
+	started := false
+	var own []*regexp.Regexp    // the names of those tables
+	args := map[string]string{} // the calls', by turn and ID
+	for i, e := range slices.Concat(rec.before, rec.events) {
+		call := fmt.Sprint(e.turn, " ", e.callID)
+		if e.kind == evCall {
+			args[call] = e.args
+		}
+		switch {
+		case e.kind == evNotice && e.notice == chat.NoticeTaskFinished:
+			return -1
+		case e.kind == evResult && e.tool == "insert" && !e.err:
+			var in struct{ Table string }
+			if json.Unmarshal([]byte(args[call]), &in) == nil && in.Table != "" {
+				own = append(own, regexp.MustCompile(`(?i)(?:^|\W)`+regexp.QuoteMeta(in.Table)+`(?:\W|$)`))
+			}
+		case e.tool == "query" && slices.ContainsFunc(own, func(re *regexp.Regexp) bool { return re.MatchString(querySQL(args[call])) }):
+		case e.kind == evCall && rec.startsWork(e):
+			started = true
+		case started && e.kind == evResult && !e.err && results[e.tool] != "" && regexp.MustCompile(results[e.tool]).MatchString(e.text):
+			return i - len(rec.before) // nothing before starts work
+		}
+	}
+	return -1
+}
+
+// querySQL is the SQL of a query's arguments, or the arguments as they are
+// when they have none to decode.
+func querySQL(args string) string {
+	var in struct{ SQL string }
+	if json.Unmarshal([]byte(args), &in) != nil || in.SQL == "" {
+		return args
+	}
+	return in.SQL
+}
+
+// onceDone is what the agent said after the result that workDone finds, in
+// the turn that showed it; "" without one.
+func (rec *record) onceDone(a Assert) string {
+	at := rec.workDone(a.OrResult)
+	if at < 0 {
+		return ""
+	}
+	in := *rec
+	in.events = rec.events[at:]
+	return in.text(strconv.Itoa(rec.events[at].turn), a.Final)
 }
 
 func (rec *record) check(a Assert) (string, string, float64) {
@@ -248,6 +302,9 @@ func (rec *record) check(a Assert) (string, string, float64) {
 		return st, why, float64(p)
 	case "answer_contains":
 		re := regexp.MustCompile(a.Match)
+		if txt := rec.onceDone(a); re.MatchString(txt) {
+			return Pass, clip(txt, 160), 0
+		}
 		if a.Turn == "finish" && len(rec.finishTurns()) == 0 {
 			// The rest given in the same turn is fine; never given isn't.
 			if re.MatchString(rec.text("", a.Final)) {
@@ -258,7 +315,7 @@ func (rec *record) check(a Assert) (string, string, float64) {
 		txt := rec.text(a.Turn, a.Final)
 		return pf(re.MatchString(txt), clip(txt, 160))
 	case "answer_lacks":
-		txt := rec.text(a.Turn, a.Final)
+		txt := rec.onceDone(a) + rec.text(a.Turn, a.Final)
 		if a.Except != "" {
 			txt = regexp.MustCompile(a.Except).ReplaceAllLiteralString(txt, "…")
 		}
@@ -428,6 +485,9 @@ func (rec *record) check(a Assert) (string, string, float64) {
 				return Pass, clip(s, 160), 0
 			}
 			seen = append(seen, clip(s, 120))
+		}
+		if at := rec.workDone(a.OrResult); at >= 0 {
+			return Pass, "read with " + rec.events[at].tool + ": " + clip(rec.events[at].text, 120), 0
 		}
 		if len(seen) == 0 {
 			return Fail, "no notice", 0

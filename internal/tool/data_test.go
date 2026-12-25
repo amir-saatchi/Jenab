@@ -415,6 +415,15 @@ func TestInsert(t *testing.T) {
 	contains(t, mustText(t, env, "query", `{"sql": "SELECT id, active, label FROM coins WHERE symbol = 'SOL'"}`), "3 | 0 | NULL")
 }
 
+// insert says which values need a source, as a model may fill a table with
+// invented prices when no source answers, and doesn't forbid the rest, such
+// as rows from general knowledge or text the user asked for (TASK-099).
+func TestInsertSaysNoInventedFacts(t *testing.T) {
+	d := insertTool().Spec().Description
+	contains(t, d, "Facts that need a source (prices, measurements, news)", "a tool result or a calculation from those, never from memory or a guess", "If no source gave them, say so and leave them out.", "only when the user asks")
+	lacks(t, d, "Values come from")
+}
+
 // TestInsertLimit: at most 50 rows a call.
 func TestInsertLimit(t *testing.T) {
 	env := dataEnv(t)

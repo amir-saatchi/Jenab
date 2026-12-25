@@ -30,6 +30,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/pipeline/llmstep"
 	"github.com/amir-saatchi/jenab/internal/pipeline/netstep"
 	"github.com/amir-saatchi/jenab/internal/provider"
+	"github.com/amir-saatchi/jenab/internal/store"
 	"github.com/amir-saatchi/jenab/internal/view"
 	"github.com/amir-saatchi/jenab/internal/web"
 )
@@ -59,6 +60,13 @@ func (r *run) newRuns(ctx context.Context, models *provider.Registry, set config
 	}
 	return pipeline.New(pipeline.Deps{Context: ctx, Projects: r.pm, Steps: cat, MaxParallel: set.Scheduler.MaxParallelRuns,
 		Clock: dayClock{r.now}, Log: r.opt.Log, Ended: ended}), nil
+}
+
+// timing is the app scheduler's answer to when a pipeline runs next, on the
+// set's day and in the computer's zone, as in the app. The scheduler isn't
+// started: a scenario has no scheduled runs.
+func (r *run) timing() func(id.Project, store.Config) pipeline.Timing {
+	return pipeline.NewScheduler(pipeline.SchedulerDeps{Clock: dayClock{r.now}, Log: r.opt.Log}).Timing
 }
 
 // dayClock is the set's day at the real time of day: a pipeline's today()

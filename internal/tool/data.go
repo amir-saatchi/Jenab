@@ -542,7 +542,9 @@ func insertTool() Tool {
 		Name: "insert",
 		Description: "Add rows to a table, at most 50 a call, for small entries by hand. Each row is an object of column names and values. " +
 			"Every row is checked against the column types and NOT NULL first; then all errors come back at once and nothing is written. " +
-			InsertMatching + " Undo turn reverts what was written.",
+			InsertMatching + " Undo turn reverts what was written. " +
+			"Facts that need a source (prices, measurements, news) come from the user, a tool result or a calculation from those, never from memory or a guess. " +
+			"If no source gave them, say so and leave them out. Add example rows only when the user asks, and call them examples.",
 		Schema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -560,7 +562,7 @@ func insertTool() Tool {
 }
 
 func runInsert(ctx context.Context, env *Env, a insertArgs) (Result, error) {
-	t, rows, c, err := checkInsert(ctx, env, a)
+	t, rows, c, note, err := checkInsert(ctx, env, a)
 	if err != nil {
 		return Result{}, err
 	}
@@ -568,7 +570,7 @@ func runInsert(ctx context.Context, env *Env, a insertArgs) (Result, error) {
 	if err != nil {
 		return Result{}, writeError(t.Name, len(rows), res.WriteResult, err)
 	}
-	return Result{Text: InsertText(t.Name, res), Change: res.Change}, nil
+	return Result{Text: withNote(InsertText(t.Name, res), note), Change: res.Change}, nil
 }
 
 // conflictRule reads on_conflict.
@@ -680,64 +682,68 @@ func rowList(rows []int) string {
 
 // checkInsert is insert's checks before it writes: the row cap, the
 // conflict rule, the table and its key, and every row against the column
-// types and NOT NULL.
-func checkInsert(ctx context.Context, env *Env, a insertArgs) (store.Table, []store.Row, store.Conflict, error) {
+// types and NOT NULL. It leaves the origin columns out of the rows: their
+// values are a pipeline run's, so rows written by hand can't look fetched
+// (SPEC 6.6). The string says so when a row gave one, and is "" otherwise.
+func checkInsert(ctx context.Context, env *Env, a insertArgs) (store.Table, []store.Row, store.Conflict, string, error) {
 	if len(a.Rows) > InsertRows {
-		return store.Table{}, nil, 0, Errorf("insert takes at most %d rows a call, not %d; nothing was written. Send the rows in calls of %d or fewer",
+		return store.Table{}, nil, 0, "", Errorf("insert takes at most %d rows a call, not %d; nothing was written. Send the rows in calls of %d or fewer",
 			InsertRows, len(a.Rows), InsertRows)
 	}
 	c, err := conflictRule(a.OnConflict)
 	if err != nil {
-		return store.Table{}, nil, 0, err
+		return store.Table{}, nil, 0, "", err
 	}
 	t, err := env.Project.DB.DescribeTable(ctx, a.Table)
 	if err != nil {
-		return store.Table{}, nil, 0, tableError(ctx, env, a.Table, err)
+		return store.Table{}, nil, 0, "", tableError(ctx, env, a.Table, err)
 	}
 	if len(t.Key) == 0 {
-		return store.Table{}, nil, 0, Errorf("%s has no primary key, so insert can't write to it: the change log knows rows by their key", t.Name)
+		return store.Table{}, nil, 0, "", Errorf("%s has no primary key, so insert can't write to it: the change log knows rows by their key", t.Name)
 	}
 	in := make([]map[string]any, len(a.Rows))
 	for i, raw := range a.Rows {
 		v, err := jsonValue(raw)
 		if err != nil {
-			return store.Table{}, nil, 0, Errorf("rows[%d]: %v", i, err)
+			return store.Table{}, nil, 0, "", Errorf("rows[%d]: %v", i, err)
 		}
 		m, ok := v.(map[string]any) // the schema makes each row an object
 		if !ok {
-			return store.Table{}, nil, 0, Errorf("rows[%d]: a row is an object of column names and values", i)
+			return store.Table{}, nil, 0, "", Errorf("rows[%d]: a row is an object of column names and values", i)
 		}
 		in[i] = m
 	}
-	rows, errs := t.CheckRows(in)
+	rows, note, errs := t.CheckHandRows(in)
 	if len(errs) > 0 {
-		return store.Table{}, nil, 0, &Error{Msg: fieldErrors(errs)}
+		return store.Table{}, nil, 0, "", &Error{Msg: fieldErrors(errs)}
 	}
-	return t, rows, c, nil
+	return t, rows, c, note, nil
+}
+
+// withNote is an insert's text with a line more, when there is one.
+func withNote(text, note string) string {
+	if note == "" {
+		return text
+	}
+	return text + "\n" + note
 }
 
 // CheckInsert runs insert's checks on its arguments without writing, for
 // a caller that asks the user first, such as a write from another app
 // (SPEC 8.12): it asks only for rows that can go in. A mistake the model
 // can fix is an *Error, the same as insert's. It returns the table as it
-// is now.
-func CheckInsert(ctx context.Context, env *Env, args json.RawMessage) (store.Table, error) {
-	var a insertArgs
-	if err := json.Unmarshal(args, &a); err != nil {
-		return store.Table{}, &Error{Msg: fmt.Sprintf("wrong arguments: %v", err), Err: ErrArgs}
-	}
-	if a.Table == "" || len(a.Rows) == 0 {
-		return store.Table{}, &Error{Msg: "wrong arguments: insert needs table and at least one row", Err: ErrArgs}
-	}
-	t, _, _, err := checkInsert(ctx, env, a)
-	return t, err
+// is now, and what insert's result will say of values it leaves out, ""
+// when it takes all.
+func CheckInsert(ctx context.Context, env *Env, args json.RawMessage) (store.Table, string, error) {
+	t, _, _, note, err := insertCall(ctx, env, args)
+	return t, note, err
 }
 
 // PlanInsert runs insert's checks and says what it would write, without
 // writing: rows to add and update, and the rows there already (SPEC
 // 8.12: a write that changes nothing asks nothing).
 func PlanInsert(ctx context.Context, env *Env, args json.RawMessage) (store.Table, store.InsertResult, error) {
-	t, rows, c, err := insertCall(ctx, env, args)
+	t, rows, c, _, err := insertCall(ctx, env, args)
 	if err != nil {
 		return t, store.InsertResult{}, err
 	}
@@ -753,7 +759,7 @@ func PlanInsert(ctx context.Context, env *Env, args json.RawMessage) (store.Tabl
 // would now add or change a row, it writes nothing and returns
 // store.ErrWouldWrite, so the caller asks after all.
 func InsertUnchanged(ctx context.Context, env *Env, args json.RawMessage) (string, error) {
-	t, rows, c, err := insertCall(ctx, env, args)
+	t, rows, c, note, err := insertCall(ctx, env, args)
 	if err != nil {
 		return "", err
 	}
@@ -764,17 +770,17 @@ func InsertUnchanged(ctx context.Context, env *Env, args json.RawMessage) (strin
 	case err != nil:
 		return "", writeError(t.Name, len(rows), res.WriteResult, err)
 	}
-	return InsertText(t.Name, res), nil
+	return withNote(InsertText(t.Name, res), note), nil
 }
 
 // insertCall reads and checks an insert call's arguments.
-func insertCall(ctx context.Context, env *Env, args json.RawMessage) (store.Table, []store.Row, store.Conflict, error) {
+func insertCall(ctx context.Context, env *Env, args json.RawMessage) (store.Table, []store.Row, store.Conflict, string, error) {
 	var a insertArgs
 	if err := json.Unmarshal(args, &a); err != nil {
-		return store.Table{}, nil, 0, &Error{Msg: fmt.Sprintf("wrong arguments: %v", err), Err: ErrArgs}
+		return store.Table{}, nil, 0, "", &Error{Msg: fmt.Sprintf("wrong arguments: %v", err), Err: ErrArgs}
 	}
 	if a.Table == "" || len(a.Rows) == 0 {
-		return store.Table{}, nil, 0, &Error{Msg: "wrong arguments: insert needs table and at least one row", Err: ErrArgs}
+		return store.Table{}, nil, 0, "", &Error{Msg: "wrong arguments: insert needs table and at least one row", Err: ErrArgs}
 	}
 	return checkInsert(ctx, env, a)
 }

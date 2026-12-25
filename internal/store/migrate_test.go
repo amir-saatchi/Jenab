@@ -251,6 +251,85 @@ func TestMigrateInsertRows(t *testing.T) {
 	migrateFails(t, p, `[{"op": "insert_rows", "table": "coins", "rows": [`+strings.TrimSuffix(rows, ",")+`]}]`, "steps[0].rows", "at most 50")
 }
 
+// Seed rows can't look fetched: insert_rows leaves the origin columns out
+// and its report says so (TASK-099).
+func TestMigrateInsertRowsLeavesOriginOut(t *testing.T) {
+	p, _ := openTestProject(t)
+	migrateOK(t, p, `[{"op": "create_table", "table": "quotes", "columns": [{"name": "date", "type": "TEXT"}, {"name": "price", "type": "REAL"},
+			{"name": "_run_id", "type": "TEXT"}, {"name": "_fetched_at", "type": "TEXT"}], "primary_key": ["date"]},
+		{"op": "create_table", "table": "strict_quotes", "columns": [{"name": "date", "type": "TEXT"},
+			{"name": "_Run_ID", "type": "TEXT", "not_null": true}], "primary_key": ["date"]},
+		{"op": "create_table", "table": "run_quotes", "columns": [{"name": "date", "type": "TEXT"},
+			{"name": "_run_id", "type": "TEXT"}], "primary_key": ["date", "_run_id"]}]`, MigrateOptions{})
+	const (
+		both = `[{"op": "insert_rows", "table": "quotes", "rows": [
+			{"date": "d1", "price": 1, "_run_id": "seed", "_fetched_at": "now"}, {"date": "d2", "price": 2, "_RUN_ID": "seed"}]}]`
+		left = "_run_id and _fetched_at were left out: only a pipeline run fills them."
+	)
+	m := steps(t, both)
+	// A preview, then the same steps for real: both tell it.
+	for _, o := range []MigrateOptions{{Try: true}, {}} {
+		r, err := p.Migrate(context.Background(), mig(id.New()), m, o)
+		if err != nil || len(r.Steps) != 1 || !slices.Equal(r.Steps[0].Notes, []string{left}) || r.Steps[0].Rows != 2 {
+			t.Fatalf("%+v: %+v %v", o, r, err)
+		}
+	}
+	if got := dump(t, p, "quotes"); got != "quotes: [d1 1 <nil> <nil>] [d2 2 <nil> <nil>]" {
+		t.Errorf("rows %s", got)
+	}
+	r := migrateOK(t, p, `[{"op": "insert_rows", "table": "quotes", "rows": [{"date": "d3"}]}]`, MigrateOptions{})
+	if len(r.Steps[0].Notes) != 0 {
+		t.Errorf("notes %q without the columns", r.Steps[0].Notes)
+	}
+	const needed = "only a pipeline run fills this column, and it can't be empty here, so only a run can add rows to this table"
+	for _, c := range []struct{ table, row, path, msg string }{
+		{"quotes", `{"_run_id": "seed", "_fetched_at": "now"}`, "steps[0].rows[0]", "the row has only _run_id and _fetched_at, which only a pipeline run fills"},
+		{"strict_quotes", `{"date": "d1", "_run_id": "seed"}`, "steps[0].rows[0]._Run_ID", needed},
+		{"run_quotes", `{"date": "d1", "_run_id": "seed"}`, "steps[0].rows[0]._run_id", needed},
+	} {
+		migrateFails(t, p, `[{"op": "insert_rows", "table": "`+c.table+`", "rows": [`+c.row+`]}]`, c.path, c.msg)
+	}
+}
+
+// What a run fetched stays so when its rows are copied, their table is
+// rebuilt, a delete of one is undone, or the run is reverted and redone.
+func TestMigrateKeepsOrigin(t *testing.T) {
+	p, _ := openTestProject(t)
+	ctx := context.Background()
+	const cols = `"columns": [{"name": "date", "type": "TEXT"}, {"name": "price", "type": "REAL"}, {"name": "_run_id", "type": "TEXT"}, {"name": "_fetched_at", "type": "TEXT"}], "primary_key": ["date"]`
+	migrateOK(t, p, `[{"op": "create_table", "table": "quotes", `+cols+`}, {"op": "create_table", "table": "kept", `+cols+`}]`, MigrateOptions{})
+	if _, err := p.Insert(ctx, limit.Background, id.SourceOf("run", "R1"), "quotes",
+		[]Row{{"date": "d1", "price": 1.0, "_run_id": "R1", "_fetched_at": "F1"}}, ConflictFail); err != nil {
+		t.Fatal(err)
+	}
+	is := func(when, table, want string) {
+		t.Helper()
+		if got := dump(t, p, table); got != table+": "+want {
+			t.Errorf("%s: %s, want %q", when, got, want)
+		}
+	}
+	const row = "[d1 1 R1 F1]"
+	if _, err := p.Delete(ctx, limit.Interactive, msg("01DEL"), "quotes", []Row{{"date": "d1"}}); err != nil {
+		t.Fatal(err)
+	}
+	is("deleted", "quotes", "")
+	undoOK(t, p, []id.Source{msg("01DEL")}, UndoOptions{})
+	is("the delete undone", "quotes", row)
+	for _, redo := range []bool{false, true} {
+		if _, err := p.RevertRun(ctx, "R1", UndoOptions{Redo: redo}); err != nil {
+			t.Fatal(err)
+		}
+		if !redo {
+			is("the run reverted", "quotes", "")
+		}
+	}
+	is("the run redone", "quotes", row)
+	migrateOK(t, p, `[{"op": "copy_data", "into": "kept", "columns": ["date", "price", "_run_id", "_fetched_at"], "from": "SELECT date, price, _run_id, _fetched_at FROM quotes"}]`, MigrateOptions{})
+	is("copied", "kept", row)
+	migrateOK(t, p, `[{"op": "rebuild_table", "table": "quotes", `+strings.Replace(cols, "REAL", "INTEGER", 1)+`}]`, MigrateOptions{Approved: true})
+	is("rebuilt", "quotes", row)
+}
+
 func TestMigrateCopyData(t *testing.T) {
 	p := pricesProject(t)
 	mustExec(t, p.DB, `INSERT INTO prices VALUES ('BTC', 'd1', 1, NULL), ('BTC', 'd2', 2, NULL), ('ETH', 'd1', 3, NULL)`)

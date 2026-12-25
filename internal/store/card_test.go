@@ -60,13 +60,19 @@ func TestCardBitcoin(t *testing.T) {
 		`{"op": "create_table", "table": "btc_news", "columns": [{"name": "url", "type": "TEXT"}, {"name": "date", "type": "TEXT"}, {"name": "title", "type": "TEXT"}, {"name": "reason", "type": "TEXT"}, {"name": "chart", "type": "TEXT"}, {"name": "_run_id", "type": "TEXT"}, {"name": "_fetched_at", "type": "TEXT"}], "primary_key": ["url"]}`,
 		`{"op": "annotate_column", "table": "btc_news", "column": "chart", "kind": "object_ref"}`,
 		`{"op": "create_table", "table": "watch_keywords", "columns": [{"name": "id", "type": "INTEGER"}, {"name": "keyword", "type": "TEXT", "not_null": true}], "primary_key": ["id"], "unique": [["keyword"]]}`,
-		`{"op": "insert_rows", "table": "btc_prices", "rows": [
-			{"date": "2026-09-01", "price": 57000, "_run_id": "r1", "_fetched_at": "2026-09-01T08:00:00Z"},
-			{"date": "2026-09-02", "price": 57500, "_run_id": "r2", "_fetched_at": "2026-09-02T08:00:00Z"},
-			{"date": "2026-09-30", "price": 61000, "_run_id": "r3", "_fetched_at": "2026-09-30T08:00:00Z"}]}`,
-		`{"op": "insert_rows", "table": "btc_news", "rows": [{"url": "https://example.test/a", "date": "2026-09-02", "title": "A", "reason": "ETF", "_run_id": "r2", "_fetched_at": "2026-09-02T08:00:00Z"}]}`,
 		`{"op": "insert_rows", "table": "watch_keywords", "rows": [{"id": 1, "keyword": "ETF"}, {"id": 2, "keyword": "halving"}]}`,
 	)
+	for table, rows := range map[string][]Row{ // a run's, as only a run fills the origin columns
+		"btc_prices": {
+			{"date": "2026-09-01", "price": 57000.0, "_run_id": "r1", "_fetched_at": "2026-09-01T08:00:00Z"},
+			{"date": "2026-09-02", "price": 57500.0, "_run_id": "r2", "_fetched_at": "2026-09-02T08:00:00Z"},
+			{"date": "2026-09-30", "price": 61000.0, "_run_id": "r3", "_fetched_at": "2026-09-30T08:00:00Z"}},
+		"btc_news": {{"url": "https://example.test/a", "date": "2026-09-02", "title": "A", "reason": "ETF", "_run_id": "r2", "_fetched_at": "2026-09-02T08:00:00Z"}},
+	} {
+		if _, err := p.Insert(context.Background(), limit.Interactive, id.SourceOf("pipeline", "p"), table, rows, ConflictFail); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, k := range []string{"images/btc/2026-09-01.png", "images/btc/2026-09-02.png", "reports/weekly.pdf", "notes.txt"} {
 		if _, err := p.PutObject(context.Background(), limit.Interactive, id.SourceUser, k, strings.NewReader(k), PutOptions{Source: "upload"}); err != nil {
 			t.Fatal(err)

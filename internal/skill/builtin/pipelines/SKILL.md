@@ -15,7 +15,7 @@ A pipeline is a list of steps that fetch, change and store data, on a schedule o
 4. **Fix and dry-run again** until the rows are right.
 5. **`save_pipeline`** with its `schedule`, and `manual: true`. The schedule is on from then.
 6. **`run_pipeline`** once. It returns at once, and a message arrives in this chat when the run has ended. End your turn and say that the first run goes on; don't call `run_status` again and again.
-7. **When the message comes,** tell the user what the run saved and when the next one is. If the run failed: fix it, dry-run, save and run again, and tell the user that the schedule is already on.
+7. **When the message comes,** tell the user what the run saved, when the next run is, and any field, unit, currency or address you used that isn't the one they described. If the run failed: fix it, dry-run, save and run again, and tell the user that the schedule is already on.
 
 Leave the schedule out when the user wants to start the pipeline by hand, and step 6 when the user wants no run now. Say that a run worked only after you were told how it ended.
 
@@ -50,7 +50,7 @@ steps:
 ```
 
 - **Top level:** `version`, `id`, `description`, `trigger`, `inputs`, `steps`, `on_error` (`stop` or `continue`), `timeout` (default `5m`).
-- **`trigger`:** `schedule` (five cron fields: minute, hour, day, month, weekday), `timezone` (leave it out for the user's own), `catch_up` (`once` or `skip`, for times the app was closed), `manual: true`. At least a schedule or `manual: true`.
+- **`trigger`:** `schedule` (five cron fields: minute, hour, day, month, weekday), `timezone` (such as `UTC`; write it whenever the user names a zone, UTC too; without it the schedule is in the computer's own zone), `catch_up` (`once` or `skip`, for times the app was closed), `manual: true`. At least a schedule or `manual: true`.
 - **`inputs`:** types `string`, `number`, `boolean`, `date`. Give each a default if the pipeline has a schedule.
 - **A step:** `id`, `use`, `with`, `if`, `for_each`, `retry`, `timeout` (default `60s`), `continue_on_error`. The step's own fields go under `with`.
 

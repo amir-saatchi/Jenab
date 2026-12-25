@@ -277,6 +277,16 @@ func TestBuiltin(t *testing.T) {
 	if !ok || strings.Join(pl.LoadWith, ",") != "save_pipeline,dry_run" || !strings.Contains(pl.Description, "anything that runs on a schedule") {
 		t.Fatalf("pipelines: %+v", pl)
 	}
+	// A zone the user names is written, and a source that differs from what
+	// they described is told (TASK-099).
+	for _, want := range []string{"write it whenever the user names a zone, UTC too", "any field, unit, currency or address you used that isn't the one they described"} {
+		if !strings.Contains(pl.Body, want) {
+			t.Errorf("the pipelines skill doesn't say %q", want)
+		}
+	}
+	if mg, ok := s.Get(chat.KindChat, "migrations"); !ok || !strings.Contains(mg.Body, "never invent prices or other facts that need a source") {
+		t.Errorf("the migrations skill doesn't say where rows come from: %+v", mg)
+	}
 	sq, ok := s.Get(chat.KindChat, "sql-queries")
 	if !ok || len(sq.LoadWith) != 0 || !strings.Contains(sq.Body, "describe_table") {
 		t.Fatalf("sql-queries: %+v", sq)

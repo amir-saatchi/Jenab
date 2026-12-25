@@ -50,6 +50,7 @@ type event struct {
 // record is what a run did: the chat's parts and the requests' traces.
 type record struct {
 	events   []event
+	before   []event // with after_call, the events that it cut off
 	requests []agent.RequestTrace
 	reqTurn  []int // each request's turn
 	// reqs are the requests as sent, beside requests, whose texts

@@ -1166,7 +1166,7 @@ func (s *MCPService) prepInsert(ctx context.Context, env *tool.Env, m map[string
 		return prepared{}, err
 	}
 	args, _ := json.Marshal(m)
-	t, err := tool.CheckInsert(ctx, env, args)
+	t, note, err := tool.CheckInsert(ctx, env, args)
 	if err != nil {
 		return prepared{}, err
 	}
@@ -1192,6 +1192,9 @@ func (s *MCPService) prepInsert(ctx context.Context, env *tool.Env, m map[string
 			line = string([]rune(line)[:400]) + "…"
 		}
 		fmt.Fprintf(&b, "%d. %s\n", i+1, line)
+	}
+	if note != "" {
+		fmt.Fprintf(&b, "%s\n", note)
 	}
 	n := len(rows)
 	ask := fmt.Sprintf("Add %s to %s in %s?", rowWord(n), t.Name, env.Project.Name)

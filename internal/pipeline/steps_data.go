@@ -669,7 +669,7 @@ func insertPreview(r store.InsertResult, dups []any, cut bool) string {
 // stamp is the pipeline columns a write fills when its table has them
 // (SPEC 6.6): they always win over the step's own values.
 func stamp(in *Input) store.Row {
-	return store.Row{"_run_id": string(in.Run), "_fetched_at": in.Now().UTC().Format(time.RFC3339)}
+	return store.Row{store.RunIDColumn: string(in.Run), store.FetchedAtColumn: in.Now().UTC().Format(time.RFC3339)}
 }
 
 func runDBUpdate(ctx context.Context, in *Input) (Output, error) {

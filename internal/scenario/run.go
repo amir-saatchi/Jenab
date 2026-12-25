@@ -483,6 +483,7 @@ func (r *run) open(ctx context.Context) error {
 				runs.Stop(p, rid)
 			}
 		},
+		Timing: r.timing(),
 	}
 	if r.plain() {
 		d.Plain, d.NoHistoryCards, d.Card, d.Skills = true, true, nil, nil

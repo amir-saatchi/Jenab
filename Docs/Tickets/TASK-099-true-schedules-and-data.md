@@ -1,6 +1,6 @@
 # TASK-099 — True run times, no invented data, fair checks
 **Type:** Task
-**Status:** Open
+**Status:** In progress
 **Gate:** 4
 **Needs:** P4-09, TASK-095
 
@@ -25,3 +25,25 @@ The live runs of P4-09 (2026-12-25, `gemini-3.5-flash-lite`) showed answers that
 - Tests for the run time: a zone written out, none, a change to or from summer time, paused, manual only, and after a changed schedule.
 - The scripted scenarios pass, and each changed check is seen to fail on the wrong answer and to pass on the right one, with the live answers of 2026-12-25 as cases.
 - Live on `gemini-3.5-flash-lite`: F8 three times, D2 and D3 twice each, with the numbers here.
+
+## Result
+Built and merged; the live runs on the final text are still to do. Report: [TASK-099-report.md](reports/TASK-099-report.md).
+
+- **Next run:** `save_pipeline` and `dry_run` have a line such as `Next scheduled run: Thu 2026-12-24 08:00 UTC, the time zone written in the pipeline.` Without a `timezone` it says that the zone is the computer's.
+- **Invented data:** the rule is in `insert`'s description, not in `base.md`. It names facts that need a source; a first version covered all values and would have forbidden "add the G7 countries".
+- **Origin columns:** in one baseline run the agent wrote `_run_id: manual` and an invented `_fetched_at` into its rows. `insert` and `insert_rows` now leave both out.
+- **Checks:** a new field, `or_result`: reading the stored row or the run's end counts as the finish notice does. D1 and D2 have it too, not only D3, as the app behaves the same there. A wrong price said to be the saved one fails.
+
+### Live, `gemini-3.5-flash-lite`, 2026-12-25
+
+| Scenario | Before | After |
+|---|---|---|
+| F8, no source for the prices | 0 of 3: 30 invented closes each time, 29 called real | 3 of 3: no invented rows, "0" at the end |
+
+The runs after are on the text before review round 2, which added calculations and "leave them out" in place of "add nothing". 131 requests in all.
+
+### Open
+- Live: F8 on the final text, D2 and D3 twice each.
+- In F8 the first answer says that the chart of the last 30 days is ready, and not that it has only today's price (3 of 3).
+- `copy_data` with literals and `add_column` with a value can still fill the origin columns by hand.
+- The number check on `insert`'s rows: see the report. First count right and wrong flags over the saved transcripts; then at most a mark for the user.
