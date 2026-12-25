@@ -383,7 +383,7 @@ func (o *Orchestrator) Send(ctx context.Context, p id.Project, c id.Chat, m User
 	if w := cs.waiting; w != nil {
 		a := Answer{Message: w.w.Message, Index: w.w.Index, Note: strings.TrimSpace(m.Text)}
 		if w.part.Approval != nil {
-			a.Grant = chat.GrantDeny
+			a.Grant, a.instead = chat.GrantDeny, true
 		}
 		o.deliver(cs, a)
 	}

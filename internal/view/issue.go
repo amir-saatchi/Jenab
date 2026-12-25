@@ -79,6 +79,10 @@ type Result struct {
 	// in a step's data: a run needs the approval of one that a URL gets
 	// from an expression.
 	Names []string
+	// DataHosts says that a pipeline takes some URL's host from its data:
+	// an input, a step, or anything but a text that the pipeline writes
+	// out. The user allows such a pipeline as a whole (6.7).
+	DataHosts bool
 }
 
 // MaxIssues is the most errors, and apart from them the most warnings, a

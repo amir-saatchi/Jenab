@@ -107,7 +107,7 @@ Holds the tables the agent designs, plus internal tables:
 | `_jenab_runs`, `_jenab_run_steps` | Pipeline runs and step results |
 | `_jenab_objects`, `_jenab_object_versions` | Bucket index (4.2) |
 | `_jenab_links` | Saved links (4.6) |
-| `_jenab_approvals` | Approved hosts, Starlark script hashes, destructive migrations and MCP tools, each with who approved it: the user, or the Auto level (8.8) |
+| `_jenab_approvals` | Approved hosts, pipelines that may take websites from their data, Starlark script hashes, destructive migrations and MCP tools, each with who approved it: the user, or the Auto level (8.8) |
 | `_jenab_notifications` | Notifications from runs and `app.notify` |
 | `_jenab_outside` | Tables that hold data from outside the project, with since when and from what (8.8) |
 | `_jenab_outside_check` | In a project from before TASK-093, the tables whose writers are still to be checked; otherwise empty |
@@ -1506,8 +1506,15 @@ The agent writes pipelines after reading untrusted web content, and pipelines ru
   - Chats and pipelines never see or write a key; there is no `secrets.` expression.
   - This is checked at validation and again at runtime, including on redirects.
 - LLM and search provider keys are used by the providers themselves and never appear in pipelines.
-- **Host approval:** every literal host in a pipeline must be approved for the project once, in an approval card (8.8), or by the Auto level when the turn hasn't read untrusted content or saved data from outside (8.8). A connection's host is approved when the connection is made. Approvals are stored in `_jenab_approvals`. Requests whose host comes from an expression (e.g. URLs from search results) are allowed, but cannot carry secrets or custom headers. A URL's host is written out whole or comes whole from one expression; a host written out in part (`https://api.com${{ x }}`, `https://${{ x }}.example.com`) is refused. Ports are 1–65535, and spaces and control characters are refused (P4-02). `fetch_page` doesn't follow a redirect to a host not approved for the project; it returns the target, and the model fetches that URL itself, which asks.
+- **Host approval:** every literal host in a pipeline must be approved for the project once, in an approval card (8.8), or by the Auto level when the turn hasn't read untrusted content or saved data from outside (8.8). A connection's host is approved when the connection is made. Approvals are stored in `_jenab_approvals`. Requests whose host comes from an expression (e.g. URLs from search results) cannot carry secrets or custom headers, and need the approval for *Websites from data* below. A URL's host is written out whole or comes whole from one expression; a host written out in part (`https://api.com${{ x }}`, `https://${{ x }}.example.com`) is refused. Ports are 1–65535, and spaces and control characters are refused (P4-02). `fetch_page` doesn't follow a redirect to a host not approved for the project; it returns the target, and the model fetches that URL itself, which asks.
   - **Written-out hosts** (P4-06): a pipeline's literal hosts are those of its URL fields. Once one URL's host comes from an expression, the URLs written out in expressions, `for_each` lists, input defaults and step fields that a later step can read count too, since they may become that host. A scheme or host built from written-out pieces is refused.
+  - **Websites from data** (TASK-095): a pipeline with a URL whose host isn't known from its text needs one approval for the project, by its ID (`data_hosts` in `_jenab_approvals`, with the text's SHA-256).
+    - **Known** is a host written out, also in a choice between written-out URLs, at the start of a sum, or in a `for_each` list written in the YAML. Any other counts as from data, inputs included.
+    - **Asked** by `save_pipeline`, `dry_run` and `run_pipeline`, at the levels of a new host (8.8), in one card with the pipeline's new hosts.
+    - **Asked again** only when the text isn't one that was approved and the turn has read outside data. In another turn the approval extends to the changed text.
+    - **Deny** as the newest answer fails each run of a saved version that opens websites from data before its first step, on a schedule too, until the user allows the pipeline. A saved version whose hosts are all known runs on, such as when a draft was denied. So does a pipeline that was never asked about, saved before this rule.
+    - **Migrations** can't ask. They can't make a pipeline take websites from data unless it is approved for it. When the turn has read outside data, they can't change the text of one that does to a text that wasn't approved.
+    - **Not covered:** once approved, the data and inputs of later runs choose the websites without a question.
   - **In a run**, each written-out host must still be approved, before the first step and at each request. So an undo, or an approval taken back, stops the run before it writes anything.
   - **Forms:** the hosts in a form's defaults and options count the same way when its pipeline takes a URL's host from an expression. `save_view` asks for them, and a submit is refused while one isn't approved. A file field can't give a URL's host. What the user types needs no approval.
   - **Migrations** can't bring in a host that isn't approved, through a pipeline or a form, judged on the state after all updates. A form keeps the hosts it had only while it runs the same pipeline.
@@ -1543,7 +1550,7 @@ The agent's own `fetch_page` tool (section 8) follows the same network rules. It
   - It has no row in the run log. A copy that a crash leaves behind goes when the project opens next.
 - Network and LLM calls are real. Their token usage is in the result and the app log, but not yet on the Usage page. New hosts still need approval first, in the card a save shows, so the save after it asks nothing more.
 - **Hosts in the inputs** (P4-09): when a URL's host comes from an expression, the hosts written in the inputs that can reach it, as a URL or bare, are asked for before the agent's `dry_run` or `run_pipeline` starts. One call can ask for at most 10 new hosts; with more it is refused.
-- **Hosts from data** get no card, at any approval level: a host read by a `db.query`, returned by a step, or put together by an expression or a `transform`, also without any inputs. The request to it can carry project data.
+- **Hosts from data**, read by a `db.query`, returned by a step, or put together by an expression or a `transform`, have no card of their own. The pipeline needs its approval for websites from data (6.7) before the dry run starts.
 - `app.notify` and `bucket.put` are simulated: they appear in the result but are not delivered or stored. `http.download` writes to a temporary area that is discarded.
 - The agent dry-runs every new pipeline before saving it. The `pipelines` skill's order is: write, dry-run, save with the schedule, run once.
 
@@ -2233,6 +2240,7 @@ Two chat parts ask the user something and make the turn wait: the **approval car
 | Asked for | Options | Details shown |
 |---|---|---|
 | A new host (6.7) | Allow for this project, Deny | The host, the pipeline or tool that needs it, and the agent's reason |
+| Websites a pipeline finds in its data (6.7) | Allow for this project, Deny | The pipeline, where the addresses come from, that later runs open them too, that a *Deny* stops every run that opens them, and the agent's reason |
 | A private network address (6.7) | Allow once, Allow in this project, Deny | The host, the resolved address and what it is (this computer or your local network), the redirecting host, the tool, and the agent's reason; for a new host, that *Allow in this project* also approves it as a host |
 | A destructive migration (7.5, 8.2) | Approve, Deny | The plan in plain language, destructive steps, affected dependents and row counts; the estimated time for long ones |
 | Starlark code (6.5) | Approve, Deny | The code and its hash |
@@ -2245,13 +2253,13 @@ Two chat parts ask the user something and make the turn wait: the **approval car
 | A *Refresh memory* batch at Strict (3.5) | Save, Deny | Each section, before and after |
 
 - **Content:** what is asked, why (one line from the agent) and the risk. Details expand. On host and private-network cards, the reason is the agent's text before the call, or "The agent gave no reason" when it wrote none.
-- **Several hosts** (P4-06): a pipeline, or a form that runs one, asks for all its new hosts in one card. The answer counts for each, with one record per host. The card shows every host without a click; the record and the Auto chip keep the list. *Deny* saves nothing.
+- **Several hosts** (P4-06): a pipeline, or a form that runs one, asks for all its new hosts in one card. The answer counts for each, with one record per host. The card shows every host without a click; the record and the Auto chip keep the list. *Deny* saves nothing. A pipeline's question for websites from data (6.7) joins this card, and the answer has a record of its own for it.
 - **Options:** each one grants *Once*, *Always* or *Deny*. *Always* appears only where the rules allow it, and the project isn't asked again. *Deny* can carry a short note, which goes back to the agent with the result.
 - **Waiting:**
   - The turn waits. No transaction is held while waiting (7.4), and other chats, pipelines and forms keep working.
   - If the chat isn't on screen, it gets a badge in the chat list, and a desktop notification is shown.
   - If the card is scrolled out of view, a bar above the composer shows what is waiting, with a button that scrolls to it.
-  - The card stays open until the user answers or presses *Stop*. If the user writes a message instead, the card is closed as *Deny*, with the message as the note. *Stop* closes it as stopped, and nothing is recorded.
+  - The card stays open until the user answers or presses *Stop*. If the user writes a message instead, the card is closed as *Deny*, with the message as the note. The answer isn't recorded for websites from data, as a *Deny* would stop runs the user said nothing about. *Stop* closes it as stopped, and nothing is recorded.
 - **Record:** decisions are stored in `_jenab_approvals` with what, when, the answer and who gave it, as a source (2.5): `user`, or `auto` for the Auto level. The newest decision for a target counts, so a later *Deny* revokes an *Always*. The card then shows the result, e.g. "Approved 10:14".
   - The cards for other apps' writes over MCP have their own rules for *Once* while an *Always* is in force (8.12).
 - **Turns started by the app** (8.3) wait the same way. Scheduled runs never ask: everything they need is approved when the pipeline is saved (10).
@@ -2264,6 +2272,7 @@ Two chat parts ask the user something and make the turn wait: the **approval car
 | Asked for | Strict | Standard | Auto |
 |---|---|---|---|
 | A new host | Ask | Ask | Auto* |
+| Websites a pipeline finds in its data | Ask | Ask | Auto*; Ask after a *Deny* |
 | A private network address | Ask | Ask | Ask |
 | A schema change that deletes nothing | Ask | No ask | No ask |
 | A destructive migration | Ask | Ask | Ask |

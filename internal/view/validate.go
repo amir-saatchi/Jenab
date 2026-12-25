@@ -127,6 +127,7 @@ type run struct {
 	// or a step it reads (hostStep), and the inputs that those may read.
 	hostRefs, readInputs map[string]bool
 	hostStep             bool
+	dataHosts            bool // Result.DataHosts
 
 	// dollars are the offsets of the {{ … }} that noDollar gave a $, by the
 	// path of their text.
@@ -217,6 +218,7 @@ func (r *run) result() Result {
 	}
 	out.Hosts = slices.Sorted(maps.Keys(r.hosts))
 	out.Names = slices.Sorted(maps.Keys(r.bare))
+	out.DataHosts = r.dataHosts
 	return out
 }
 

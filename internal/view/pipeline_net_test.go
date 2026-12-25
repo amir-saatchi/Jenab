@@ -194,6 +194,54 @@ func TestHostsWrittenElsewhere(t *testing.T) {
 	}
 }
 
+// A pipeline takes its hosts from data unless each one is written out where
+// the URL gets it: in its own expression or in the step's for_each list
+// (6.7). In doubt it counts as data.
+func TestDataHosts(t *testing.T) {
+	const q = `  - { id: q, use: db.query, with: { sql: "select 1 as url" } }` + "\n"
+	get := func(url string) string { return q + "  - { id: g, use: http.get, with: { url: '" + url + "' } }\n" }
+	each := func(list, url string) string {
+		return q + "  - { id: g, use: http.get, for_each: " + list + ", with: { url: '" + url + "' } }\n"
+	}
+	for name, c := range map[string]struct {
+		steps string
+		want  bool
+		hosts string
+	}{
+		"written out":           {get("https://a.example/x"), false, "a.example"},
+		"path from data":        {get("https://a.example/${{ inputs.v }}"), false, "a.example"},
+		"no URL":                {q, false, ""},
+		"text":                  {get(`${{ "https://a.example/x" }}`), false, "a.example"},
+		"joined, path":          {get(`${{ "https://" + "a.example/" + inputs.v }}/z`), false, "a.example"},
+		"chosen":                {get(`${{ steps.q.count > 1 ? "https://a.example/" : "http://b.example" }}`), false, "a.example b.example"},
+		"list":                  {each(`["https://a.example/i", "https://b.example"]`, "${{ item }}"), false, "a.example b.example"},
+		"list, field":           {each(`[{ u: "https://a.example/i", n: 1 }, { u: "https://b.example/" }]`, "${{ item.u }}?q=${{ inputs.v }}"), false, "a.example b.example"},
+		"list, path from data":  {each(`["https://a.example/${{ inputs.v }}"]`, "${{ item }}"), false, "a.example"},
+		"list, joined":          {each(`["https://a.example/"]`, "${{ item + inputs.v }}"), false, "a.example"},
+		"feeds":                 {`  - { id: g, use: feed.read, with: { urls: ["https://a.example/f", "https://b.example/f"] } }` + "\n", false, "a.example b.example"},
+		"input":                 {get("${{ inputs.v }}"), true, ""},
+		"step":                  {get("${{ steps.q.rows[0].url }}"), true, ""},
+		"host alone":            {get("https://${{ steps.q.rows[0].url }}/x"), true, ""},
+		"or a text":             {get(`${{ steps.q.rows[0].url ?? "https://a.example/" }}`), true, "a.example"},
+		"chosen, one from data": {get(`${{ steps.q.count > 1 ? "https://a.example/" : inputs.v }}`), true, "a.example"},
+		"function":              {get(`${{ lower("https://a.example/") }}`), true, "a.example"},
+		"list from data":        {each(`"${{ steps.q.rows }}"`, "${{ item.url }}"), true, ""},
+		"list, one from data":   {each(`["https://a.example/i", "${{ inputs.v }}"]`, "${{ item }}"), true, "a.example"},
+		"list, one without":     {each(`[{ u: "https://a.example/i" }, { w: 1 }]`, "${{ item.u }}"), true, "a.example"},
+		"list, host alone":      {each(`["a", "b"]`, "https://${{ item }}/"), true, ""},
+		"list, goes on":         {each(`["https://a.example"]`, "${{ item }}${{ inputs.v }}"), true, "a.example"},
+		"list, longer host":     {each(`["https://a.example"]`, "${{ item }}.b.example/"), true, "a.example"},
+		"feeds from data":       {`  - { id: g, use: feed.read, with: { urls: "${{ split(inputs.v, ' ') }}" } }` + "\n", true, ""},
+		"feeds, one from data":  {`  - { id: g, use: feed.read, with: { urls: ["https://a.example/f", "${{ inputs.v }}"] } }` + "\n", true, "a.example"},
+		"two steps":             {get("${{ inputs.v }}") + `  - { id: h, use: http.get, with: { url: "https://a.example/" } }` + "\n", true, "a.example"},
+	} {
+		res := checkPipeline(t, pl("  v: { type: string, default: x }\n", c.steps))
+		if got := strings.Join(res.Hosts, " "); !res.OK() || res.DataHosts != c.want || got != c.hosts {
+			t.Errorf("%s: from data %v, want %v; hosts %q, want %q\n%s", name, res.DataHosts, c.want, got, c.hosts, res)
+		}
+	}
+}
+
 // A scheme or a host built from written-out pieces can't be listed, so it
 // is refused, and the message says how to write it. A host out of data is
 // fine.

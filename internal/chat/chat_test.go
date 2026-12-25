@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,6 +97,8 @@ func TestInvalidParts(t *testing.T) {
 		{"approval with one option", card(func(a *Approval) { a.Options = a.Options[1:] }), "1 options"},
 		{"approval without ask", card(func(a *Approval) { a.Ask = "" }), "ask"},
 		{"approval without target", card(func(a *Approval) { a.Target = "" }), "target"},
+		{"approval that also asks for nothing", card(func(a *Approval) { a.Also = []ApprovalItem{{Kind: DataHosts}} }), "without a kind or target"},
+		{"approval that also asks for something of no kind", card(func(a *Approval) { a.Also = []ApprovalItem{{Target: "news"}} }), "without a kind or target"},
 		{"approval without deny", card(func(a *Approval) { a.Options[1].Grant = GrantOnce }), "no deny"},
 		{"approval with two denies", card(func(a *Approval) { a.Options[0].Grant = GrantDeny }), "two deny"},
 		{"approval with an unknown grant", card(func(a *Approval) { a.Options[0].Grant = "forever" }), "unknown grant"},
@@ -247,5 +250,25 @@ func TestPickGrant(t *testing.T) {
 	}
 	if _, ok := GrantOnce.Picked(); ok {
 		t.Error("once is not a pick")
+	}
+}
+
+// A card asks for its targets and for what it also names, each with its
+// kind; a stored card from before has its targets alone.
+func TestApprovalItems(t *testing.T) {
+	for in, want := range map[string][]ApprovalItem{
+		`{"kind": "host", "target": "a.example"}`:                                        {{Kind: "host", Target: "a.example"}},
+		`{"kind": "host", "target": "a.example", "targets": ["a.example", "b.example"]}`: {{Kind: "host", Target: "a.example"}, {Kind: "host", Target: "b.example"}},
+		`{"kind": "data_hosts", "target": "p", "text": "1f"}`:                            {{Kind: DataHosts, Target: "p", Text: "1f"}},
+		`{"kind": "host", "target": "a.example", "also": [{"kind": "data_hosts", "target": "p", "text": "1f"}]}`: {
+			{Kind: "host", Target: "a.example"}, {Kind: DataHosts, Target: "p", Text: "1f"}},
+	} {
+		var a Approval
+		if err := json.Unmarshal([]byte(in), &a); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Items(); !slices.Equal(got, want) {
+			t.Errorf("%s: %+v", in, got)
+		}
 	}
 }

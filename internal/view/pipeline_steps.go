@@ -46,6 +46,7 @@ func (c *StepCheck) URL(rel string, s string, headers bool) {
 		c.r.hosts[h] = true
 	default:
 		c.hostExprs(rel, s)
+		c.r.dataHosts = c.r.dataHosts || !c.knownHost(s)
 	}
 	if err == nil && h == "" && headers {
 		c.Errorf(StepNetwork, rel, "the URL's host comes from an expression, so the request can't send headers: a request to a host that isn't written out can't carry custom headers")

@@ -35,6 +35,7 @@ type Answer struct {
 	// Other text.
 	Answers map[string][]string `json:"answers,omitempty"`
 	Note    string              `json:"note,omitempty"` // a Deny note, or a note with the form
+	instead bool                // the note is a message sent instead of an answer
 }
 
 // decision is what an approval level does with one kind of approval.
@@ -67,6 +68,10 @@ var rules = map[string][3]decision{
 	"schema":    {ask, noAsk, noAsk},
 	"migration": {ask, ask, ask},
 	"memory":    {ask, noAsk, noAsk},
+
+	// As "host", whose card can ask for this too (Approval.Also). But a
+	// Deny holds at Auto too, until the user allows it (approve).
+	chat.DataHosts: {ask, ask, autoIfTrusted},
 
 	// Desktop control (8.10): picking the window and a session's first
 	// key press ask at every level, an action at Strict only. None has
@@ -107,31 +112,37 @@ func (r *runner) approve(ctx context.Context, n tool.Needs) (asks, autos []chat.
 	if err != nil {
 		return nil, nil, err
 	}
-	r.cs.mu.Lock()
-	untrusted := r.cs.untrusted || r.cs.savedRows
-	r.cs.mu.Unlock()
+	untrusted := !r.trusted()
 	for _, a := range n.Approvals {
-		ok := false
-		if !fresh[a.Kind] {
+		ok, denied := !fresh[a.Kind], false
+		if ok {
 			// A card for several targets is given once all of them are.
-			for _, t := range a.All() {
-				if ok, err = r.p.DB.Approved(ctx, a.Kind, t); err != nil {
+			for _, it := range a.Items() {
+				s, err := r.p.DB.Standing(ctx, it.Kind, it.Target)
+				if err != nil {
 					return nil, nil, err
 				}
-				if !ok {
-					break
-				}
+				ok = ok && s.Approved && (it.Text == "" || s.Covers(it.Text))
+				denied = denied || it.Kind == chat.DataHosts && s.Denied
 			}
 		}
 		switch d := levelDecision(level, a.Kind, untrusted); {
 		case ok, d == noAsk:
-		case d == autoApprove:
+		case d == autoApprove && !denied:
 			autos = append(autos, a)
 		default:
 			asks = append(asks, a)
 		}
 	}
 	return asks, autos, nil
+}
+
+// trusted reports whether no outside data reached the chat since the user's
+// last message.
+func (r *runner) trusted() bool {
+	r.cs.mu.Lock()
+	defer r.cs.mu.Unlock()
+	return !r.cs.untrusted && !r.cs.savedRows
 }
 
 // memoryMark reports whether a turn that read outside data is in the
@@ -192,15 +203,15 @@ func (r *runner) approveNow(ctx context.Context, tm *toolMsg, a chat.Approval) (
 	return a, nil
 }
 
-// noReason is a host or private card's reason when the agent wrote
-// nothing before the call (8.8).
+// noReason is the reason on a card that withReason gives one, when the agent
+// wrote nothing before the call (8.8).
 const noReason = "The agent gave no reason"
 
-// withReason gives a host or private card the agent's text before the
-// call, why, as its reason: the tool asks for these, not the agent, so
+// withReason gives a host, websites or private card the agent's text before
+// the call, why, as its reason: the tool asks for these, not the agent, so
 // the card says what the agent was doing; noReason if it wrote nothing.
 func withReason(a chat.Approval, why string) chat.Approval {
-	if (a.Kind == "host" || a.Kind == "private") && a.Why == "" {
+	if (a.Kind == "host" || a.Kind == chat.DataHosts || a.Kind == "private") && a.Why == "" {
 		a.Why = why
 		if a.Why == "" {
 			a.Why = noReason
@@ -263,13 +274,18 @@ func (r *runner) autoApprove(ctx context.Context, tm *toolMsg, a chat.Approval) 
 }
 
 // record stores an answered approval in _jenab_approvals: a row for each
-// of its targets, the first with the card's ID.
+// of its items, the first with the card's ID. A message written instead of
+// an answer is no Deny for DataHosts: that would stop runs the user said
+// nothing about.
 func (r *runner) record(ctx context.Context, a chat.Approval) error {
 	wctx, cancel := writing(ctx)
 	defer cancel()
-	rows := make([]store.Approval, 0, len(a.All()))
-	for i, t := range a.All() {
-		row := store.Approval{ID: a.ID, Kind: a.Kind, Target: t, Answer: a.Answer, Note: a.Note, Source: a.By, CreatedAt: *a.AnsweredAt}
+	var rows []store.Approval
+	for i, it := range a.Items() {
+		if a.Instead && it.Kind == chat.DataHosts {
+			continue
+		}
+		row := store.Approval{ID: a.ID, Kind: it.Kind, Target: it.Target, Text: it.Text, Answer: a.Answer, Note: a.Note, Source: a.By, CreatedAt: *a.AnsweredAt}
 		if i > 0 {
 			row.ID = id.Approval(id.New())
 		}
@@ -280,9 +296,15 @@ func (r *runner) record(ctx context.Context, a chat.Approval) error {
 
 // denied is the result of a call the user denied.
 func denied(a *chat.Approval) string {
+	if a.Unanswered() {
+		return "not run: the user wrote a message instead of answering (" + a.Ask + ")"
+	}
 	s := "not run: the user denied it (" + a.Ask + ")"
 	if a.Note != "" {
 		s += "; their note: " + a.Note
+	}
+	if pl := a.DataPipeline(); pl != "" {
+		s += "\nThe pipeline " + pl + " doesn't run while its saved version opens websites it finds in its data, also not on its schedule, until the user allows it. A saved version that opens none keeps running. Tell them what applies. Don't ask again or work around it unless they want it to run."
 	}
 	return s
 }
@@ -362,7 +384,7 @@ func answered(p chat.Part, a Answer) chat.Part {
 	switch {
 	case p.Approval != nil:
 		c := *p.Approval
-		c.Answer, c.Note, c.By, c.AnsweredAt = a.Grant, a.Note, id.SourceUser, &at
+		c.Answer, c.Note, c.Instead, c.By, c.AnsweredAt = a.Grant, a.Note, a.instead, id.SourceUser, &at
 		p.Approval = &c
 	case p.Question != nil:
 		q := *p.Question

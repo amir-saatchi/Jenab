@@ -373,6 +373,7 @@ func migrate(ctx context.Context, env *tool.Env, m store.Migration, o store.Migr
 			}
 		}()
 	}
+	o.Trusted = env.Trusted != nil && env.Trusted()
 	return env.Project.DB.Migrate(ctx, env.Source, m, o)
 }
 

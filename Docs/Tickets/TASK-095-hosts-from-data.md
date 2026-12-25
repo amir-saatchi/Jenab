@@ -1,6 +1,6 @@
 # TASK-095 — One card for a pipeline that takes its websites from data
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 4
 **Needs:** P4-06, P4-09, TASK-093
 
@@ -22,3 +22,17 @@ A pipeline may request a URL whose host comes from data: a search result, a feed
 - Tests for each point, at each level, with and without outside data in the turn.
 - A pipeline with only written-out hosts asks exactly what it asked before.
 - A test that shows the attack: a turn that read a web page runs a pipeline whose host is joined from pieces, and nothing is requested before the user answers.
+
+## Result
+Done on 2026-12-25. Report: [TASK-095-report.md](reports/TASK-095-report.md).
+
+- **The card** asks once per pipeline, on `save_pipeline`, `dry_run` and `run_pipeline`, together with new written-out hosts. The project format has step 14 for it, so an older Jenab can't open an updated project.
+- **A *Deny* holds at every level**, Auto too, until the user allows the pipeline. This is stricter than for a host, which Auto approves again in a turn without outside data.
+- **A message written instead of an answer** isn't recorded as a *Deny* for the pipeline, so its runs go on.
+- **Migrations** can't change the text of such a pipeline in a turn that has read outside data, unless that text was approved.
+
+Open:
+- **Point 7's "revoke" isn't met:** the app has no list of approvals, for hosts either. Only a *Deny* on a later card takes one back.
+- Outside data from an earlier turn counts as trusted after the user's next message, as for every card (8.8).
+- An export without approvals makes a denied pipeline count as never asked: for the import ticket.
+- Nobody has seen the card in the running app, and no live model has met a *Deny*.

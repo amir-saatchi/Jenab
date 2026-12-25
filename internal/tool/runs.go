@@ -67,7 +67,7 @@ func (r *runnable) ask() []string {
 // 8.8).
 func (r *runnable) approvals(dry bool) []chat.Approval {
 	hosts := r.ask()
-	if len(hosts) == 0 {
+	if len(hosts) == 0 && !r.uses.askData {
 		return nil
 	}
 	by := "The pipeline " + r.id
@@ -77,25 +77,36 @@ func (r *runnable) approvals(dry bool) []chat.Approval {
 	case r.uses.byForms():
 		by += ", with what its forms give it,"
 	}
-	risk := saveRisk
+	w := forRuns
 	switch {
 	case dry:
-		risk = dryRisk
+		w = forDry
 	case len(r.given) > 0 && len(r.uses.ask) > 0:
-		risk = mixedRisk
+		w = forMixed
 	case len(r.given) > 0:
-		risk = givenRisk
+		w = forGiven
 	}
-	return []chat.Approval{hostsApproval(by, risk, hosts)}
+	return []chat.Approval{r.uses.card(by, w, hosts)}
 }
 
 // refuse is the error for hosts that aren't approved when the call runs: a
 // caller that can't ask, or an approval taken back meanwhile.
 func (r *runnable) refuse(what string) error {
-	if hosts := r.ask(); len(hosts) > 0 {
-		return Errorf("Not started: the pipeline %s calls %s, not approved for this project. Call %s again to ask the user.", r.id, strings.Join(hosts, ", "), what)
+	if hosts := r.ask(); len(hosts) > 0 || r.uses.askData {
+		return Errorf("Not started: the pipeline %s %s, not approved for this project. Call %s again to ask the user.", r.id, callsWhat(hosts, r.uses.askData), what)
 	}
 	return nil
+}
+
+// cover is hostUses.cover right before the run starts; an approval taken
+// back since the check refuses the call.
+func (r *runnable) cover(ctx context.Context, env *Env, what string) error {
+	ok, err := r.uses.cover(ctx, env)
+	if err != nil || ok {
+		return err
+	}
+	r.uses.askData = true
+	return r.refuse(what)
 }
 
 // savedPipeline is the saved pipeline cid, or the error with those there
@@ -150,7 +161,7 @@ func loadRun(ctx context.Context, runs *pipeline.Runner, env *Env, cid, src, ref
 			return nil, startError(r.id, err)
 		}
 	}
-	if r.uses, err = usesOf(ctx, env, store.KindPipeline, src, res); err != nil {
+	if r.uses, err = usesOf(ctx, env, store.KindPipeline, pl.ID, src, res); err != nil {
 		return nil, err
 	}
 	// The agent writes the inputs, so a host written out in them needs the
@@ -241,6 +252,9 @@ func runDry(ctx context.Context, runs *pipeline.Runner, env *Env, a dryRunArgs) 
 	if env.Progress != nil {
 		env.Progress("Dry run of " + r.id)
 		defer env.Progress("")
+	}
+	if err := r.cover(ctx, env, "dry_run"); err != nil {
+		return Result{}, err
 	}
 	res, err := runs.DryRun(ctx, pipeline.DryRequest{Project: env.Project.ID, YAML: r.yaml, Inputs: r.inputs, Source: env.Source, Outside: store.Outside(ctx)})
 	if err != nil {
@@ -354,6 +368,9 @@ func startRun(ctx context.Context, runs *pipeline.Runner, env *Env, a runPipelin
 	req := pipeline.Request{Project: env.Project.ID, Pipeline: r.id, Revision: r.rev, Trigger: pipeline.TriggerManual, Inputs: r.inputs,
 		Source: env.Source, Chat: env.Chat, ID: id.Run(id.New()), Outside: store.Outside(ctx)}
 	start := func() error {
+		if err := r.cover(ctx, env, "run_pipeline"); err != nil {
+			return err
+		}
 		_, err := runs.Start(ctx, req)
 		return err
 	}

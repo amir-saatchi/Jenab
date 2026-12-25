@@ -368,7 +368,7 @@ func (sr *subRun) runTool(ctx context.Context, msg id.Message, n int, c chat.Too
 	}
 	p := sr.parent
 	env := &tool.Env{Project: p.Project, Chat: p.Chat, Message: msg, Turn: p.Turn, Run: sr.run, Source: p.Source, Priority: p.Priority,
-		PreviewTokens: p.PreviewTokens, PrivateHosts: p.PrivateHosts, ChatStatus: p.ChatStatus, Approve: p.Approve, Progress: p.Progress,
+		PreviewTokens: p.PreviewTokens, PrivateHosts: p.PrivateHosts, ChatStatus: p.ChatStatus, Approve: p.Approve, Trusted: p.Trusted, Progress: p.Progress,
 		AtTurnEnd:    func(f func()) { sr.atEnd = append(sr.atEnd, f) },
 		BeforeAnswer: func(k chat.NoticeKind, f func() string) { sr.checks = append(sr.checks, answerCheck{k, f}) }}
 	call := tool.Call{ID: c.ID, Args: c.Args, Env: env}

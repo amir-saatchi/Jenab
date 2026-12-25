@@ -728,6 +728,7 @@ func (r *runner) runTool(ctx context.Context, t *turn, tm *toolMsg, msg id.Messa
 		Approve: func(ctx context.Context, a chat.Approval) (chat.Approval, error) {
 			return r.approveNow(ctx, tm, a)
 		},
+		Trusted: r.trusted,
 		Progress: func(text string) {
 			r.cs.mu.Lock()
 			r.cs.doing = text

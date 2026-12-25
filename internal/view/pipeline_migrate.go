@@ -6,7 +6,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/sqlguard"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -83,9 +85,13 @@ func (*pipelineDependent) Update(t *store.DependentTx, _ id.Source, u store.Depe
 	}
 	// A migration asks for no hosts, so it can't bring one in (6.7): the
 	// pipeline keeps the hosts it has, or takes ones approved already.
+	was := sync.OnceValues(func() (Result, error) {
+		v := &Validator{Env: v.Env, Saved: true}
+		_, old, err := v.Pipeline(t.Context(), []byte(cur.YAML))
+		return old, err
+	})
 	hosts, err := newHosts(t, res.Hosts, func() ([]string, error) {
-		was := &Validator{Env: v.Env, Saved: true}
-		_, old, err := was.Pipeline(t.Context(), []byte(cur.YAML))
+		old, err := was()
 		return old.Hosts, err
 	})
 	if err != nil {
@@ -93,6 +99,34 @@ func (*pipelineDependent) Update(t *store.DependentTx, _ id.Source, u store.Depe
 	}
 	if len(hosts) > 0 {
 		return fail("config", fmt.Sprintf("the pipeline would call %s, not approved for this project, and a migration can't ask for it; keep the pipeline's hosts here and change them with save_pipeline, which asks the user", strings.Join(hosts, ", ")))
+	}
+	// Nor can it make the pipeline take websites from its data, or change
+	// the text of one that does after the turn read outside data, unless
+	// the user was asked for that text.
+	if hash := store.TextHash(src); res.DataHosts && hash != store.TextHash(cur.YAML) {
+		s, err := t.Standing(chat.DataHosts, p.ID)
+		if err != nil {
+			return err
+		}
+		if !s.Approved {
+			old, err := was()
+			if err != nil {
+				return err
+			}
+			if !old.DataHosts {
+				return fail("config", "the pipeline would open websites it finds in its data, not approved for this project, and a migration can't ask for it; keep the pipeline's URLs here and change them with save_pipeline, which asks the user")
+			}
+		}
+		switch {
+		case s.Covers(hash):
+		case !t.Trusted(): // short: the schema agent's result shows 300 characters
+			return fail("config", "the pipeline opens websites it finds in its data, so a migration can't change it once outside data was read, as it can't ask. "+
+				"Leave it as it is and use save_pipeline in a chat, which asks, or tell the user: it works after their next message if tried before any rows are read")
+		case s.Approved: // as a save without outside data
+			if _, err := t.CoverText(chat.DataHosts, p.ID, hash); err != nil {
+				return err
+			}
+		}
 	}
 	// Those the forms give it are checked after all updates (hostProblem),
 	// as the forms may change with it.

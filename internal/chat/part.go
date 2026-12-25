@@ -222,7 +222,12 @@ type Approval struct {
 	// Targets are all of them when one card asks for several, as for the
 	// hosts of a pipeline (8.8); Target is the first. The answer covers
 	// each, and each gets its own row in _jenab_approvals.
-	Targets []string         `json:"targets,omitempty"`
+	Targets []string `json:"targets,omitempty"`
+	// Text is the hash of the text that a kind such as DataHosts is asked
+	// for. Also is what else the card asks for, of another kind: the answer
+	// and its row in _jenab_approvals are for each.
+	Text    string           `json:"text,omitempty"`
+	Also    []ApprovalItem   `json:"also,omitempty"`
 	Ask     string           `json:"ask"`           // what is asked
 	Why     string           `json:"why,omitempty"` // one line from the agent
 	Risk    string           `json:"risk"`
@@ -235,12 +240,27 @@ type Approval struct {
 	// Edits are a Refresh memory batch's sections, for its card (3.5).
 	Edits []MemoryDiff `json:"edits,omitempty"`
 	// The answer, once given.
-	Answer     Grant      `json:"answer,omitempty"`
-	Note       string     `json:"note,omitempty"` // a Deny note, or the message written instead
-	By         id.Source  `json:"by,omitempty"`   // "user", or "auto" for the Auto level
+	Answer Grant  `json:"answer,omitempty"`
+	Note   string `json:"note,omitempty"` // a Deny note, or the message written instead
+	// Instead: the user wrote a message instead of an answer. Answer is
+	// GrantDeny, as the call isn't run, but it says nothing about a
+	// DataHosts item, where a Deny would stop the pipeline's runs.
+	Instead    bool       `json:"instead,omitempty"`
+	By         id.Source  `json:"by,omitempty"` // "user", or "auto" for the Auto level
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
 	// Stopped: Stop or the project's close ended the wait, without an answer.
 	Stopped bool `json:"stopped,omitempty"`
+}
+
+// DataHosts is the approval kind of a pipeline that takes websites from its
+// data (6.7). The target is the pipeline's ID.
+const DataHosts = "data_hosts"
+
+// ApprovalItem is one thing that a card asks for.
+type ApprovalItem struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Text   string `json:"text,omitempty"`
 }
 
 // AskTargets is how many targets a card's Ask names. With more it gives
@@ -256,7 +276,31 @@ func (a *Approval) Listed() []string {
 	return nil
 }
 
-// All are the targets the card asks for: Targets, or Target alone.
+// DataPipeline is the pipeline that the card asks for as DataHosts; "" when
+// it doesn't.
+func (a *Approval) DataPipeline() string {
+	for _, it := range a.Items() {
+		if it.Kind == DataHosts {
+			return it.Target
+		}
+	}
+	return ""
+}
+
+// Unanswered: the call isn't run, but the pipeline of a DataHosts item isn't
+// denied either (Instead).
+func (a *Approval) Unanswered() bool { return a.Instead && a.DataPipeline() != "" }
+
+// Items are all that the card asks for.
+func (a *Approval) Items() []ApprovalItem {
+	var out []ApprovalItem
+	for _, t := range a.All() {
+		out = append(out, ApprovalItem{Kind: a.Kind, Target: t, Text: a.Text})
+	}
+	return append(out, a.Also...)
+}
+
+// All are the targets of Kind the card asks for: Targets, or Target alone.
 func (a *Approval) All() []string {
 	if len(a.Targets) > 0 {
 		return a.Targets
@@ -435,6 +479,9 @@ func (a *Approval) validate() error {
 	}
 	if len(a.Targets) > 0 && (a.Targets[0] != a.Target || slices.Contains(a.Targets, "")) {
 		return invalid("approval %s: its targets don't start with its target, or one is empty", a.ID)
+	}
+	if slices.ContainsFunc(a.Also, func(i ApprovalItem) bool { return i.Kind == "" || i.Target == "" }) {
+		return invalid("approval %s also asks for something without a kind or target", a.ID)
 	}
 	if len(a.Options) < 2 {
 		return invalid("approval %s has %d options, needs at least 2", a.ID, len(a.Options))

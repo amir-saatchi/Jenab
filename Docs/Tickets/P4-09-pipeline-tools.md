@@ -60,7 +60,6 @@ Done on 2026-12-25; the live model runs followed the same day. Report: [P4-09-re
 Open:
 - What the live runs below showed: a missing time zone, a wrong field that isn't mentioned, invented prices (F8), and checks that are too strict.
 - The live runs on an `openai_compatible` reference model, once one is chosen.
-- A pipeline that takes a URL's host from its data asks nothing, at any approval level (6.8): [TASK-095](TASK-095-hosts-from-data.md).
 - Pipeline tokens, dry runs included, aren't on the Usage page.
 - `request_schema_change` doesn't load `pipelines` or `config-guide` yet (8.9).
 - `scenarios/skills/pipelines` is an old draft that replaces the built-in skill in `acceptance`, `role-skills` and `skill-loading`, so those sets don't test the new one.

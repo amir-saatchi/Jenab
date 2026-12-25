@@ -207,11 +207,11 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 	// compare with. The orchestrator asked for the hosts before this call
 	// (Preflight); a caller that can't ask, or an approval taken back
 	// meanwhile, ends here.
-	u, err := usesOf(ctx, env, kind, src, res)
+	u, err := usesOf(ctx, env, kind, cid, src, res)
 	if err != nil {
 		return Result{}, err
 	}
-	if len(u.ask) > 0 {
+	if u.asks() {
 		return Result{}, Errorf("Not saved: %s, not approved for this project. Save it again to ask the user.", u.calls())
 	}
 	if testBeforeWrite != nil {
@@ -241,6 +241,10 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 		}
 		return Result{}, err
 	}
+	// It is saved now, so the result says so, also when the call is stopped
+	// or the approval can't follow. A Deny given meanwhile stands.
+	ctx = context.WithoutCancel(ctx)
+	covered, coverErr := u.cover(ctx, env)
 	if t != nil {
 		r.mu.Lock()
 		delete(t.failed, key)
@@ -252,6 +256,12 @@ func (r *repairs) save(ctx context.Context, env *Env, tool string, kind store.Co
 		text = fmt.Sprintf("No change: %s is already saved like this (revision %d).", name, w.Config.Revision)
 	} else {
 		text = fmt.Sprintf("Saved %s, revision %d.", name, w.Config.Revision)
+	}
+	switch {
+	case coverErr != nil:
+		text += "\nThe approval for websites from its data couldn't be extended to this text, so the user may be asked again: " + coverErr.Error()
+	case !covered:
+		text += "\nThe user denied the websites it finds in its data meanwhile, so it doesn't run, also not on its schedule, until they allow it. Tell them so."
 	}
 	if ls := u.lines(); len(ls) > 0 {
 		text += "\n" + strings.Join(ls, "\n")
@@ -294,9 +304,17 @@ type hostUses struct {
 	forms  []string // for a pipeline, those that the forms that run it give it
 	ask    []string // of both, the ones not approved for the project
 	issues []string // PipelineUsers' lines
+
+	// For a pipeline that takes websites from its data (6.7): what needs
+	// approval, whether it isn't approved, and whether only its text
+	// changed since, in a turn that may change it without asking (cover).
+	data    chat.ApprovalItem
+	askData bool
+	changed bool
 }
 
-func usesOf(ctx context.Context, env *Env, kind store.ConfigKind, src string, res view.Result) (hostUses, error) {
+// usesOf finds them for the config src with the ID cid.
+func usesOf(ctx context.Context, env *Env, kind store.ConfigKind, cid, src string, res view.Result) (hostUses, error) {
 	u := hostUses{kind: kind, own: res.Hosts}
 	var err error
 	if kind == store.KindPipeline {
@@ -306,22 +324,55 @@ func usesOf(ctx context.Context, env *Env, kind store.ConfigKind, src string, re
 		}
 		u.forms = slices.DeleteFunc(slices.Sorted(maps.Keys(forms)), func(h string) bool { return slices.Contains(u.own, h) })
 	}
-	u.ask, err = env.Project.DB.Unapproved(ctx, "host", u.all())
+	if u.ask, err = env.Project.DB.Unapproved(ctx, "host", u.all()); err != nil || !res.DataHosts {
+		return u, err
+	}
+	u.data = chat.ApprovalItem{Kind: chat.DataHosts, Target: store.NormConfigID(cid), Text: store.TextHash(src)}
+	s, err := env.Project.DB.Standing(ctx, u.data.Kind, u.data.Target)
+	covers := s.Covers(u.data.Text)
+	u.changed = s.Approved && !covers && env.Trusted != nil && env.Trusted()
+	u.askData = !covers && !u.changed
 	return u, err
 }
+
+// cover extends the pipeline's approval to its changed text, once nothing
+// else refuses the call. No outside data came since the user's last
+// message, so the user isn't asked, now or in a later turn that has read
+// some. It reports false when the approval was taken back meanwhile.
+func (u hostUses) cover(ctx context.Context, env *Env) (bool, error) {
+	if !u.changed {
+		return true, nil
+	}
+	return env.Project.DB.CoverText(ctx, env.Source, u.data.Kind, u.data.Target, u.data.Text)
+}
+
+// asks reports whether anything isn't approved.
+func (u hostUses) asks() bool { return len(u.ask) > 0 || u.askData }
 
 func (u hostUses) all() []string { return slices.Sorted(slices.Values(slices.Concat(u.own, u.forms))) }
 
 // calls says what calls the hosts to ask for.
 func (u hostUses) calls() string {
-	hosts := strings.Join(u.ask, ", ")
 	switch {
 	case u.kind == store.KindView:
-		return "the form makes its pipeline call " + hosts
+		return "the form makes its pipeline call " + strings.Join(u.ask, ", ")
 	case u.byForms():
-		return "the pipeline, with what its forms give it, calls " + hosts
+		return "the pipeline, with what its forms give it, " + callsWhat(u.ask, u.askData)
 	}
-	return "the pipeline calls " + hosts
+	return "the pipeline " + callsWhat(u.ask, u.askData)
+}
+
+// callsWhat says that a pipeline calls hosts, and with data also websites
+// from its data.
+func callsWhat(hosts []string, data bool) string {
+	s := "calls " + strings.Join(hosts, ", ")
+	switch {
+	case data && len(hosts) == 0:
+		return "opens websites it finds in its data"
+	case data:
+		s += " and opens websites it finds in its data"
+	}
+	return s
 }
 
 // byForms reports whether a host to ask for comes from a form that runs
@@ -330,7 +381,8 @@ func (u hostUses) byForms() bool {
 	return slices.ContainsFunc(u.ask, func(h string) bool { return slices.Contains(u.forms, h) })
 }
 
-// lines tell the model the hosts.
+// lines tell the model the hosts, and that a save will ask for websites
+// from data.
 func (u hostUses) lines() []string {
 	var out []string
 	if len(u.own) > 0 {
@@ -342,6 +394,9 @@ func (u hostUses) lines() []string {
 	}
 	if len(u.forms) > 0 {
 		out = append(out, "The forms that run it make it call: "+strings.Join(u.forms, ", ")+".")
+	}
+	if u.askData {
+		out = append(out, "It opens websites it finds in its data, which isn't approved for this project: saving it in a chat asks the user.")
 	}
 	return out
 }
@@ -362,8 +417,8 @@ func newHostSave(r *repairs, kind store.ConfigKind, s Spec) Tool {
 }
 
 // Preflight asks for the hosts that aren't approved for the project yet,
-// all in one card. A save that would fail anyway asks nothing: Run gives
-// its error.
+// and for a pipeline that takes others from its data, all in one card. A
+// save that would fail anyway asks nothing: Run gives its error.
 func (t *hostSave) Preflight(ctx context.Context, call Call) (Needs, error) {
 	n := Needs{Effects: t.Spec().Effects}
 	a, err := decodeArgs[configArgs](t.schema, call.Args)
@@ -392,8 +447,8 @@ func (t *hostSave) Preflight(ctx context.Context, call Call) (Needs, error) {
 	}
 	// What runs the pipeline is checked here too: one that can't be checked
 	// fails the save, before the user is asked.
-	u, err := usesOf(ctx, env, t.kind, a.Config, res)
-	if err != nil || len(u.ask) == 0 {
+	u, err := usesOf(ctx, env, t.kind, cid, a.Config, res)
+	if err != nil || !u.asks() {
 		return n, err
 	}
 	by := "The pipeline " + cid
@@ -403,20 +458,85 @@ func (t *hostSave) Preflight(ctx context.Context, call Call) (Needs, error) {
 	case u.byForms():
 		by += ", with what its forms give it,"
 	}
-	n.Approvals = []chat.Approval{hostsApproval(by, saveRisk, u.ask)}
+	n.Approvals = []chat.Approval{u.card(by, forRuns, u.ask)}
 	return n, nil
 }
 
-// The risk lines of a card for a pipeline's hosts: at a save, for a run of
-// a saved pipeline, for a dry run, and for hosts that only the inputs of
-// one run name. The approval is the project's in each case, so those for
-// one run say that it stays.
+// callFor is the call that a card for a pipeline's hosts is for: a save or a
+// run of what is saved, a dry run, or a run for whose inputs' hosts it asks,
+// alone or with the pipeline's own.
+type callFor int
+
 const (
-	saveRisk  = "The pipeline sends requests there each time it runs, also when no one is watching. They can carry data from this project."
-	dryRisk   = "The dry run sends real requests there now. They can carry data from this project. The host stays allowed for this project afterwards."
-	mixedRisk = "The pipeline sends requests to its own hosts each time it runs, also when no one is watching, and this run to those in the inputs the agent gives it. They can carry data from this project. The hosts stay allowed for this project afterwards."
-	givenRisk = "This run sends requests there, with the inputs the agent gives it. They can carry data from this project. The host stays allowed for this project afterwards."
+	forRuns callFor = iota
+	forDry
+	forGiven
+	forMixed
 )
+
+// hostRisk is the risk line of a card for hosts alone. The approval is the
+// project's in each case, so those for one run say that it stays.
+func hostRisk(w callFor, hosts int) string {
+	const data = " They can carry data from this project."
+	stay := " The host stays allowed for this project afterwards."
+	if hosts > 1 {
+		stay = " The hosts stay allowed for this project afterwards."
+	}
+	switch w {
+	case forDry:
+		return "The dry run sends real requests there now." + data + stay
+	case forGiven:
+		return "This run sends requests there, with the inputs the agent gives it." + data + stay
+	case forMixed:
+		return "The pipeline sends requests to its own hosts each time it runs, also when no one is watching, and this run to those in the inputs the agent gives it." + data + stay
+	}
+	return "The pipeline sends requests there each time it runs, also when no one is watching." + data
+}
+
+// dataRisk is the risk line of a card for a pipeline that takes websites
+// from its data, with hosts or alone. The card shows four lines of it, so
+// it is short, and says what a Deny does. That is worded for a draft too: a
+// saved version that opens no such websites runs on.
+func dataRisk(w callFor, hosts int) string {
+	s := "Every run of the pipeline opens such websites"
+	switch {
+	case w == forDry && hosts == 0:
+		s = "This dry run opens such websites, and later runs can too"
+	case w == forDry:
+		s = "This dry run sends requests there now and opens such websites. Later runs can too"
+	case w == forGiven:
+		s = "This run sends requests there. All later runs open such websites too"
+	case w == forMixed:
+		s = "This run calls the hosts in its inputs. Every run calls the others and opens such websites"
+	case hosts > 0:
+		s = "Every run of the pipeline sends requests there and opens such websites"
+	}
+	return s + ", also when no one is watching. They can carry data from this project. Deny stops every run that opens such websites, scheduled ones too."
+}
+
+// card is the one card for hosts and, where it isn't approved, for a
+// pipeline that takes websites from its data; by names the pipeline or the
+// form.
+func (u hostUses) card(by string, w callFor, hosts []string) chat.Approval {
+	if !u.askData {
+		return hostsApproval(by, hostRisk(w, len(hosts)), hosts)
+	}
+	name, risk := "the pipeline "+u.data.Target, dataRisk(w, len(hosts))
+	details := "It reads their addresses while it runs, for example in a search result, a feed, a table or its inputs. You aren't asked about each website it finds, now or later. If you deny it, " +
+		name + " doesn't run while it opens such websites, also not on its schedule, until you allow it."
+	if len(hosts) == 0 {
+		a := HostApproval(u.data.Target, by)
+		a.Kind, a.Text = u.data.Kind, u.data.Text
+		a.Ask = "The pipeline " + u.data.Target + " opens websites it finds in its data. Allow it?"
+		a.Risk, a.Details = risk, details
+		return a
+	}
+	a := hostsApproval(by, risk, hosts)
+	a.Also = []chat.ApprovalItem{u.data}
+	a.Ask = strings.TrimSuffix(a.Ask, "?") + ", and to the websites that " + name + " finds in its data?"
+	a.Details += "\nThe pipeline also opens websites it finds in its data. " + details
+	return a
+}
 
 // hostsApproval is the one card for the new hosts of a pipeline, or of a
 // form for its pipeline (6.7, 8.8); by names it, and risk says when the
@@ -501,11 +621,11 @@ func CheckConfig(ctx context.Context, env *Env, kind store.ConfigKind, src strin
 	if !res.OK() {
 		return cid, typ, title, &Error{Msg: "Not saved: " + strings.TrimRight(res.String(), "\n")}
 	}
-	u, err := usesOf(ctx, env, kind, src, res)
+	u, err := usesOf(ctx, env, kind, cid, src, res)
 	if err != nil {
 		return "", "", "", err
 	}
-	if len(u.ask) > 0 {
+	if u.asks() {
 		return cid, typ, title, Errorf("Not saved: %s, not approved for this project, which only a chat in Jenab can ask for. Leave the address out, or tell the user to have it saved in a chat there.", u.calls())
 	}
 	return cid, typ, title, nil
@@ -646,7 +766,7 @@ func runValidate(ctx context.Context, env *Env, a validateArgs) (Result, error) 
 	// it, as save_pipeline checks them.
 	u := hostUses{kind: kind, own: res.Hosts}
 	if res.OK() {
-		if u, err = usesOf(ctx, env, kind, a.Config, res); err != nil {
+		if u, err = usesOf(ctx, env, kind, yamlID(a.Config), a.Config, res); err != nil {
 			return Result{}, err
 		}
 	}

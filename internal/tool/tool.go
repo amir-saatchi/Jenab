@@ -244,6 +244,9 @@ type Env struct {
 	// answered, by the user or the level, with Answer GrantOnce when the
 	// level doesn't ask. The agent sets it.
 	Approve func(ctx context.Context, a chat.Approval) (chat.Approval, error)
+	// Trusted reports whether the turn has read no data from outside since
+	// the user's last message (8.8). The agent sets it; nil counts as no.
+	Trusted func() bool
 	// Progress shows what the call is doing in the chat's status and the
 	// project's activity, such as a long migration (7.5); "" clears it.
 	// The agent sets it; nil shows nothing.

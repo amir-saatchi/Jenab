@@ -38,6 +38,16 @@ func (ct *configTurn) approveHosts(t *testing.T, g chat.Grant, hosts ...string) 
 	}
 }
 
+// approveData records the user's answer g for the pipeline pid with the
+// text src, which takes websites from its data.
+func (ct *configTurn) approveData(t *testing.T, g chat.Grant, pid, src string) {
+	t.Helper()
+	if err := ct.env.Project.DB.RecordApproval(context.Background(), store.Approval{ID: id.Approval(id.New()), Kind: chat.DataHosts,
+		Target: pid, Text: store.TextHash(src), Answer: g, Source: id.SourceUser}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // hostsYAML is a pipeline that reads the feeds at urls.
 func hostsYAML(urls ...string) string {
 	return "version: 1\nid: feeds\ntrigger: { manual: true }\nsteps:\n  - { id: news, use: feed.read, with: { urls: [\"" +
@@ -50,6 +60,7 @@ func TestSavePipelineAsksForHosts(t *testing.T) {
 	ct := newConfigTurn(t)
 	src := hostsYAML("https://News.example.com/a", "https://news.example.com/b", "http://markets.example.org/feed.xml", "https://${{ inputs.host }}/feed")
 	src = strings.Replace(src, "steps:\n", "inputs:\n  host: { type: string, default: x }\nsteps:\n", 1)
+	ct.approveData(t, chat.GrantAlways, "feeds", src)
 	n := ct.needsOf(t, "save_pipeline", cfg(src))
 	if len(n.Approvals) != 1 || n.Private != "" || n.Effects != WritesDB {
 		t.Fatalf("needs %+v", n)
@@ -123,13 +134,13 @@ func TestHostsApprovalNamesAll(t *testing.T) {
 	for i := range chat.AskTargets {
 		hosts = append(hosts, fmt.Sprintf("h%d.example", i))
 	}
-	a := hostsApproval("The pipeline p", saveRisk, hosts)
+	a := hostsApproval("The pipeline p", hostRisk(forRuns, len(hosts)), hosts)
 	contains(t, a.Ask, hosts...)
 	if a.Listed() != nil {
 		t.Errorf("lists %q, which it names", a.Listed())
 	}
 	hosts = append(hosts, "h8.example")
-	a = hostsApproval("The pipeline p", saveRisk, hosts)
+	a = hostsApproval("The pipeline p", hostRisk(forRuns, len(hosts)), hosts)
 	if a.Ask != "Allow requests to 9 hosts for this project?" || !slices.Equal(a.Listed(), hosts) {
 		t.Errorf("ask %q, lists %q", a.Ask, a.Listed())
 	}
@@ -220,6 +231,7 @@ func feedForm(def string) string {
 // pipeline's own, at the form's save (6.7).
 func TestSaveFormAsksForHosts(t *testing.T) {
 	ct := newConfigTurn(t)
+	ct.approveData(t, chat.GrantAlways, "feeds", formPipeline("${{ inputs.feed }}"))
 	ct.ok(t, "save_pipeline", cfg(formPipeline("${{ inputs.feed }}")))
 	src := feedForm("https://news.example.com/a")
 	n := ct.needsOf(t, "save_view", cfg(src))
@@ -288,6 +300,7 @@ func TestSavePipelineAsksForItsForms(t *testing.T) {
 	ct.ok(t, "save_view", cfg(form))
 
 	src := formPipeline("${{ inputs.feed }}")
+	ct.approveData(t, chat.GrantAlways, "feeds", src)
 	n := ct.needsOf(t, "save_pipeline", cfg(src))
 	if len(n.Approvals) != 1 || n.Approvals[0].Target != "news.example.com" || n.Approvals[0].Details != "The pipeline feeds, with what its forms give it, needs news.example.com" {
 		t.Fatalf("needs %+v", n)

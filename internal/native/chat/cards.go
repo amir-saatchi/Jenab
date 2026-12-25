@@ -40,10 +40,10 @@ func (s *Screen) approvalCard(c *kit.Context, t *state.Thread, msg id.Message, i
 	if a.Answer != "" || a.Stopped || !live {
 		icon, tone := kit.IconCheck, kit.Green
 		switch {
+		case a.Answer == "" || a.Unanswered():
+			icon, tone = kit.IconCircleSlash, kit.Neutral
 		case a.Answer == jc.GrantDeny:
 			icon, tone = kit.IconX, kit.Red
-		case a.Answer == "":
-			icon, tone = kit.IconCircleSlash, kit.Neutral
 		}
 		record := func() {
 			kit.Record(c, icon, tone, func() {

@@ -62,6 +62,8 @@ func TestRecordText(t *testing.T) {
 		{chat.Approval{Answer: chat.GrantOnce, By: "auto"}, "10:14", "Approved by the Auto level 10:14"},
 		{chat.Approval{Answer: chat.GrantOnce}, "", "Approved"},
 		{chat.Approval{Stopped: true}, "", "Stopped without an answer"},
+		{chat.Approval{Kind: chat.DataHosts, Target: "news", Answer: chat.GrantDeny, Note: "which sites?", Instead: true}, "10:14", "Not run, you wrote a message instead 10:14"},
+		{chat.Approval{Kind: "host", Target: "a.example", Answer: chat.GrantDeny, Note: "which sites?", Instead: true}, "10:14", "Denied 10:14 · “which sites?”"},
 	}
 	for _, c := range cases {
 		if got := RecordText(c.a, c.at); got != c.want {
@@ -74,11 +76,15 @@ func TestRecordText(t *testing.T) {
 }
 
 func TestCardKind(t *testing.T) {
+	data := []chat.ApprovalItem{{Kind: chat.DataHosts, Target: "news"}}
 	cases := []struct {
 		a    chat.Approval
 		want string
 	}{
 		{chat.Approval{Kind: "host"}, "New host"},
+		{chat.Approval{Kind: chat.DataHosts}, "Websites from data"},
+		{chat.Approval{Kind: "host", Target: "a.example", Also: data}, "New host and websites from data"},
+		{chat.Approval{Kind: "host", Target: "a.example", Targets: []string{"a.example", "b.example"}, Also: data}, "New hosts and websites from data"},
 		{chat.Approval{Kind: "memory", Target: "refresh:c1"}, "Refresh memory"},
 		{chat.Approval{Kind: "new_kind"}, "new_kind"},
 	}

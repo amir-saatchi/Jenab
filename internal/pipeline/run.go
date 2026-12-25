@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/amir-saatchi/jenab/internal/chat"
 	"github.com/amir-saatchi/jenab/internal/expr"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
@@ -330,6 +331,23 @@ func (ru *run) execute() {
 		}
 		ru.recordOnce(status, msg)
 		return
+	}
+	// So does a pipeline that takes websites from its data, unless no one
+	// was ever asked: it was saved before the app asked for that.
+	if res.DataHosts {
+		a, asked, err := db.LatestApproval(ru.ctx, chat.DataHosts, store.NormConfigID(ru.pl.ID))
+		if err != nil || asked && a.Answer != chat.GrantAlways {
+			status, msg := store.RunFailed, "the pipeline opens websites it finds in its data, and the user denied that. "+
+				"To allow it, save or run it in a chat, which asks"
+			switch {
+			case ru.ctx.Err() != nil:
+				status, msg = ru.endOf(context.Cause(ru.ctx))
+			case err != nil:
+				msg = "the pipeline's approval can't be checked: " + err.Error()
+			}
+			ru.recordOnce(status, msg)
+			return
+		}
 	}
 	rec, done := ru.record()
 	err = db.StartRun(rec, ru.row(store.RunRunning, "", time.Time{}))

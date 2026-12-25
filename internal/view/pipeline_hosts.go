@@ -80,6 +80,60 @@ func (c *StepCheck) hostExprs(rel, s string) {
 	}
 }
 
+// knownHost reports whether the pipeline writes out every host that the URL
+// s can have, in the expression s starts with or in the step's for_each
+// list. It knows these plain cases; any other host counts as one from data.
+func (c *StepCheck) knownHost(s string) bool {
+	pieces, _ := expr.Literals(s)
+	starts, ok := expr.Starts(s)
+	if !ok || pieces[0] != "" {
+		return false
+	}
+	const more = "${{ x }}"
+	rest := strings.Join(pieces[1:], more)
+	for _, st := range starts {
+		texts, after := []string{st.Text}, rest
+		if st.Item {
+			if texts, ok = c.itemTexts(st.Field); !ok {
+				return false
+			}
+		}
+		if st.Goes {
+			after = more + rest
+		}
+		for _, t := range texts {
+			h, err := HostOf(t)
+			if err != nil || h == "" {
+				return false
+			}
+			if whole, err := HostOf(t + after); err != nil || whole != h {
+				return false // what follows changes the host
+			}
+			c.r.hosts[h] = true
+		}
+	}
+	return true
+}
+
+// itemTexts are the texts that item, or its field, is in the step's
+// for_each, or false when that isn't a list with a text in each place.
+func (c *StepCheck) itemTexts(field string) ([]string, bool) {
+	if c.Step == nil {
+		return nil, false
+	}
+	list, ok := c.Step.ForEach.([]any)
+	out := make([]string, len(list))
+	for i := 0; ok && i < len(list); i++ {
+		v := list[i]
+		if field != "" {
+			m, _ := v.(map[string]any)
+			v = m[field]
+		}
+		out[i], ok = v.(string)
+	}
+	return out, ok
+}
+
 // writtenHost says what is wrong with t in the expression of
 // https://${{ … }}: it writes out the host or a part of it. "" is nothing.
 func writtenHost(t expr.Text) string {

@@ -215,7 +215,7 @@ func writeMessage(b *strings.Builder, m chat.Message) {
 		case chat.PartApproval:
 			a := p.Approval
 			ans := "not answered"
-			if o, ok := a.Option(a.Answer); ok && a.Answer != "" {
+			if o, ok := a.Option(a.Answer); ok && a.Answer != "" && !a.Unanswered() {
 				ans = o.Label
 			}
 			fmt.Fprintf(b, "[approval %s: %s — %s]", a.Kind, a.Ask, ans)

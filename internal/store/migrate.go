@@ -205,6 +205,11 @@ type MigrateOptions struct {
 	// another migration ran while the card waited, is refused with
 	// ErrNeedsApproval.
 	Planned *MigrationReport
+	// Trusted: no outside data reached the turn that wrote the migration
+	// since the user's last message (8.8). Without it, an update can't
+	// change the text of a pipeline that takes websites from its data to
+	// one the user wasn't asked for (6.7).
+	Trusted bool
 	// Long, if set, is called before a long migration or try runs, with
 	// its estimate, such as to show it in the chat's status (SPEC 7.5).
 	Long func(Estimate)
@@ -1357,7 +1362,7 @@ func (p *ProjectDB) Migrate(ctx context.Context, src id.Source, m Migration, o M
 		o.Long(rep.Estimate)
 	}
 	if o.Try && long {
-		return p.tryOnCopy(ctx, src, steps, m, rep)
+		return p.tryOnCopy(ctx, src, steps, m, rep, o.Trusted)
 	}
 	if !o.Try {
 		var snap int64
@@ -1382,7 +1387,7 @@ func (p *ProjectDB) Migrate(ctx context.Context, src id.Source, m Migration, o M
 				return rep, err
 			}
 		}
-		r, err := p.migrateOn(ctx, c, src, steps, m, rep, !o.Try, &basis)
+		r, err := p.migrateOn(ctx, c, src, steps, m, rep, !o.Try, o.Trusted, &basis)
 		if err == nil && !o.Try {
 			// On the writer, right after the commit, as SaveConfig sends
 			// its change (P3-01).
@@ -1565,7 +1570,7 @@ func listAgentTables(ctx context.Context, tx *sql.Tx) ([]string, error) {
 // tryOnCopy runs a long try on a VACUUM INTO copy in tmp/, on its own
 // connection, so it doesn't hold the writer (SPEC 7.5). The copy is
 // deleted afterwards.
-func (p *ProjectDB) tryOnCopy(ctx context.Context, src id.Source, steps []*step, m Migration, rep MigrationReport) (MigrationReport, error) {
+func (p *ProjectDB) tryOnCopy(ctx context.Context, src id.Source, steps []*step, m Migration, rep MigrationReport, trusted bool) (MigrationReport, error) {
 	tmp := filepath.Join(filepath.Dir(p.path), "tmp")
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
 		return rep, fmt.Errorf("store: %w", err)
@@ -1589,7 +1594,7 @@ func (p *ProjectDB) tryOnCopy(ctx context.Context, src id.Source, steps []*step,
 		return rep, err
 	}
 	defer c.Close()
-	return p.migrateOn(ctx, c, src, steps, m, rep, false, nil)
+	return p.migrateOn(ctx, c, src, steps, m, rep, false, trusted, nil)
 }
 
 // errTried rolls back a try.
@@ -1600,7 +1605,7 @@ var errTried = errors.New("store: migration tried")
 // rolls it back after the checks. planned is what the plan was made on;
 // nil for a copy, which doesn't change under it.
 func (p *ProjectDB) migrateOn(ctx context.Context, c *sql.Conn, src id.Source, steps []*step, m Migration, rep MigrationReport,
-	commit bool, planned *planBasis) (MigrationReport, error) {
+	commit, trusted bool, planned *planBasis) (MigrationReport, error) {
 	if _, err := c.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
 		return rep, err
 	}
@@ -1616,7 +1621,7 @@ func (p *ProjectDB) migrateOn(ctx context.Context, c *sql.Conn, src id.Source, s
 				return struct{}{}, err
 			}
 		}
-		r := &run{ctx: ctx, c: c, tx: tx, src: src, rep: &out, marks: map[string]bool{}, written: map[string]bool{}, made: map[string]bool{}}
+		r := &run{ctx: ctx, c: c, tx: tx, src: src, rep: &out, marks: map[string]bool{}, written: map[string]bool{}, made: map[string]bool{}, trusted: trusted}
 		err := r.all(src, steps, m, p.dependentKinds())
 		outside = outside || r.outside
 		if err != nil {
@@ -1658,6 +1663,7 @@ type run struct {
 	written map[string]bool   // tables data steps wrote, by name
 	made    map[string]bool   // tables create_table and rebuilds made, by name
 	touched map[string]string // tables the steps named, by lower-case name: the last step's path, for match keys
+	trusted bool              // MigrateOptions.Trusted
 	outside bool              // a step's SQL read a marked table (see outside.go)
 }
 
@@ -1717,7 +1723,7 @@ func (r *run) all(src id.Source, steps []*step, m Migration, kinds map[string]De
 	// The migration's change ID comes first, so what its dependents
 	// save has the source migration:<id> (SPEC 2.6).
 	cid := id.Change(id.New())
-	dt := &DependentTx{ctx: r.ctx, c: r.c, tx: r.tx, src: id.SourceOf("migration", string(cid))}
+	dt := &DependentTx{ctx: r.ctx, c: r.c, tx: r.tx, src: id.SourceOf("migration", string(cid)), trusted: r.trusted}
 	// Only the configs that use a table the steps change are checked, and
 	// the updated ones: with hundreds of views, checking all of them
 	// twice would hold the writer for long.

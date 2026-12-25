@@ -20,8 +20,8 @@ import (
 const beforeOutside = 11
 
 // reopenOld makes the project at dir a file of the format before the marks,
-// as the app then wrote it, and opens it again. The later steps only add
-// tables, so without those it is one.
+// as the app then wrote it, and opens it again. Without what the later
+// steps add it is one.
 func reopenOld(t *testing.T, p *ProjectDB, dir string) *ProjectDB {
 	t.Helper()
 	ctx := context.Background()
@@ -33,6 +33,7 @@ func reopenOld(t *testing.T, p *ProjectDB, dir string) *ProjectDB {
 		t.Fatal(err)
 	}
 	for _, q := range []string{"DROP TABLE " + sqlworker.OutsideTable, "DROP TABLE " + sqlworker.OutsideCheck,
+		"ALTER TABLE _jenab_approvals DROP COLUMN text",
 		fmt.Sprintf("PRAGMA user_version = %d", beforeOutside)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)

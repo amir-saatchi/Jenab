@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -158,6 +159,74 @@ func TestMigrationBringsNoHost(t *testing.T) {
 	}
 }
 
+// Nor can it make a pipeline take websites from its data, unless the user
+// allowed that before. One that does so already can change, but once
+// outside data was read only to a text the user was asked for (6.7).
+func TestMigrationBringsNoDataHosts(t *testing.T) {
+	ctx := context.Background()
+	fetch := func(url string) string {
+		return strings.Replace(pl("  u: { type: string }\n", "  - { id: g, use: http.get, with: { url: \""+url+"\" } }\n"), "id: p\n", "id: fetch\n", 1)
+	}
+	const open, fixed = "${{ inputs.u }}", "https://b.example/${{ inputs.u }}"
+	const starts, changes = "would open websites it finds in its data, not approved", "a migration can't change it once outside data was read"
+	always, denied := []chat.Grant{chat.GrantAlways}, []chat.Grant{chat.GrantAlways, chat.GrantDeny}
+	for _, c := range []struct {
+		name, from, to string
+		answers        []chat.Grant
+		// What is wrong in a turn that read no outside data, and in one that
+		// did, which a caller that says nothing counts as.
+		trusted, outside string
+	}{
+		{"never asked", fixed, open, nil, starts, starts},
+		{"denied", fixed, open, denied, starts, starts},
+		{"approved", fixed, open, always, "", changes},
+		{"approved, changed", open, open + "?x=1", always, "", changes},
+		{"approved, the same text", open, open, always, "", ""},
+		{"from before the rule", open, open + "?x=1", nil, "", changes},
+		{"from before the rule, the same text", open, open, nil, "", ""},
+		{"had them, denied", open, open + "?x=1", denied, "", changes},
+		{"stops", open, fixed, nil, "", ""},
+	} {
+		for _, trusted := range []bool{true, false} {
+			for _, try := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, trusted %v, try %v", c.name, trusted, try), func(t *testing.T) {
+					p := pipelineProject(t)
+					save(t, p, store.KindPipeline, "fetch", "", fetch(c.from))
+					answer(t, p, "b.example", chat.GrantAlways)
+					for _, g := range c.answers {
+						answerFor(t, p, chat.DataHosts, "fetch", g)
+					}
+					_, err := p.Migrate(ctx, id.SourceOf("message", "m1"), migration(renameReason, update(DependentPipeline, "daily_btc", renamed(dailyBTC)), update(DependentPipeline, "fetch", fetch(c.to))),
+						store.MigrateOptions{Try: try, Trusted: trusted})
+					want, rev := c.outside, 1
+					if trusted {
+						want = c.trusted
+					}
+					if want == "" && !try {
+						rev = 2
+					}
+					if want == "" && err != nil {
+						t.Error(err)
+					}
+					if want != "" {
+						if ps := problems(t, err); len(ps) != 1 || !strings.HasPrefix(ps[0], "updates[1].config: the pipeline ") || !strings.Contains(ps[0], want) || !strings.Contains(ps[0], "save_pipeline") {
+							t.Errorf("problems %q", ps)
+						}
+					}
+					if got := pipelineConfig(t, p, "fetch"); got.Revision != rev {
+						t.Errorf("revision %d, want %d", got.Revision, rev)
+					}
+					// The approval holds for the new text, as after a save.
+					s, err := p.Standing(ctx, chat.DataHosts, "fetch")
+					if covers := s.Covers(store.TextHash(fetch(c.to))); err != nil || covers != (s.Approved && rev == 2 && c.to == open+"?x=1" || c.name == "approved" && rev == 2) {
+						t.Errorf("covered %v, %v", covers, err)
+					}
+				})
+			}
+		}
+	}
+}
+
 // Nor can a migration bring one in through a form that runs a pipeline: the
 // form keeps the hosts it has, also when an approval was taken back.
 func TestMigrationBringsNoFormHost(t *testing.T) {
@@ -185,6 +254,8 @@ func TestMigrationBringsNoFormHost(t *testing.T) {
 		answer(t, p, "b.example", chat.GrantAlways)
 		answer(t, p, "a.example", chat.GrantAlways)
 		answer(t, p, "a.example", chat.GrantDeny)
+		answerFor(t, p, chat.DataHosts, "fetch", chat.GrantAlways)
+		answerFor(t, p, chat.DataHosts, "other", chat.GrantAlways)
 		return p
 	}
 	btc := update(DependentPipeline, "daily_btc", renamed(dailyBTC))
@@ -229,7 +300,7 @@ func TestMigrationBringsNoFormHost(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := start(t, c.url)
-			_, err := p.Migrate(ctx, src, migration(renameReason, append([]store.DependentUpdate{btc}, c.updates...)...), store.MigrateOptions{})
+			_, err := p.Migrate(ctx, src, migration(renameReason, append([]store.DependentUpdate{btc}, c.updates...)...), store.MigrateOptions{Trusted: true})
 			got, cerr := p.Config(ctx, store.KindView, "run_it")
 			if cerr != nil {
 				t.Fatal(cerr)
@@ -275,7 +346,8 @@ func TestMigrationOfPipelineAlone(t *testing.T) {
 			save(t, p, store.KindView, f, "form", "version: 1\nid: "+f+"\ntitle: Run\ntype: form\nfields:\n  - { field: u, control: text, default: \"https://a.example/\" }\nsubmit: { action: run_pipeline, pipeline: fetch }\n")
 		}
 		answer(t, p, "b.example", chat.GrantAlways)
-		_, err := p.Migrate(ctx, id.SourceOf("message", "m1"), migration(renameReason, update(DependentPipeline, "daily_btc", renamed(dailyBTC)), update(DependentPipeline, "fetch", fetch(c.to))), store.MigrateOptions{})
+		answerFor(t, p, chat.DataHosts, "fetch", chat.GrantAlways)
+		_, err := p.Migrate(ctx, id.SourceOf("message", "m1"), migration(renameReason, update(DependentPipeline, "daily_btc", renamed(dailyBTC)), update(DependentPipeline, "fetch", fetch(c.to))), store.MigrateOptions{Trusted: true})
 		if c.want == "" {
 			if err != nil {
 				t.Errorf("%s: %v", c.name, err)
@@ -304,7 +376,7 @@ func TestMigrationKeepsAPipelinesHost(t *testing.T) {
 	save(t, p, store.KindView, "run_v", "form", form("run_v", "v", "a.example"))
 	answer(t, p, "b.example", chat.GrantAlways)
 	if _, err := p.Migrate(ctx, id.SourceOf("message", "m1"), migration(renameReason, update(DependentPipeline, "daily_btc", renamed(dailyBTC)),
-		update(DependentForm, "run_u", form("run_u", "u", "b.example")), update(DependentPipeline, "fetch", fetch("https://${{ inputs.v }}/"))), store.MigrateOptions{}); err != nil {
+		update(DependentForm, "run_u", form("run_u", "u", "b.example")), update(DependentPipeline, "fetch", fetch("https://${{ inputs.v }}/"))), store.MigrateOptions{Trusted: true}); err != nil {
 		t.Error(err)
 	}
 }
@@ -318,7 +390,12 @@ func save(t *testing.T, p *store.ProjectDB, kind store.ConfigKind, cid, typ, yam
 
 func answer(t *testing.T, p *store.ProjectDB, host string, g chat.Grant) {
 	t.Helper()
-	if err := p.RecordApproval(context.Background(), store.Approval{ID: id.Approval(host + " " + string(g)), Kind: "host", Target: host, Answer: g, Source: id.SourceUser}); err != nil {
+	answerFor(t, p, "host", host, g)
+}
+
+func answerFor(t *testing.T, p *store.ProjectDB, kind, target string, g chat.Grant) {
+	t.Helper()
+	if err := p.RecordApproval(context.Background(), store.Approval{ID: id.Approval(kind + " " + target + " " + string(g)), Kind: kind, Target: target, Answer: g, Source: id.SourceUser}); err != nil {
 		t.Fatal(err)
 	}
 }

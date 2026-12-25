@@ -77,7 +77,7 @@ func TestOldTables(t *testing.T) {
 		}
 		// The file as the app before TASK-093 left it.
 		if _, err := store.Do(ctx, p.DB.DB, limit.Interactive, func(tx *sql.Tx) (struct{}, error) {
-			for _, q := range []string{"DROP TABLE " + sqlworker.OutsideTable, "DROP TABLE " + sqlworker.OutsideCheck, "PRAGMA user_version = 11"} {
+			for _, q := range []string{"DROP TABLE " + sqlworker.OutsideTable, "DROP TABLE " + sqlworker.OutsideCheck, "ALTER TABLE _jenab_approvals DROP COLUMN text", "PRAGMA user_version = 11"} {
 				if _, err := tx.Exec(q); err != nil {
 					return struct{}{}, err
 				}

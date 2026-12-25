@@ -232,6 +232,7 @@ func TestDryRunToolInputHosts(t *testing.T) {
 	rt := newRunTurn(t)
 	open := strings.NewReplacer("steps:\n", "inputs:\n  site: { type: string, default: x }\nsteps:\n",
 		"https://api.example.com/btc", "https://${{ inputs.site }}/btc").Replace(pipelineYAML)
+	rt.approveData(t, chat.GrantAlways, "daily_btc", open)
 	in := map[string]any{"site": "Other.example.org"}
 	n := rt.needsOf(t, "dry_run", dry(open, in))
 	if len(n.Approvals) != 1 || n.Approvals[0].Target != "other.example.org" || !strings.Contains(n.Approvals[0].Details, "inputs of this run") {
@@ -262,7 +263,22 @@ steps:
 		t.Fatalf("asks %+v", n.Approvals)
 	}
 	contains(t, n.Approvals[0].Ask, "api.example.com", "other.example.org")
-	contains(t, n.Approvals[0].Risk, "each time it runs", "inputs the agent gives", "stay allowed for this project")
+	contains(t, n.Approvals[0].Risk, "This run calls the hosts in its inputs. Every run calls the others")
+	// With the pipeline's own host approved, the card is for the inputs'
+	// alone, also when it asks for websites from data too.
+	rt.approveHosts(t, chat.GrantAlways, "api.example.com")
+	for _, approved := range []bool{false, true} {
+		if approved {
+			rt.approveData(t, chat.GrantAlways, "two", both)
+		}
+		n := rt.needsOf(t, "run_pipeline", runArgs("two", map[string]any{"site": "other.example.org"}))
+		if len(n.Approvals) != 1 || n.Approvals[0].Target != "other.example.org" || !strings.HasPrefix(n.Approvals[0].Risk, "This run sends requests there") {
+			t.Errorf("approved %v: asks %+v", approved, n.Approvals)
+		}
+	}
+	rt.approveHosts(t, chat.GrantDeny, "api.example.com")
+	n = rt.needsOf(t, "run_pipeline", runArgs("two", map[string]any{"site": "other.example.org"}))
+	contains(t, n.Approvals[0].Risk, "each time it runs", "inputs the agent gives", "The hosts stay allowed for this project")
 	if strings.Contains(n.Approvals[0].Ask, "node.js") {
 		t.Errorf("asks for a word of the topic: %s", n.Approvals[0].Ask)
 	}
@@ -435,6 +451,7 @@ func TestRunPipelineToolHosts(t *testing.T) {
 
 	open := strings.NewReplacer("steps:\n", "inputs:\n  site: { type: string, default: x }\nsteps:\n",
 		"https://api.example.com/btc", "https://${{ inputs.site }}/btc").Replace(pipelineYAML)
+	rt.approveData(t, chat.GrantAlways, "daily_btc", open)
 	rt.ok(t, "save_pipeline", cfg(open))
 	n = rt.needsOf(t, "run_pipeline", runArgs("daily_btc", map[string]any{"site": "other.example.org"}))
 	if len(n.Approvals) != 1 || n.Approvals[0].Target != "other.example.org" || !strings.Contains(n.Approvals[0].Risk, "This run") || !strings.Contains(n.Approvals[0].Risk, "stays allowed") {
@@ -443,6 +460,7 @@ func TestRunPipelineToolHosts(t *testing.T) {
 	// Through a for_each the host is data to the run, which asks nobody.
 	each := strings.NewReplacer("steps:\n", "inputs:\n  site: { type: string, default: x }\nsteps:\n", "use: http.get,", "use: http.get, for_each: \"${{ [inputs.site] }}\",",
 		"https://api.example.com/btc", "https://${{ item }}/btc", "${{ steps.price.json.close }}", "1").Replace(pipelineYAML)
+	rt.approveData(t, chat.GrantAlways, "daily_btc", each)
 	rt.ok(t, "save_pipeline", cfg(each))
 	in := map[string]any{"site": "other.example.org"}
 	if n = rt.needsOf(t, "run_pipeline", runArgs("daily_btc", in)); len(n.Approvals) != 1 || n.Approvals[0].Target != "other.example.org" {

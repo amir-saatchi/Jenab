@@ -19,6 +19,7 @@ func TestNotificationsFormatStep(t *testing.T) {
 	mustExec(t, p.DB, `CREATE TABLE coins (id TEXT PRIMARY KEY, price REAL)`)
 	mustExec(t, p.DB, `INSERT INTO coins VALUES ('btc', 1.5), ('eth', 2)`)
 	mustExec(t, p.DB, `DROP TABLE _jenab_notifications`)
+	mustExec(t, p.DB, `ALTER TABLE _jenab_approvals DROP COLUMN text`)
 	mustExec(t, p.DB, `PRAGMA user_version = 10`)
 	p.Close(ctx)
 	p, err := OpenProject(ctx, dir)

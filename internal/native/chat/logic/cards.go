@@ -17,6 +17,7 @@ func CardKey(message string, index int) string {
 
 var cardKinds = map[string]string{
 	"host":           "New host",
+	chat.DataHosts:   "Websites from data",
 	"migration":      "Schema change",
 	"schema":         "Schema change",
 	"starlark":       "Script",
@@ -37,6 +38,12 @@ var cardKinds = map[string]string{
 func CardKind(a chat.Approval) string {
 	if strings.HasPrefix(a.Target, "refresh:") {
 		return "Refresh memory"
+	}
+	if a.Kind == "host" && a.DataPipeline() != "" {
+		if len(a.All()) > 1 {
+			return "New hosts and websites from data"
+		}
+		return "New host and websites from data"
 	}
 	if k, ok := cardKinds[a.Kind]; ok {
 		return k
@@ -69,6 +76,8 @@ func CardTime(t *time.Time, clock func(time.Time) string) string {
 func RecordText(a chat.Approval, at string) string {
 	var result string
 	switch {
+	case a.Unanswered():
+		result = "Not run, you wrote a message instead " + at
 	case a.Answer == chat.GrantDeny && a.Note != "":
 		result = fmt.Sprintf("Denied %s · “%s”", at, a.Note)
 	case a.Answer == chat.GrantDeny:

@@ -540,3 +540,68 @@ func TestAnApprovalCardListsManyHosts(t *testing.T) {
 		}
 	})
 }
+
+// longestRisk is the longest risk line of a card for websites from data
+// (tool.dataRisk).
+const longestRisk = "This run calls the hosts in its inputs. Every run calls the others and opens such websites, also when no one is watching. They can carry data from this project. Deny stops every run that opens such websites, scheduled ones too."
+
+// The whole risk line of a card for websites from data shows in a narrow
+// window, as its end says what Deny does.
+func TestADataCardShowsWhatDenyDoes(t *testing.T) {
+	ap := jc.Approval{ID: "ap1", Kind: "host", Target: "a.example", Targets: []string{"a.example", "b.example"}, Also: []jc.ApprovalItem{{Kind: jc.DataHosts, Target: "links"}},
+		Ask:  "Allow requests to a.example and b.example for this project, and to the websites that the pipeline links finds in its data?",
+		Risk: longestRisk, Options: []jc.ApprovalOption{{Label: "Allow for this project", Grant: jc.GrantAlways}, {Label: "Deny", Grant: jc.GrantDeny}}}
+	both(t, func(t *testing.T, dark bool) {
+		waiting := answer(1, jc.Part{Kind: jc.PartApproval, Approval: &ap})
+		waiting.ID = "card1"
+		x := open(t, dark, statetest.Text(1, jc.RoleUser, "Read the links"), waiting)
+		x.status(jc.Status{State: jc.StateWaiting, Waiting: &jc.Waiting{Message: "card1", Index: 0, Kind: jc.PartApproval, Text: ap.Ask}})
+		for _, w := range []int{1100, 520, 420} {
+			x.tt.SetSize(w, 900)
+			x.draw()
+			shows(t, x.tt, ap.Ask, longestRisk)
+			shot(t, x, fmt.Sprintf("data-card-%d", w))
+			got, _ := x.tt.Find(longestRisk)
+			whole, err := kit.NewTester(func(c *kit.Context) {
+				kit.Column(c).Width(got.W).Children(func() { kit.Muted(c, longestRisk).MaxLines(20) })
+			}, w, 900, dark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole.Frame()
+			// Half a line of slack, as the heights are rounded differently.
+			if want, ok := whole.Find(longestRisk); !ok || got.H < want.H-8 {
+				t.Errorf("%d wide, the risk is %+v, and in full %+v", w, got, want)
+			}
+		}
+	})
+}
+
+// A data card closed by a message isn't shown as denied: no red in its
+// record.
+func TestADataCardClosedByAMessage(t *testing.T) {
+	at := time.Date(2026, 11, 16, 10, 14, 0, 0, time.UTC)
+	both(t, func(t *testing.T, dark bool) {
+		for _, instead := range []bool{false, true} {
+			ap := jc.Approval{ID: "ap1", Kind: jc.DataHosts, Target: "links", Ask: "Allow it?", Answer: jc.GrantDeny, Note: "which sites?", Instead: instead, By: id.SourceUser, AnsweredAt: &at}
+			x := open(t, dark, statetest.Text(1, jc.RoleUser, "Read the links"), answer(1, jc.Part{Kind: jc.PartApproval, Approval: &ap}))
+			x.tt.SetSize(1100, 900)
+			x.draw()
+			r, ok := x.tt.Find("Allow it? ·")
+			if !ok {
+				t.Fatalf("no record in %q", x.tt.Texts())
+			}
+			img, red := x.tt.Image(), 0
+			for px := int(r.X) - 26; px < int(r.X); px++ {
+				for py := int(r.Y); py < int(r.Y+r.H); py++ {
+					if c := img.RGBAAt(px, py); int(c.R) > int(c.G)+60 && int(c.R) > int(c.B)+60 {
+						red++
+					}
+				}
+			}
+			if (red > 0) == instead {
+				t.Errorf("instead %v: %d red pixels in the icon", instead, red)
+			}
+		}
+	})
+}

@@ -191,6 +191,8 @@ func (m *md) toolLine(c *chat.ToolCall, r *chat.ToolResult) string {
 func (m *md) approvalAnswer(a *chat.Approval) string {
 	var out string
 	switch {
+	case a.Unanswered():
+		out = "not run"
 	case a.Answer != "":
 		o, _ := a.Option(a.Answer)
 		out = m.inline(o.Label)

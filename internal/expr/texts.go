@@ -116,6 +116,22 @@ func callTexts(name string, args []ast.Node, in Text, out *[]Text) {
 
 // sum adds the texts of a + b + …, those next to each other as one.
 func sum(n *ast.BinaryNode, in Text, out *[]Text) {
+	terms := slices.DeleteFunc(sumTerms(n), func(n ast.Node) bool {
+		s, ok := n.(*ast.StringNode)
+		return ok && s.Value == ""
+	})
+	for i, t := range terms {
+		at := in
+		at.Joined, at.Goes = in.Joined || i > 0, in.Goes || i < len(terms)-1
+		texts(t, at, out)
+		if s, ok := t.(*ast.StringNode); ok {
+			in.Before += s.Value
+		}
+	}
+}
+
+// sumTerms are the terms of a + b + …, texts next to each other as one.
+func sumTerms(n ast.Node) []ast.Node {
 	var terms []ast.Node
 	var flat func(n ast.Node)
 	flat = func(n ast.Node) {
@@ -133,16 +149,58 @@ func sum(n *ast.BinaryNode, in Text, out *[]Text) {
 		terms = append(terms, n)
 	}
 	flat(n)
-	terms = slices.DeleteFunc(terms, func(n ast.Node) bool {
-		s, ok := n.(*ast.StringNode)
-		return ok && s.Value == ""
-	})
-	for i, t := range terms {
-		at := in
-		at.Joined, at.Goes = in.Joined || i > 0, in.Goes || i < len(terms)-1
-		texts(t, at, out)
-		if s, ok := t.(*ast.StringNode); ok {
-			in.Before += s.Value
+	return terms
+}
+
+// Start is one way in which the value of an expression can begin.
+type Start struct {
+	Text string // written out, when Item is false
+	// Item says it is the item of a for_each, or its field Field.
+	Item  bool
+	Field string
+	Goes  bool // something may follow it
+}
+
+// Starts are all the ways in which the first expression of the string s
+// can begin, or false when one of them is neither a text written out nor
+// an item.
+func Starts(s string) ([]Start, bool) {
+	_, spans, err := scan(s)
+	if err != nil || len(spans) == 0 || spans[0].to-spans[0].from > MaxSource {
+		return nil, false
+	}
+	tree, perr := parser.Parse(s[spans[0].from:spans[0].to])
+	if perr != nil {
+		return nil, false
+	}
+	var out []Start
+	ok := starts(tree.Node, false, &out)
+	return out, ok
+}
+
+func starts(n ast.Node, goes bool, out *[]Start) bool {
+	switch n := n.(type) {
+	case *ast.StringNode:
+		*out = append(*out, Start{Text: n.Value, Goes: goes})
+		return true
+	case *ast.IdentifierNode:
+		*out = append(*out, Start{Item: true, Goes: goes})
+		return n.Value == "item"
+	case *ast.MemberNode:
+		id, ok := n.Node.(*ast.IdentifierNode)
+		f, named := n.Property.(*ast.StringNode)
+		if !ok || !named || id.Value != "item" {
+			return false
+		}
+		*out = append(*out, Start{Item: true, Field: f.Value, Goes: goes})
+		return true
+	case *ast.ConditionalNode:
+		return starts(n.Exp1, goes, out) && starts(n.Exp2, goes, out)
+	case *ast.BinaryNode:
+		if n.Operator == "+" {
+			terms := sumTerms(n)
+			return starts(terms[0], goes || len(terms) > 1, out)
 		}
 	}
+	return false
 }

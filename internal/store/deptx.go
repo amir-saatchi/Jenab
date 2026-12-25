@@ -28,13 +28,17 @@ type DependentTx struct {
 	saved   []string       // config targets saved, no-ops too, in order
 	changes []ConfigChange // the saves that changed a config, for project:configs after the commit
 
-	after bool           // the steps have run
-	memo  map[string]any // what dependents keep between the checks before and after
+	trusted bool           // MigrateOptions.Trusted
+	after   bool           // the steps have run
+	memo    map[string]any // what dependents keep between the checks before and after
 }
 
 // AfterSteps reports whether the migration's steps have run: false for
 // the check before them, true for the updates and the check after.
 func (t *DependentTx) AfterSteps() bool { return t.after }
+
+// Trusted is MigrateOptions.Trusted.
+func (t *DependentTx) Trusted() bool { return t.trusted }
 
 // Memo is a map the dependents keep things in from the check before the
 // steps to the one after, for this migration only. Keys start with the
