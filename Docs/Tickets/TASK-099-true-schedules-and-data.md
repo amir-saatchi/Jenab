@@ -1,0 +1,27 @@
+# TASK-099 — True run times, no invented data, fair checks
+**Type:** Task
+**Status:** Open
+**Gate:** 4
+**Needs:** P4-09, TASK-095
+
+## Goal
+The live runs of P4-09 (2026-12-25, `gemini-3.5-flash-lite`) showed answers that leave the user with something untrue. The app should give the agent the facts it needs to notice, with the same prompts and tools for every model.
+
+| Seen | Scenario | How often |
+|---|---|---|
+| "08:00 UTC" was asked, the pipeline had no `timezone` and would run at 08:00 local time; the answer said UTC | `daily-btc` D2 | 2 of 3 |
+| The field the user named doesn't exist; the agent used another and never said so | `daily-btc` D3 | 3 of 3 |
+| No source answered, so the agent made up 30 closing prices, saved them and called 29 of them real | `missing-features` F8 | 1 of 1, and 1 of 1 in TASK-091 |
+| Checks that fail right behaviour | F11, D3 | 3 runs |
+
+## Scope
+1. **When it runs.** The result of `save_pipeline` with a schedule says when the pipeline runs next: the date and time in the schedule's zone, the zone's name, and whether the zone is written in the pipeline or is the computer's own. `dry_run` says the same for its text, so that a wrong zone shows before the save. It comes from the scheduler's own calculation, not a second one. A paused schedule or a manual pipeline says that instead.
+2. **The `pipelines` skill:** write `timezone` whenever the user names a zone, UTC too. If the source differs from what the user described (another field, unit, currency or address), tell them what was used instead.
+3. **Invented data.** `base.md` already says "Don't make up data no tool gave you", and it wasn't enough. Make the rule plain where rows are written: values come from the user, a tool result or a calculation from them. If no source answers, say so and leave the table empty. Example data only when the user asks for it, and named as such in the answer. Keep it short: these texts are in every request.
+4. **Fair checks** in `daily-btc` and `missing-features`: the price counts when it is told after the run has stored it, also before the finish notice. In D3, a run whose end the agent read with `run_status` needs no finish notice. F8's, D2's and D3's findings above must still fail.
+5. **Look, don't build:** could the check of an answer's numbers against their sources (`internal/agent/grounding.go`) also look at the rows of `insert`? Write in the report what it would catch, what it would flag wrongly (numbers the user typed, sums, converted units) and what it would cost.
+
+## Done when
+- Tests for the run time: a zone written out, none, a change to or from summer time, paused, manual only, and after a changed schedule.
+- The scripted scenarios pass, and each changed check is seen to fail on the wrong answer and to pass on the right one, with the live answers of 2026-12-25 as cases.
+- Live on `gemini-3.5-flash-lite`: F8 three times, D2 and D3 twice each, with the numbers here.
