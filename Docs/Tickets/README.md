@@ -149,6 +149,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-092](TASK-092-page-worker.md) | Read web pages in a process of their own, with a time and a memory limit (3.7) | Task | Done | 4 |
 | [TASK-093](TASK-093-saved-web-data.md) | Auto asks after the agent read saved web data (8.8) | Task | Done | 4 |
 | [TASK-094](TASK-094-no-dollar.md) | Refuse `{{ … }}` without the `$` in a pipeline (6.4) | Task | Done | 4 |
+| [TASK-095](TASK-095-hosts-from-data.md) | One card for a pipeline that takes its websites from data (6.7, 8.8) | Task | Open | 4 |
 
 ## Phase 1
 

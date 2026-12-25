@@ -44,7 +44,7 @@ Done on 2026-12-25, without the live model runs. Report: [P4-09-report.md](repor
 
 Open:
 - The live runs of `daily-btc`, F7 and F11 on the reference models, with their numbers here and in MODELS.md.
-- A pipeline that takes a URL's host from its data asks nothing, at any approval level (6.8). The user decides whether it gets a card.
+- A pipeline that takes a URL's host from its data asks nothing, at any approval level (6.8): [TASK-095](TASK-095-hosts-from-data.md).
 - Pipeline tokens, dry runs included, aren't on the Usage page.
 - `request_schema_change` doesn't load `pipelines` or `config-guide` yet (8.9).
 - `scenarios/skills/pipelines` is an old draft that replaces the built-in skill in `acceptance`, `role-skills` and `skill-loading`, so those sets don't test the new one.
