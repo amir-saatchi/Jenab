@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
+	"github.com/amir-saatchi/jenab/internal/expr"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/pipeline"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -263,7 +264,7 @@ func runDry(ctx context.Context, runs *pipeline.Runner, env *Env, a dryRunArgs) 
 	if res.Outside {
 		store.NoteOutside(ctx) // the previews and errors can show it
 	}
-	text := fmt.Sprintf("Dry run of %s: %s. It ran on a copy, which is deleted: nothing was saved, stored or sent.", r.id, outcome(res.Status))
+	text := fmt.Sprintf("Dry run of %s: %s. It ran on a copy, which is deleted: nothing was saved, stored or sent.", r.id, outcome(res.Status)) + fieldNote(res.Error, res.Steps)
 	// Whole: a long text would be stored in the bucket, and stepLines are
 	// short.
 	return Result{Text: text + dryTiming(ctx, env, r) + stepLines(res.Steps), Whole: true}, nil
@@ -334,6 +335,10 @@ const runTask = "run:"
 // notice; nil while the run is queued or runs. A run that isn't there
 // never started, as the app stopped between the note of the task and the
 // start, or the run log was cleaned up since.
+//
+// Its text has no fieldNote: a notice has one text, which the chat shows
+// the user and every provider sends the model, and the note is only for the
+// model. run_status, which the text points to, has it.
 func RunEnd(ctx context.Context, runs *pipeline.Runner, p id.Project, task string) (*TaskEnd, error) {
 	rid, ok := TaskRun(task)
 	if !ok {
@@ -452,7 +457,7 @@ func runStatus(ctx context.Context, runs *pipeline.Runner, env *Env, rid id.Run)
 	text := fmt.Sprintf("Run %s of %s ", rid, st.Pipeline)
 	switch {
 	case st.Done():
-		text += fmt.Sprintf("ended: %s.", outcome(st))
+		text += fmt.Sprintf("ended: %s.", outcome(st)) + fieldNote(st.Error, steps)
 	case st.StartedAt.IsZero():
 		text += fmt.Sprintf("waits for a free run slot since %s.", minute(st.QueuedAt))
 	default:
@@ -528,6 +533,27 @@ func outcome(st pipeline.Status) string {
 		fmt.Fprintf(&b, ": %s", oneLine(strings.TrimRight(cutText(st.Error, stepTextMax), ".")))
 	}
 	return b.String()
+}
+
+// otherField follows the outcome of a run that failed on a missing field.
+// The model then takes another field, and the user would not know that the
+// one they named isn't there (TASK-099). otherFieldStep is for a run whose
+// own error names no field, as with on_error: continue: only the step's
+// does, further down.
+const (
+	otherField     = " If the user named this field, tell them in your answer which one you used instead."
+	otherFieldStep = " A step read a field that isn't there. If the user named it, tell them in your answer which one you used instead."
+)
+
+// fieldNote is the note for a run with these errors, or "".
+func fieldNote(runError string, steps []store.RunStep) string {
+	switch {
+	case expr.MissingField(runError):
+		return otherField
+	case slices.ContainsFunc(steps, func(s store.RunStep) bool { return expr.MissingField(s.Error) }):
+		return otherFieldStep
+	}
+	return ""
 }
 
 func took(d time.Duration) string {

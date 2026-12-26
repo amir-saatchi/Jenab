@@ -77,7 +77,7 @@ func TestHints(t *testing.T) {
 	env := mustEnv(t, spikeVars())
 	cases := []struct{ src, hint string }{
 		{`map(steps.coins.json, {a: .id})`, "map(list, ({k: v}))"},
-		{`steps.price.json.close`, "?? for a default"},
+		{`steps.coins.json[5]`, "?? for a default"},
 		{`steps.coins.json.id`, "map(list, .id)"},
 		{`null`, "write nil for null"},
 		{`filter(steps.big.items, any(steps.big.items, true))`, "earlier step"},

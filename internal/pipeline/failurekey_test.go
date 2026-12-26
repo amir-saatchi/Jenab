@@ -51,6 +51,9 @@ func TestFailureKey(t *testing.T) {
 		{"step fetch failed: after ۳۰s", "step fetch failed: after ۴۵s"},
 		{store.NotStartedText + "input n: bad; the same failure 3 more times since 08:00", store.NotStartedText + "input n: bad"},
 		{store.NotStartedText + "input n: bad; the same failure 1 more time since 08:00", store.NotStartedText + "input n: bad"},
+		// The fields that are there can change while the same one is missing.
+		{`step save failed: /row/price: col 16: missing field "close"; there are "price", "time"`, `step save failed: /row/price: col 16: missing field "close"; there are "a", "b" and 9 more`},
+		{`step save failed: /row/price: col 16: missing field "close"; the object is empty`, `step save failed: /row/price: col 16: missing field "close"; there is only "error"`},
 	}
 	for _, p := range same {
 		if a, b := failureKey(store.RunFailed, p[0]), failureKey(store.RunFailed, p[1]); a != b {
@@ -81,6 +84,7 @@ func TestFailureKey(t *testing.T) {
 		{"step fetch failed: request id is required", "step fetch failed: request id is malformed"},
 		{"steps a1, b2 failed", "steps a1, c3 failed"},
 		{"step a failed", "steps a, b failed"},
+		{`step save failed: col 16: missing field "close"; there is only "x"`, `step save failed: col 16: missing field "open"; there is only "x"`},
 	}
 	for _, p := range differ {
 		if a, b := failureKey(store.RunFailed, p[0]), failureKey(store.RunFailed, p[1]); a == b {

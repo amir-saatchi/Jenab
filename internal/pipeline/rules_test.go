@@ -153,6 +153,35 @@ steps:
 	}
 }
 
+// The error for a missing field names the fields that are there, and a
+// secret among them, or in one's name, is redacted as in any step's text
+// (TASK-099).
+func TestSecretFieldNameRedacted(t *testing.T) {
+	e := newEnv(t, opts{})
+	e.save(`version: 1
+id: p
+trigger: {manual: true}
+steps:
+  - {id: get, use: test.echo, with: {value: {price: 1, "` + testSecret + `": 2, "the ` + testSecret + ` key": 3}}}
+  - {id: save, use: test.echo, with: {value: "${{ steps.get.value.close }}"}}
+`)
+	rid := e.start("p", TriggerManual, nil)
+	row, steps := e.wait(rid)
+	if row.Status != store.RunFailed || len(steps) != 2 {
+		t.Fatalf("run %+v steps %+v", row, steps)
+	}
+	st, _ := e.r.Status(e.ctx, e.pid, rid)
+	for _, s := range []string{steps[1].Error, st.Error} {
+		if strings.Contains(s, testSecret) || !strings.Contains(s, `missing field "close"; there are `) || !strings.Contains(s, `"price"`) ||
+			!strings.Contains(s, `"[secret:conn]"`) || !strings.Contains(s, `"the [secret:conn] key"`) {
+			t.Errorf("error %q", s)
+		}
+	}
+	if logs := e.logs.String(); strings.Contains(logs, testSecret) {
+		t.Errorf("the log holds the secret:\n%s", logs)
+	}
+}
+
 // A secret value the redactor knows never reaches the run log: not in
 // previews, errors or inputs, nor in the app's log (6.7).
 func TestSecretsRedacted(t *testing.T) {

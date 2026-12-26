@@ -112,7 +112,7 @@ func fromEngine(src string, err error) *Error {
 	case errors.As(err, &hd):
 		msg, h = hd.msg, hd.hint
 	case errors.As(err, &ms):
-		msg, h = ms.msg, ms.hint
+		return at(src, offset, ms.Error(), ms.hint)
 	}
 	if h == "" {
 		h = engineHint(src, msg)

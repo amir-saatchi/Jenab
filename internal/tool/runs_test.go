@@ -333,6 +333,68 @@ func TestDryRunToolStopped(t *testing.T) {
 	}
 }
 
+// A run that failed on a missing field asks to tell the user which one was
+// used instead, once and in the app's own words, before the steps' data;
+// another failure and a success don't (TASK-099). When only a step's error
+// names the field, the note says first what happened.
+func TestOtherFieldTold(t *testing.T) {
+	rt := newRunTurn(t)
+	rt.approveHosts(t, chat.GrantAlways, "api.example.com")
+	pl := func(id, more, price string) string {
+		return "version: 1\nid: " + id + "\ntrigger: { manual: true }\n" + more + "steps:\n" +
+			"  - { id: get, use: http.get, with: { url: \"https://api.example.com/x\" } }\n" +
+			"  - { id: save, use: db.insert, with: { table: btc_prices, row: { date: \"2026-12-01\", price: \"" + price + "\" } } }\n"
+	}
+	for _, c := range []struct {
+		id, more, price string
+		note            string
+	}{
+		{"wrong", "", "${{ steps.get.json.last }}", " If the user named this field, tell them in your answer which one you used instead."},
+		{"wrong_on", "on_error: continue\n", "${{ steps.get.json.last }}", " A step read a field that isn't there. If the user named it, tell them in your answer which one you used instead."},
+		{"no_number", "", "${{ steps.get.json.close + 'x' }}", ""},
+		{"fine", "", "${{ steps.get.json.last ?? steps.get.json.close }}", ""},
+	} {
+		yaml := pl(c.id, c.more, c.price)
+		dryText := rt.ok(t, "dry_run", dry(yaml, nil)).Text
+		rt.ok(t, "save_pipeline", cfg(yaml))
+		rid := rt.start(t, runArgs(c.id, nil))
+		rt.wait(t, rid)
+		for _, text := range []string{dryText, rt.ok(t, "run_status", status(rid)).Text} {
+			n, want := strings.Count(text, "tell them in your answer"), 0
+			if c.note != "" {
+				want = 1
+				contains(t, text, c.note, `missing field "last"; there are "close", "price"`)
+				if strings.Index(text, c.note) > strings.Index(text, "Steps (") {
+					t.Errorf("%s: it comes with the steps' data:\n%s", c.id, text)
+				}
+			}
+			if n != want {
+				t.Errorf("%s: told %d times, want %d:\n%s", c.id, n, want, text)
+			}
+		}
+	}
+}
+
+// The pipelines skill's example of a default works, and gives no number for
+// a missing price (TASK-099).
+func TestPipelinesSkillDefault(t *testing.T) {
+	set, err := skill.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, _ := set.Get(chat.KindChat, "pipelines")
+	m := regexp.MustCompile("(?m)^- \\*\\*A missing field is an error.*`(\"\\$\\{\\{ item\\.(\\w+) \\?\\? .*)`").FindStringSubmatch(sk.Body)
+	if m == nil {
+		t.Fatal("the skill has no example of ?? with an item's field")
+	}
+	rt := newRunTurn(t)
+	text := rt.ok(t, "dry_run", dry("version: 1\nid: d\ntrigger: { manual: true }\nsteps:\n  - { id: rows, use: transform.map, with: { items: [{ "+m[2]+": a }, { b: 1 }], fields: { x: "+m[1]+" } } }\n", nil)).Text
+	contains(t, text, ": success", `[{"x":"a"},{"x":""}]`)
+	if strings.Contains(sk.Body, "?? 0") {
+		t.Error("the skill shows 0 for a missing field")
+	}
+}
+
 // Many steps share the text, so the result stays short.
 func TestStepLines(t *testing.T) {
 	long := strings.Repeat("قیمت ", 1000)

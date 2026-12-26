@@ -61,7 +61,7 @@ An expression is `${{ … }}`, with the `$`. Put quotes around it: `price: "${{ 
 - **Names:** `steps.<id>.<output>` (earlier steps only), `inputs.<name>`, `item`, `today()`, `now()`.
 - **Functions:** `date(s)`, `format_date(d, "YYYY-MM-DD")`, `add_days(d, n)`, `map(list, .field)`, `filter(list, .x > 1)`, `all`, `any`, `len`, `flatten`, `lower`, `upper`, `trim`, `split`, `join`, `round`, `int`, `float`, `string`. No others, and no methods: `lower(x)`, not `x.lower()`.
 - **Lists and fields:** `steps.get.json.data[0].close`, `[-1]` for the last one, `["a-b"]` for a name with a dash.
-- **A missing field is an error.** Give a default with `??`: `"${{ steps.get.json.price ?? 0 }}"`. Don't hide a missing price with 0; let the step fail.
+- **A missing field is an error** that names the fields there are. Use the right one; don't chain guesses with `??`. `??` is for a field some items lack: `"${{ item.note ?? '' }}"`.
 
 ### Steps
 

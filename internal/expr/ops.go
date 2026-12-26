@@ -15,12 +15,25 @@ const _ = uint(math.MaxInt - math.MaxInt64)
 // errMissing marks a missing field or index, which ?? turns into nil.
 var errMissing = errors.New("missing")
 
-type missing struct{ msg, hint string }
+type missing struct {
+	msg, hint string
+	// in is the object without the field. Its fields are listed only when
+	// the error is told, as ?? drops most of these errors.
+	in map[string]any
+}
 
-func (m *missing) Error() string        { return m.msg }
+func (m *missing) Error() string {
+	if m.in == nil {
+		return m.msg
+	}
+	return m.msg + "; " + thereAre(m.in)
+}
+
 func (m *missing) Is(target error) bool { return target == errMissing }
 
-const defaultHint = "use ?? for a default: x ?? 0"
+// defaultHint is for an index and for ?., not for a missing field or null:
+// there it would hide a wrong name, or an answer that isn't JSON.
+const defaultHint = "use ?? for a default"
 
 // kind names a value's type the way a pipeline author knows it.
 func kind(v any) string {
@@ -51,7 +64,7 @@ func fetch(obj, key any) (any, error) {
 		}
 		v, ok := o[k]
 		if !ok {
-			return nil, &missing{fmt.Sprintf("missing field %q", k), defaultHint}
+			return nil, &missing{msg: fmt.Sprintf("missing field %q", k), in: o}
 		}
 		return v, nil
 	case []any:
@@ -68,11 +81,11 @@ func fetch(obj, key any) (any, error) {
 			i += n
 		}
 		if i < 0 || i >= n {
-			return nil, &missing{fmt.Sprintf("missing index %v (the list has %d items)", key, len(o)), defaultHint}
+			return nil, &missing{msg: fmt.Sprintf("missing index %v (the list has %d items)", key, len(o)), hint: defaultHint}
 		}
 		return o[i], nil
 	case nil:
-		return nil, &missing{fmt.Sprintf("cannot read %s of null", show(key)), defaultHint}
+		return nil, &missing{msg: fmt.Sprintf("cannot read %s of null", show(key))}
 	}
 	return nil, fmt.Errorf("cannot read %s of %s", show(key), kind(obj))
 }

@@ -1311,7 +1311,7 @@ Expressions are written as `${{ ... }}` and evaluated with a sandboxed expressio
 - If a value is **only** an expression, the result keeps its type (list, object, number).
 - If an expression is **inside** a string, the result is converted to text. `$${{` writes a literal `${{`; to write a `$` just before an expression, write it as one: `${{ "$" }}${{ x }}` (P4-01).
 - `{{ … }}` without the `$` is text to a template, and most often a slip. Saving or validating a pipeline with one in a step's `if`, `for_each` or `with` is an error that says what to write; `${{ '{{' }}` writes a literal `{{`. A pipeline saved before this rule keeps running as it is (TASK-094).
-- Referencing a missing field is an error. Use `??` for a default: `${{ steps.price.json.close ?? 0 }}`.
+- Referencing a missing field is an error that names the fields that are there: at most 12, sorted, each shown whole or only counted, as they are data from outside. Use `??` only for a field that may be absent: `${{ item.note ?? '' }}`. After such an error, `dry_run` and `run_status` ask the agent to tell the user which field it used instead of the one they named (TASK-099).
 - A field that takes a value or an expression (`if`, `for_each`, `count`, `limit`, `fail_on_status` and the like) takes one `${{ … }}` and nothing else, so it never turns into text (P4-02).
 
 Available in expressions:

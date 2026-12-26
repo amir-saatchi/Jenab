@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/amir-saatchi/jenab/internal/expr"
 	"github.com/amir-saatchi/jenab/internal/store"
 )
 
@@ -203,7 +204,8 @@ func maskVariable(s string) string {
 // failureKey is what makes two failures the same for the throttle: the
 // run's state, the steps that failed ("step a failed", "steps a, b
 // failed") and the error with what varies between runs masked
-// (maskVariable), at most keyTextMax of it once masked. A failed and a partial run
+// (maskVariable) or, for the fields a missing field's error lists, left
+// out, at most keyTextMax of it once masked. A failed and a partial run
 // are never the same.
 func failureKey(state store.RunStatus, s string) string {
 	// Cut before masking, but well past keyTextMax, so a long text's
@@ -219,7 +221,7 @@ func failureKey(state store.RunStatus, s string) string {
 			break
 		}
 	}
-	return string(state) + "\x00" + step + "\x00" + cutRunes(maskVariable(s), keyTextMax)
+	return string(state) + "\x00" + step + "\x00" + cutRunes(maskVariable(expr.WithoutFields(s)), keyTextMax)
 }
 
 // cutRunes is s cut to at most n bytes on a rune boundary; s with no
