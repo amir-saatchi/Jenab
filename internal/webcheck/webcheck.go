@@ -63,6 +63,11 @@ func CheckURL(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, &BlockedError{URL: shown.String(), Reason: "URLs with a user name or password are not allowed"}
 	}
+	// Before Host's spelling, which drops the zone of an IPv4-mapped
+	// address. No name has a %, so nothing else is refused by it.
+	if strings.Contains(u.Hostname(), "%") {
+		return nil, &BlockedError{URL: shown.String(), Reason: "an address with a zone, the part from the % on, is not allowed"}
+	}
 	if _, err := netip.ParseAddr(h); err != nil && numeric(h) {
 		return nil, &BlockedError{URL: raw, Reason: "a numeric host must be an IPv4 address in four dotted parts"}
 	}

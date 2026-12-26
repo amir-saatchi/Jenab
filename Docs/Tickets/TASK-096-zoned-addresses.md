@@ -1,6 +1,6 @@
 # TASK-096 — An IPv6 address with a zone must not pass as a public one
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 4
 **Needs:** P1-09, TASK-036, P4-06
 
@@ -27,3 +27,11 @@ Ways in, from reading the code (not run): a pipeline step whose host comes from 
 - A test through `web.Client` that such a URL makes no connection.
 - The existing address tests pass unchanged.
 - No test uses real DNS or the network: web clients get a fake resolver.
+
+## Result
+Merged on 2026-12-27. Report: [TASK-096-report.md](reports/TASK-096-report.md).
+
+- All claims held, and a whole fetch through `web.Client` reached this computer without a question.
+- `CheckURL` refuses every host with a `%`. The dialer checks, asks about and connects to one form of each address, without a zone.
+- Added in the review: more reserved ranges, and IPv4 addresses inside Teredo, ISATAP and IPv4-translated addresses. `198.18.0.0/15` stays allowed, since "fake IP" DNS of VPN and proxy apps uses it for public names.
+- A saved pipeline with a zoned address written out no longer validates or runs.

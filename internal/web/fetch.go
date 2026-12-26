@@ -343,18 +343,19 @@ func (c *Client) dialer(allow HostCheck, f *fetchState) func(ctx context.Context
 		var lastErr error
 		var held []netip.Addr // private, and not allowed yet
 		dial := func(a netip.Addr) (net.Conn, error) {
-			return c.dial(ctx, network, net.JoinHostPort(a.Unmap().String(), port))
+			return c.dial(ctx, network, net.JoinHostPort(a.String(), port))
 		}
 		only := f != nil && f.only != "" && f.only == h
 		for _, a := range addrs {
+			a = target(a)
 			if only && blocked(a) == "" {
-				lastErr = &BlockedError{URL: host, Reason: "it resolved to a public address (" + a.Unmap().String() +
+				lastErr = &BlockedError{URL: host, Reason: "it resolved to a public address (" + a.String() +
 					") after it was checked for a private one; fetch it again"}
 				continue
 			}
 			if why := blocked(a); why != "" && !exception && !f.mayConnect(h, a) {
-				held = append(held, a.Unmap())
-				lastErr = &BlockedError{URL: host, Reason: why + " (" + a.Unmap().String() + ")", Private: true}
+				held = append(held, a)
+				lastErr = &BlockedError{URL: host, Reason: why + " (" + a.String() + ")", Private: true}
 				continue
 			}
 			conn, err := dial(a)
@@ -390,6 +391,12 @@ func (c *Client) dialer(allow HostCheck, f *fetchState) func(ctx context.Context
 	}
 }
 
+// target is a as the rules judge it, ask about it and connect to it: an
+// IPv4-mapped address as the IPv4 one, and without a zone, since netip's
+// prefixes and IsUnspecified are false for an address that has one. Go's
+// own resolver gives no zones.
+func target(a netip.Addr) netip.Addr { return a.Unmap().WithZone("") }
+
 // lookupTimeout bounds Private's lookup.
 const lookupTimeout = 5 * time.Second
 
@@ -419,44 +426,58 @@ func (c *Client) Private(ctx context.Context, host string) bool {
 // onThisComputer reports whether a reaches this computer: a loopback or
 // unspecified address, or one carried in an IPv6 address.
 func onThisComputer(a netip.Addr) bool {
-	a = a.Unmap()
-	if v4 := carried(a); v4.IsValid() && onThisComputer(v4) {
-		return true
-	}
-	return a.IsLoopback() || a.IsUnspecified() || thisNet.Contains(a)
+	a = target(a)
+	return slices.ContainsFunc(carried(a), onThisComputer) || a.IsLoopback() || a.IsUnspecified() || thisNet.Contains(a)
 }
 
-// carried is the IPv4 address that an IPv6 address carries, as NAT64,
-// 6to4 and IPv4-compatible addresses do; not valid if none.
-func carried(a netip.Addr) netip.Addr {
+// carried are the IPv4 addresses that an IPv6 address carries, to which a
+// gateway or a tunnel passes the traffic on; none for most. Teredo has
+// two: the server's, and the client's with its bits inverted.
+func carried(a netip.Addr) []netip.Addr {
 	if !a.Is6() {
-		return netip.Addr{}
+		return nil
 	}
 	b := a.As16()
+	last := netip.AddrFrom4([4]byte(b[12:]))
+	var out []netip.Addr
 	switch {
-	case nat64.Contains(a), compat.Contains(a) && !a.IsLoopback() && !a.IsUnspecified():
-		return netip.AddrFrom4([4]byte(b[12:16]))
+	case nat64.Contains(a), translated.Contains(a), compat.Contains(a) && !a.IsLoopback() && !a.IsUnspecified():
+		out = append(out, last)
 	case sixTo4.Contains(a):
-		return netip.AddrFrom4([4]byte(b[2:6]))
+		out = append(out, netip.AddrFrom4([4]byte(b[2:6])))
+	case teredo.Contains(a):
+		out = append(out, netip.AddrFrom4([4]byte(b[4:8])), netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]}))
 	}
-	return netip.Addr{}
+	// ISATAP is told by the address's second half, under any prefix:
+	// 0:5efe or 200:5efe, then the IPv4 address.
+	if b[8]&^2 == 0 && b[9] == 0 && b[10] == 0x5e && b[11] == 0xfe {
+		out = append(out, last)
+	}
+	return out
 }
 
+// 198.18.0.0/15, meant for benchmarks, is not here: VPN and proxy apps
+// with "fake IP" DNS give every public name an address in it, so holding
+// it back would cut their users off from the web.
 var (
-	shared   = netip.MustParsePrefix("100.64.0.0/10") // carrier-grade NAT
-	thisNet  = netip.MustParsePrefix("0.0.0.0/8")
-	nat64    = netip.MustParsePrefix("64:ff9b::/96")
-	nat64Own = netip.MustParsePrefix("64:ff9b:1::/48") // local-use NAT64
-	sixTo4   = netip.MustParsePrefix("2002::/16")
-	compat   = netip.MustParsePrefix("::/96") // IPv4-compatible
+	shared     = netip.MustParsePrefix("100.64.0.0/10") // carrier-grade NAT
+	thisNet    = netip.MustParsePrefix("0.0.0.0/8")
+	protocols  = netip.MustParsePrefix("192.0.0.0/24") // a device's or provider's own side of a tunnel; no sites
+	future     = netip.MustParsePrefix("240.0.0.0/4")  // never given out; with 255.255.255.255
+	siteLocal  = netip.MustParsePrefix("fec0::/10")    // what fc00::/7 replaced
+	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	nat64Own   = netip.MustParsePrefix("64:ff9b:1::/48") // local-use NAT64
+	sixTo4     = netip.MustParsePrefix("2002::/16")
+	teredo     = netip.MustParsePrefix("2001::/32")
+	compat     = netip.MustParsePrefix("::/96")           // IPv4-compatible
+	translated = netip.MustParsePrefix("::ffff:0:0:0/96") // IPv4-translated
 )
 
 // blocked says why a is not allowed, or "" if it is. An IPv6 address that
-// carries an IPv4 one, as NAT64, 6to4 and IPv4-compatible addresses do, is
-// also checked by that one.
+// carries IPv4 ones is also checked by those.
 func blocked(a netip.Addr) string {
-	a = a.Unmap()
-	if v4 := carried(a); v4.IsValid() {
+	a = target(a)
+	for _, v4 := range carried(a) {
 		if why := blocked(v4); why != "" {
 			return why + " inside an IPv6 address"
 		}
@@ -474,9 +495,11 @@ func blocked(a netip.Addr) string {
 		return "an unspecified address"
 	case a.IsMulticast(), a.IsInterfaceLocalMulticast():
 		return "a multicast address"
+	case siteLocal.Contains(a):
+		return "a site-local address"
 	case shared.Contains(a):
 		return "a shared (carrier-grade NAT) address"
-	case thisNet.Contains(a), nat64Own.Contains(a):
+	case thisNet.Contains(a), protocols.Contains(a), future.Contains(a), nat64Own.Contains(a):
 		return "a reserved address"
 	}
 	return ""

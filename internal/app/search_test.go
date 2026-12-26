@@ -133,11 +133,19 @@ func TestSearchProviderSettings(t *testing.T) {
 		{Provider: "searxng", URL: "ftp://searx.test/"},
 		{Provider: "searxng", URL: "http://user:pw@searx.test/"},
 		{Provider: "searxng", URL: "http://searx.test/?q=x"},
+		{Provider: "searxng", URL: "http://[fe80::1%25eth0]:8888"},
 		{Provider: "tavily"},
 		{Provider: "brave", Key: "x"},
 	} {
 		_, err := s.TestSearchProvider(ctx, f)
 		uiErr(t, err, KindInvalid)
+	}
+
+	// An address no search could use isn't saved, and says why.
+	_, err = s.SetSearchProvider(ctx, SearchForm{Provider: "searxng", URL: "http://[::1%251]:" + port + "/searx"})
+	uiErr(t, err, KindInvalid)
+	if !strings.Contains(err.Error(), "an address with a zone") || !strings.Contains(e.settings.Get().Search.URL, "searx.test") {
+		t.Errorf("a zone: %v, saved %q", err, e.settings.Get().Search.URL)
 	}
 
 	// Remove: nothing set up, so web_search has no web form.

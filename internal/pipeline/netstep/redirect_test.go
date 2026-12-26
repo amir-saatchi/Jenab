@@ -121,6 +121,17 @@ func TestDataHostRedirects(t *testing.T) {
 		}
 	}
 
+	// An address with a zone is refused, from the data and at a hop.
+	for _, u := range []string{e.at("[::%251]", "/via/end"), e.at("one.example", "/via/[::%25251]/end"), e.at("one.example", "/via/two.example/[::%2525251]/end")} {
+		e.res.dials = nil
+		bad(t, get(u), "is blocked", "zone")
+		for _, a := range e.res.dials {
+			if strings.Contains(a, "::") {
+				t.Errorf("%s: connected to %q", u, e.res.dials)
+			}
+		}
+	}
+
 	// A private-network exception isn't public: it needs its approval.
 	e.except("site.test", "other.test")
 	for _, path := range []string{"/via/other.test/end", "/via/two.example/other.test/end"} {

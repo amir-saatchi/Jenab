@@ -137,7 +137,7 @@ func TestHostOf(t *testing.T) {
 	}
 	// A host that is part text and part expression, or hidden in user
 	// info, isn't taken for either.
-	for _, s := range []string{"https://a.${{ x }}/", "https://${{ x }}.a.example/", "https://a.example@${{ x }}/", "https://a.example${{ x }}", "ftp://a.example/", "https://"} {
+	for _, s := range []string{"https://a.${{ x }}/", "https://${{ x }}.a.example/", "https://a.example@${{ x }}/", "https://a.example${{ x }}", "ftp://a.example/", "https://", "http://[::%251]:11434/x"} {
 		if got, err := HostOf(s); err == nil {
 			t.Errorf("%s: %q, want an error", s, got)
 		}

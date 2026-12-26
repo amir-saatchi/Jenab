@@ -236,7 +236,7 @@ func TestFetchPagePreflight(t *testing.T) {
 			t.Errorf("%s: %+v, %v", raw, n.Approvals, err)
 		}
 	}
-	for _, args := range []string{`{"url": "ftp://x.org/"}`, `{"url": 5}`, `{}`, `{"url": "http://16843009/"}`, `{"url": "http://0x01010101/"}`, `{"url": "http://1.1/"}`} {
+	for _, args := range []string{`{"url": "ftp://x.org/"}`, `{"url": 5}`, `{}`, `{"url": "http://16843009/"}`, `{"url": "http://0x01010101/"}`, `{"url": "http://1.1/"}`, `{"url": "http://[::%251]:11434/x"}`} {
 		_, err := pf.Preflight(context.Background(), Call{Args: json.RawMessage(args), Env: env})
 		var te *Error
 		if !errors.As(err, &te) {

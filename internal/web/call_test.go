@@ -49,7 +49,8 @@ func TestResponseText(t *testing.T) {
 
 func TestPrivateName(t *testing.T) {
 	for h, want := range map[string]bool{"127.0.0.1": true, "::1": true, "10.0.0.1": true, "169.254.1.1": true, "localhost": true,
-		"app.localhost": true, "8.8.8.8": false, "example.com": false, "notlocalhost": false} {
+		"app.localhost": true, "8.8.8.8": false, "example.com": false, "notlocalhost": false,
+		"::%1": true, "64:ff9b::7f00:1%1": true, "fe80::1%eth0": true, "2001:4860:4860::8888%1": false} {
 		if got := PrivateName(h); got != want {
 			t.Errorf("%s: %v", h, got)
 		}

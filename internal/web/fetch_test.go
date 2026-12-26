@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/text/encoding/charmap"
@@ -220,9 +221,51 @@ func TestBlockedAddresses(t *testing.T) {
 		{"8.8.8.8", false}, {"172.32.0.1", false}, {"2001:4860:4860::8888", false}, {"::ffff:8.8.8.8", false},
 		{"100.63.255.255", false}, {"100.128.0.1", false}, {"64:ff9b::8.8.8.8", false}, {"2002:808:808::1", false},
 		{"::8.8.8.8", false},
+		// With a zone, as the address without it.
+		{"::%1", true}, {"::1%1", true}, {"fe80::1%eth0", true}, {"fd12:3456::1%1", true}, {"ff02::1%1", true},
+		{"::ffff:127.0.0.1%1", true}, {"::ffff:0.0.0.0%1", true}, {"64:ff9b::7f00:1%1", true}, {"64:ff9b:1::1%1", true},
+		{"2002:7f00:1::%1", true}, {"2002:c0a8:101::1%1", true}, {"::10.0.0.1%1", true}, {"::127.0.0.1%1", true},
+		{"2001:4860:4860::8888%1", false}, {"64:ff9b::8.8.8.8%1", false},
+		// Site-local, reserved and broadcast, and the addresses next to them.
+		{"fec0::1", true}, {"feff:ffff::1", true}, {"fec0::1%1", true},
+		{"240.0.0.1", true}, {"255.255.255.254", true}, {"255.255.255.255", true}, {"::ffff:240.0.0.1", true}, {"64:ff9b::240.0.0.1", true},
+		{"192.0.0.1", true}, {"192.0.0.171", true}, {"192.0.0.255", true}, {"192.0.1.1", false}, {"191.255.255.255", false},
+		// The addresses "fake IP" DNS gives public names stay allowed.
+		{"198.18.0.1", false}, {"198.19.255.255", false}, {"64:ff9b::198.18.0.1", false},
+		// IPv4-translated.
+		{"::ffff:0:127.0.0.1", true}, {"::ffff:0:10.0.0.1", true}, {"::ffff:0:10.0.0.1%1", true}, {"::ffff:0:8.8.8.8", false},
+		{"::fffe:0:10.0.0.1", false}, {"::ffff:1:10.0.0.1", false},
+		// Teredo: the server 65.54.227.120, then the client inverted, here
+		// 192.0.2.45, 10.0.0.1 and 127.0.0.1; the last has a server of
+		// 10.0.0.1. Its prefix is a small part of 2001::/16.
+		{"2001:0:4136:e378:8000:63bf:3fff:fdd2", false}, {"2001:0:4136:e378:8000:63bf:f5ff:fffe", true},
+		{"2001:0:4136:e378:8000:63bf:80ff:fffe", true}, {"2001:0:a00:1:8000:63bf:3fff:fdd2", true},
+		{"2001:1::f5ff:fffe", false}, {"2001:470::f5ff:fffe", false}, {"2001:4860:4860::f5ff:fffe", false},
+		// ISATAP, under any prefix.
+		{"2001:4860::5efe:10.0.0.1", true}, {"2001:4860::200:5efe:192.168.1.1", true}, {"2001:4860:1:2:0:5efe:127.0.0.1", true},
+		{"2002:808:808::5efe:10.0.0.1", true}, {"2001:0:4136:e378:0:5efe:3fff:fdd2", false}, {"2001:4860::5efe:10.0.0.1%1", true},
+		{"2001:4860::5efe:8.8.8.8", false}, {"2001:4860::200:5efe:8.8.8.8", false}, {"2001:4860::100:5efe:10.0.0.1", false},
+		{"2001:4860::5eff:10.0.0.1", false}, {"2001:4860:0:5efe:a00:1::", false},
 	} {
 		if got := blocked(netip.MustParseAddr(tc.addr)) != ""; got != tc.blocked {
 			t.Errorf("%s: blocked %v, want %v", tc.addr, got, tc.blocked)
+		}
+	}
+}
+
+// An address on this computer is one in any spelling, with a zone too.
+func TestOnThisComputer(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"127.0.0.1": true, "0.0.0.0": true, "0.1.2.3": true, "::": true, "::1": true, "::ffff:127.0.0.1": true,
+		"64:ff9b::7f00:1": true, "2002:7f00:1::": true, "::127.0.0.1": true,
+		"::%1": true, "::1%1": true, "::ffff:127.0.0.1%1": true, "64:ff9b::7f00:1%1": true, "2002:7f00:1::%1": true, "::127.0.0.1%1": true,
+		"::ffff:0:127.0.0.1": true, "2001:0:4136:e378:8000:63bf:80ff:fffe": true, "2001:4860::5efe:127.0.0.1": true,
+		"::ffff:0:10.0.0.1": false, "2001:0:4136:e378:8000:63bf:f5ff:fffe": false, "2001:4860::5efe:10.0.0.1": false,
+		"fec0::1": false, "240.0.0.1": false, "255.255.255.255": false, "192.0.0.1": false,
+		"10.0.0.1": false, "fe80::1": false, "fe80::1%1": false, "64:ff9b::10.0.0.1%1": false, "2001:4860:4860::8888%1": false,
+	} {
+		if got := onThisComputer(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("%s: %v, want %v", addr, got, want)
 		}
 	}
 }
@@ -346,6 +389,130 @@ func TestCheckURLNumericHosts(t *testing.T) {
 	}
 	if _, err := CheckURL("http://./"); err == nil {
 		t.Error("a host of dots passed")
+	}
+}
+
+// zonedHosts are addresses with a zone as a URL writes them. Most reach
+// this computer; no spelling of one is a host a request may have.
+var zonedHosts = []string{
+	"[::%251]", "[::%25%31]", "[0:0::0%251]", "[::1%251]", "[::1%251.]", "[fe80::1%25eth0]", "[FE80::1%25ETH0]",
+	"[::ffff:127.0.0.1%251]", "[::FFFF:7F00:1%251]", "[64:ff9b::7f00:1%251]", "[2002:7f00:1::%251]", "[::127.0.0.1%251]",
+	"[2001:4860:4860::8888%251]", "127.0.0.1%251",
+}
+
+func TestCheckURLZones(t *testing.T) {
+	for _, h := range zonedHosts {
+		var b *BlockedError
+		if _, err := CheckURL("http://" + h + ":11434/x"); !errors.As(err, &b) || !strings.Contains(b.Reason, "zone") {
+			t.Errorf("%s: %v, want a BlockedError about the zone", h, err)
+		}
+	}
+	// A % elsewhere in the URL is no zone.
+	if _, err := CheckURL("http://[2001:4860:4860::8888]/a%25b?c=%251"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A URL whose host has a zone makes no connection and asks nothing, as
+// the first URL and as a redirect's target, with the client all fetches
+// share and with a fetch's own.
+func TestFetchZonesBlocked(t *testing.T) {
+	srv, _, port := server(t)
+	mux := srv.Config.Handler.(*http.ServeMux)
+	mux.HandleFunc("/to", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://"+r.URL.Query().Get("host")+":"+port+"/text")
+		w.WriteHeader(http.StatusFound)
+	})
+	// Every address leads to the test server, so a fetch that isn't
+	// refused succeeds, on any system.
+	var mu sync.Mutex
+	var dials []string
+	dialed := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		d := dials
+		dials = nil
+		return d
+	}
+	asks := 0
+	ask := func(context.Context, PrivateRequest) error { asks++; return nil }
+	for _, h := range zonedHosts {
+		for name, r := range map[string]Rules{"shared": {}, "own": {AskPrivate: ask}} {
+			// A new client, so no connection is left from the last fetch.
+			c := NewClient(Options{
+				Resolver: fakeResolver{"public.test": {netip.MustParseAddr("203.0.113.7")}},
+				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					mu.Lock()
+					dials = append(dials, addr)
+					mu.Unlock()
+					return new(net.Dialer).DialContext(ctx, network, srv.Listener.Addr().String())
+				},
+			})
+			asks = 0
+			var b *BlockedError
+			_, err := c.Fetch(t.Context(), "http://"+h+":"+port+"/text", r)
+			if d := dialed(); !errors.As(err, &b) || len(d) != 0 || asks != 0 {
+				t.Errorf("%s, %s client: %v, connected to %q, asked %d", h, name, err, d, asks)
+			}
+			_, err = c.Fetch(t.Context(), "http://public.test:"+port+"/to?host="+url.QueryEscape(h), r)
+			if d := dialed(); !errors.As(err, &b) || len(d) != 1 || d[0] != "203.0.113.7:"+port || asks != 0 {
+				t.Errorf("redirect to %s, %s client: %v, connected to %q, asked %d", h, name, err, d, asks)
+			}
+			c.hc.CloseIdleConnections()
+		}
+	}
+}
+
+// A resolver other than Go's own may give an address with a zone. It is
+// judged without the zone, and connected to as it was judged.
+func TestDialZones(t *testing.T) {
+	for _, tc := range []struct {
+		addr, dialed string
+		local        bool
+	}{
+		{"::%1", "[::]:80", true},
+		{"::1%1", "[::1]:80", true},
+		{"::ffff:127.0.0.1%1", "127.0.0.1:80", true},
+		{"64:ff9b::7f00:1%1", "[64:ff9b::7f00:1]:80", true},
+		{"fd12:3456::1%1", "[fd12:3456::1]:80", false},
+		{"fe80::1%eth0", "[fe80::1]:80", false},
+	} {
+		dials := make(chan string, 10)
+		c := NewClient(Options{
+			Resolver: fakeResolver{"zoned.test": {netip.MustParseAddr(tc.addr)}},
+			Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+				dials <- addr
+				return nil, errors.New("no connection in this test")
+			},
+		})
+		var b *BlockedError
+		if _, err := c.Fetch(t.Context(), "http://zoned.test/", Rules{}); !errors.As(err, &b) || !b.Private || len(dials) != 0 {
+			t.Errorf("%s: %v, %d connections", tc.addr, err, len(dials))
+		}
+		next := func() string {
+			select {
+			case d := <-dials:
+				return d
+			default:
+				return ""
+			}
+		}
+		for next() != "" {
+		}
+		var asked []PrivateRequest
+		allow := func(_ context.Context, r PrivateRequest) error { asked = append(asked, r); return nil }
+		c.Fetch(t.Context(), "http://zoned.test/", Rules{AskPrivate: allow})
+		if len(asked) != 1 || asked[0].Local != tc.local || net.JoinHostPort(asked[0].Addrs[0].String(), "80") != tc.dialed {
+			t.Errorf("%s: asked %+v, want %q", tc.addr, asked, tc.dialed)
+		}
+		if got := next(); got != tc.dialed || len(dials) != 0 {
+			t.Errorf("%s: connected to %q, want %q", tc.addr, got, tc.dialed)
+		}
+		// The user's exception holds as before.
+		c.Fetch(t.Context(), "http://zoned.test/", Rules{Private: func(h string) bool { return h == "zoned.test" }})
+		if got := next(); got != tc.dialed || len(dials) != 0 {
+			t.Errorf("%s, an exception: connected to %q, want %q", tc.addr, got, tc.dialed)
+		}
 	}
 }
 
@@ -473,7 +640,7 @@ func TestParseHost(t *testing.T) {
 		}
 	}
 	for _, in := range []string{"", "  ", "http://nas.local", "nas.local/x", "nas.local:8080", "127.0.0.1:8099", "[::1]:80",
-		"user@nas.local", "a b", "1.1", "16843009", "*.example.com", "a..b", "fe80::1%eth0", "[nas.local]", "nas.local?x"} {
+		"user@nas.local", "a b", "1.1", "16843009", "*.example.com", "a..b", "fe80::1%eth0", "::%1", "[::%1]", "::ffff:127.0.0.1%1", "127.0.0.1%1", "[nas.local]", "nas.local?x"} {
 		if got, err := ParseHost(in); err == nil {
 			t.Errorf("ParseHost(%q) = %q, want an error", in, got)
 		}
@@ -489,10 +656,12 @@ func TestClientPrivate(t *testing.T) {
 		"both.test":   {"127.0.0.1", "203.0.113.7"},
 		"public.test": {"203.0.113.7"},
 		"loop.test":   {"127.0.0.1", "::1"},
+		"zoned.test":  {"::%1", "fe80::1%2"},
 	}})
 	for host, want := range map[string]bool{
 		"127.0.0.1": true, "10.0.0.1": true, "[::1]": true, "nas.local": true, "loop.test": true, "LOOP.test.": true,
 		"203.0.113.7": false, "both.test": false, "public.test": false, "missing.test": false,
+		"::%1": true, "fe80::1%eth0": true, "64:ff9b::7f00:1%1": true, "zoned.test": true, "2001:4860:4860::8888%1": false,
 	} {
 		if got := c.Private(t.Context(), strings.Trim(host, "[]")); got != want {
 			t.Errorf("Private(%q) = %v, want %v", host, got, want)
