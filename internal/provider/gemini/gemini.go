@@ -37,18 +37,13 @@ func New(c provider.Connection) (provider.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{}
-	}
-	return &backend{name: c.Name, base: strings.TrimSuffix(c.BaseURL, "/"), key: c.Key, guard: g, http: hc, skip: map[ladderKey]int{}}, nil
+	return &backend{name: c.Name, base: strings.TrimSuffix(c.BaseURL, "/"), key: c.Key, guard: g, skip: map[ladderKey]int{}}, nil
 }
 
 type backend struct {
 	name, base string
 	key        secret.Value
 	guard      *provider.Guard
-	http       *http.Client
 
 	mu   sync.Mutex
 	skip map[ladderKey]int // the first level of the ladder the model takes
@@ -100,7 +95,7 @@ func (b *backend) do(ctx context.Context, method, path string, body any) (*http.
 	if k := b.key.Reveal(); k != "" {
 		req.Header.Set("x-goog-api-key", k)
 	}
-	resp, err := b.guard.Do(req, b.http.Do)
+	resp, err := b.guard.Do(req, b.guard.HTTP.Do)
 	if err != nil {
 		return nil, b.guard.Fail(b.name, capt, err)
 	}

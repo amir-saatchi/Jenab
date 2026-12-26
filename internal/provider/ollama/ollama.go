@@ -33,18 +33,13 @@ func New(c provider.Connection) (provider.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{}
-	}
-	return &backend{name: c.Name, base: strings.TrimSuffix(c.BaseURL, "/"), key: c.Key, guard: g, http: hc, shown: map[string]*shown{}}, nil
+	return &backend{name: c.Name, base: strings.TrimSuffix(c.BaseURL, "/"), key: c.Key, guard: g, shown: map[string]*shown{}}, nil
 }
 
 type backend struct {
 	name, base string
 	key        secret.Value
 	guard      *provider.Guard
-	http       *http.Client
 
 	mu    sync.Mutex
 	shown map[string]*shown // /api/show answers by model
@@ -90,7 +85,7 @@ func (b *backend) post(ctx context.Context, method, path string, body any) (*htt
 	if k := b.key.Reveal(); k != "" {
 		req.Header.Set("authorization", "Bearer "+k)
 	}
-	resp, err := b.guard.Do(req, b.http.Do)
+	resp, err := b.guard.Do(req, b.guard.HTTP.Do)
 	if err != nil {
 		return nil, b.guard.Fail(b.name, capt, err)
 	}

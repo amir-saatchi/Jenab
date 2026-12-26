@@ -151,7 +151,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-094](TASK-094-no-dollar.md) | Refuse `{{ … }}` without the `$` in a pipeline (6.4) | Task | Done | 4 |
 | [TASK-095](TASK-095-hosts-from-data.md) | One card for a pipeline that takes its websites from data (6.7, 8.8) | Task | Done | 4 |
 | [TASK-096](TASK-096-zoned-addresses.md) | An IPv6 address with a zone must not pass as a public one (6.7) | Task | Done | 4 |
-| [TASK-097](TASK-097-provider-redirects.md) | A provider's redirect must not leave its host (3.8) | Task | Open | 4 |
+| [TASK-097](TASK-097-provider-redirects.md) | A provider's redirect must not leave its host (3.8) | Task | Done | 4 |
 | [TASK-098](TASK-098-broken-config-data-folder.md) | A broken config.yaml must not move the projects (2.1) | Task | Open | 4 |
 | [TASK-099](TASK-099-true-schedules-and-data.md) | True run times, no invented data, fair checks (6.1, 8.3) | Task | Done | 4 |
 | [TASK-100](TASK-100-form-and-filter-values.md) | Page forms and filters must read numbers the user's way and keep the values they did not change (5.2, 5.5) | Task | Open | 4 |

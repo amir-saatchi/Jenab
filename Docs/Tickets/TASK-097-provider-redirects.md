@@ -1,6 +1,6 @@
 # TASK-097 — A provider's redirect must not leave its host
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 4
 **Needs:** P1-08, TASK-004
 
@@ -25,3 +25,14 @@ What can leave, from reading Go's `net/http` (not run): `x-api-key` and `x-goog-
 - A test for a redirect from https to http on the same host.
 - A test that the redirect error's text holds no key, and that the request is not retried.
 - Tests for the model list and the *Connect* check.
+
+## Result
+Merged on 2026-12-27. Report: [TASK-097-report.md](reports/TASK-097-report.md).
+
+- **The rule:** a redirect is followed only to the connection's own scheme, host and port, as the same request. A self-hosted server may redirect within itself; the key goes nowhere new.
+- Anthropic, Gemini and Ollama leaked the key, and on 307 and 308 the chat. The OpenAI backends did not, as openai-go checks every hop itself; their refusal was retried, though, and its text held the whole address.
+- `NewGuard` builds the one HTTP client of every backend. All of them now wait at most 10 minutes for an answer's headers, as the two SDKs did before.
+
+### Open
+- *Connect* and the model list could have a shorter limit than 10 minutes, and one for the whole answer: a list whose body never ends still hangs.
+- A refused redirect of Ollama's `/api/show` shows no error; the thinking setting is left out, as for any other failure of that request.

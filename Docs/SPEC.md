@@ -619,8 +619,10 @@ The orchestrator owns the agent loop. LLM providers are reached behind Jenab's o
     | `transport` | lost connection, a cut-off or stalled stream | Wait, then retry; no retry for an answer cut at its time limit |
     | `quota` | daily quota or credit used up, often sent as a 429 | No retry: the model stops until the user acts |
     | `too_large` | 413, or a 400 that says the context is exceeded (Anthropic "prompt is too long", OpenAI `context_length_exceeded`, Gemini "exceeds the maximum number of tokens"), also inside a stream | No retry as is: the context is shrunk |
-    | `request` | 400, 401, 403, 404 | No retry: the error is shown |
+    | `request` | 400, 401, 403, 404, a refused redirect | No retry: the error is shown |
 
+  - **Redirects** (TASK-097): a redirect is followed only to the connection's own scheme, host and port, at most 10 in a row, and only as the same request: a 301, 302 or 303 that would turn a POST into a GET is refused. The case of A to Z and a written-out default port don't matter. Any other redirect is refused before anything is sent there, for every kind and every request, so a key and a chat never reach another host or travel in clear text. The error names both addresses without path or query. It never suggests the target as the new base URL, since it may be a login page of the network or an attacker's.
+  - **A silent server** (TASK-097): every backend waits at most 10 minutes for the headers of an answer. This also ends a model list or a *Connect* that gets none.
   - **Waits:** the provider's own wait when it sends one (`retry-after`, or Gemini's `retryDelay` in the body). Otherwise 10 s, 20 s, 40 s, 80 s, then every 100 s. Up to 20 % is added at random, so calls don't all retry at the same moment.
   - **One pause per provider:** when a call is `rate_limited` or `overloaded`, every call to that provider waits until the pause ends, instead of each call trying again on its own. The provider's limit for background calls is also halved (at least 1), then raised by one after every 20 calls in a row that succeed, up to its setting (7.6). A key that another app also uses is handled this way, with nothing to set.
   - How long a caller keeps trying is up to the caller: chat turns and subagents (8.3), pipeline steps (6.5). Starting values, tuned with the benchmark.

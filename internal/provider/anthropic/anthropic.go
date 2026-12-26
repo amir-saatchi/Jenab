@@ -37,12 +37,10 @@ func New(c provider.Connection) (provider.Provider, error) {
 		option.WithBaseURL(c.BaseURL),
 		option.WithAPIKey(c.Key.Reveal()),
 		option.WithMaxRetries(0), // the caller retries (SPEC 3.8)
+		option.WithHTTPClient(g.HTTP),
 		option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 			return g.Do(r, next)
 		}),
-	}
-	if c.HTTP != nil {
-		opts = append(opts, option.WithHTTPClient(c.HTTP))
 	}
 	client := sdk.NewClient(opts...)
 	return &backend{name: c.Name, guard: g, client: &client}, nil
