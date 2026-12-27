@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,7 +24,9 @@ import (
 
 // Settings holds the user settings while the app runs. Readers get the
 // settings now, and a save applies at once (SPEC 7.6), except the data
-// folder, which takes a restart.
+// folder, which takes a restart. A save starts from config.yaml as it is
+// then, so what the user wrote there meanwhile applies with it; nothing
+// watches the file.
 type Settings struct {
 	path string
 	load func(path string) (config.Settings, []config.Problem, error) // config.LoadSettings; for tests
@@ -32,26 +37,33 @@ type Settings struct {
 	apply    []func(config.Settings)
 	// For a config.yaml that gives no data folder (SPEC 2.1): folder is
 	// the one in use, or "" when that is the default and nothing is in
-	// doubt; sure tells that every project is in it, and unread that the
-	// settings aren't from the file, which couldn't be read.
+	// doubt; sure tells that every project is in it.
 	folder string
 	sure   bool
-	unread bool
+	// replaced are the files a save of this run replaced, since they
+	// couldn't be used.
+	replaced []config.Problem
+	// waiting are the restrictions in force that couldn't be saved yet
+	// (restrict).
+	waiting []restriction
+	// pausedOnDoubt: every schedule is paused only since the start couldn't
+	// tell whether it is to be.
+	pausedOnDoubt bool
 
 	applying sync.Mutex // runs the OnChange functions one save at a time
 }
 
 // NewSettings holds s, as loaded from path with problems.
 func NewSettings(path string, s config.Settings, problems []config.Problem) *Settings {
-	return &Settings{path: path, load: config.LoadSettings, s: s, problems: problems}
+	return &Settings{path: path, load: config.LoadSettings, s: s, problems: problems, pausedOnDoubt: s.Scheduler.PausedUnread}
 }
 
 // started tells the settings the data folder in use, for when config.yaml
 // gives none (MoveAtStart).
-func (s *Settings) started(folder string, sure, unread bool) {
+func (s *Settings) started(folder string, sure bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.folder, s.sure, s.unread = folder, sure, unread
+	s.folder, s.sure = folder, sure
 	s.problems = s.withFolder(s.s, s.problems)
 }
 
@@ -80,82 +92,201 @@ func (s *Settings) OnChange(fn func(config.Settings)) {
 	s.mu.Unlock()
 }
 
-// save writes next to config.yaml, keeping its comments, and reads it back,
-// so values out of range come back as problems with their defaults used.
-// What the app keeps there itself, not the Settings screen (Pause all and
-// its resume, the Start at login ask), stays as it is now: a screen
-// opened before a change doesn't undo it.
-func (s *Settings) save(next config.Settings) (config.Settings, []config.Problem, error) {
-	return s.update(func(cur *config.Settings) error {
-		paused, resumed, asked := cur.Scheduler.Paused, cur.Scheduler.ResumedAt, cur.UI.StartAtLoginAsked
-		*cur = next
-		cur.Scheduler.Paused, cur.Scheduler.ResumedAt, cur.UI.StartAtLoginAsked = paused, resumed, asked
-		return nil
-	})
-}
-
 // update changes the settings with fn and saves them, holding the lock
 // from reading to saving, so two changes never undo each other. fn gets a
-// copy whose LLM maps it may change; an error from fn saves nothing.
-func (s *Settings) update(fn func(*config.Settings) error) (config.Settings, []config.Problem, error) {
-	loaded, problems, err := s.write(fn)
-	if err != nil {
-		return loaded, problems, err
+// copy whose LLM maps it may change; an error from fn saves nothing. fn can
+// run more than once, each time on a new copy, when config.yaml changes
+// under the save or can't be saved. chosen are the paths of what the user
+// chose: they are written even if the value in force is that one already,
+// since the file may have one that can't be used. What fn makes stricter
+// applies also when the save fails (restrict); the error says so.
+func (s *Settings) update(fn func(*config.Settings) error, chosen ...[]string) (config.Settings, []config.Problem, error) {
+	loaded, problems, changed, err := s.write(fn, chosen)
+	if changed {
+		s.applyLatest()
 	}
-	s.applyLatest()
-	return loaded, problems, nil
+	return loaded, problems, err
 }
 
 // errReadBack is a save that wrote config.yaml but couldn't read it again:
 // the file has the change, and Get doesn't yet.
 var errReadBack = errors.New("the settings were saved, but reading them back failed")
 
-// write is update without the OnChange functions, under the lock.
-func (s *Settings) write(fn func(*config.Settings) error) (config.Settings, []config.Problem, error) {
+// saveTries is how often a save starts again because config.yaml changed
+// under it.
+const saveTries = 5
+
+// write is update without the OnChange functions, under the lock. changed
+// tells that the settings in force did.
+func (s *Settings) write(fn func(*config.Settings) error, chosen [][]string) (_ config.Settings, _ []config.Problem, changed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := s.s
-	next.LLM.Providers = maps.Clone(next.LLM.Providers)
-	next.LLM.Models = maps.Clone(next.LLM.Models)
-	next.LLM.ProviderMaxParallelCalls = maps.Clone(next.LLM.ProviderMaxParallelCalls)
-	if next.LLM.Providers == nil {
-		next.LLM.Providers = map[string]config.ProviderSettings{}
+	for range saveTries {
+		if err = s.tryWrite(fn, chosen); !errors.Is(err, config.ErrChanged) {
+			break
+		}
 	}
-	if next.LLM.Models == nil {
-		next.LLM.Models = map[string]string{}
+	if errors.Is(err, config.ErrChanged) {
+		err = &UIError{Kind: KindBusy, Message: "Nothing was saved: config.yaml keeps changing. Close the program that writes it, then try again."}
 	}
+	changed = err == nil
+	if err != nil {
+		changed, err = s.restrict(fn, chosen, err)
+	}
+	return s.s, s.allProblems(), changed, err
+}
+
+// read reads config.yaml for a save, with the settings in it, or those in
+// use if it has none that can be used. Its errors are for the user.
+func (s *Settings) read() (f *config.File, cur config.Settings, own bool, err error) {
+	if f, err = config.ReadFile(s.path); err != nil {
+		return nil, cur, false, heldError(err, "read")
+	}
+	cur, own, err = f.Settings()
+	if err != nil {
+		return nil, cur, false, fileError(err)
+	}
+	if !own {
+		cur = s.s
+	}
+	return f, cur, own, nil
+}
+
+// savable tells whether config.yaml can be saved now, as far as that can be
+// known, for a change that has another part to do first, such as storing a
+// key.
+func (s *Settings) savable() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, _, _, err := s.read()
+	if err != nil {
+		return err
+	}
+	return heldError(f.Replaceable(), "written")
+}
+
+// has tells whether path is one of paths.
+func has(paths [][]string, path ...string) bool {
+	return slices.ContainsFunc(paths, func(p []string) bool { return slices.Equal(p, path) })
+}
+
+// cloned is c with LLM maps of its own.
+func cloned(c config.Settings) config.Settings {
+	c.LLM.Providers = maps.Clone(c.LLM.Providers)
+	c.LLM.Models = maps.Clone(c.LLM.Models)
+	c.LLM.ProviderMaxParallelCalls = maps.Clone(c.LLM.ProviderMaxParallelCalls)
+	if c.LLM.Providers == nil {
+		c.LLM.Providers = map[string]config.ProviderSettings{}
+	}
+	if c.LLM.Models == nil {
+		c.LLM.Models = map[string]string{}
+	}
+	return c
+}
+
+// tryWrite changes the settings with fn, starting from config.yaml as it is
+// now, so what the user wrote there while the app runs stays, and applies
+// with this save. A file with no settings that can be used takes those in
+// use, with what can be seen of the restrictions in it. It gives
+// config.ErrChanged when the file changed meanwhile, with nothing saved.
+func (s *Settings) tryWrite(fn func(*config.Settings) error, chosen [][]string) error {
+	f, base, own, err := s.read()
+	if err != nil {
+		return err
+	}
+	kept := f.Heed(&base)
+	// Pause all stays as it is while the file doesn't plainly say otherwise:
+	// a line gone, as one that can't be read, is no wish to start every
+	// schedule. Only a pause that came from a doubt ends with it.
+	if own && (base.Scheduler.PausedUnread || s.s.Scheduler.Paused && !s.pausedOnDoubt && !f.Has("scheduler.paused")) {
+		base.Scheduler.Paused = s.s.Scheduler.Paused
+	}
+	// The restrictions not saved yet go before this change, which can undo
+	// them. Those on other apps wait while mcp_off is in doubt.
+	var waiting []restriction
+	for _, r := range s.waiting {
+		if base.MCPOffUnread && (r.path == "mcp_off" || r.path == "mcp" && r.s.MCP != config.MCPModeOff) {
+			waiting = append(waiting, r)
+			continue
+		}
+		base.Tighten(r.s, r.path)
+		chosen = append(slices.Clip(chosen), strings.Split(r.path, "."))
+	}
+	next := cloned(base)
 	if err := fn(&next); err != nil {
-		return s.s, s.problems, err
+		return err
 	}
+	chose := func(path ...string) bool { return has(chosen, path...) }
 	// Settings that give no data folder keep giving none until the user
 	// picks one: the file's lines stay. A file without a line gets the
 	// folder in use, if every project is there; else it stays without one,
 	// so the next start moves nothing either.
-	picked := next.DataFolder != s.s.DataFolder
-	next.DataFolderUnset = s.s.DataFolderUnset && !picked
-	switch lines := config.DataFolderLines(s.path); {
-	case lines == 0 && next.DataFolderUnset && s.sure:
+	next.DataFolderUnset = base.DataFolderUnset && next.DataFolder == base.DataFolder && !chose("data_folder")
+	if next.DataFolderUnset && !f.HasFolder() && s.sure {
 		next.DataFolder, next.DataFolderUnset = s.folder, false
-	case lines > 1 && !picked:
-		// Added while the app runs: all stay, and as at a start with such
-		// a file, the user is to say which one it is.
-		next.DataFolder, next.DataFolderUnset = "", true
 	}
-	if s.unread {
-		if err := config.CopyUnread(s.path); err != nil {
-			return s.s, s.problems, err
-		}
+	// Which projects mcp_off keeps from other apps isn't known, so nothing
+	// here may open them, nor replace the line.
+	next.MCPOffUnread = base.MCPOffUnread
+	if base.MCPOffUnread && (next.MCPOn() || chose("mcp_off") || !slices.Equal(next.MCPOff, base.MCPOff)) {
+		return invalid("Nothing was saved: other apps (MCP) stay off, since mcp_off in config.yaml, the projects kept from them, can't be read. " +
+			"Correct it there first: a list of projects' IDs, or [] for none.")
 	}
-	if err := config.SaveSettings(s.path, next); err != nil {
-		return s.s, s.problems, err
+	next.Scheduler.PausedUnread = base.Scheduler.PausedUnread && next.Scheduler.Paused == base.Scheduler.Paused && !chose("scheduler", "paused")
+	// A resume counts from now, also one by hand, so the next start doesn't
+	// catch up the pause.
+	if sc := &next.Scheduler; s.s.Scheduler.Paused && !sc.Paused && !sc.ResumedAt.After(s.s.Scheduler.ResumedAt) {
+		sc.ResumedAt = time.Now().UTC()
+	}
+	if err := f.Save(next, chosen...); err != nil {
+		return heldError(fileError(err), "written")
 	}
 	loaded, problems, err := s.load(s.path)
 	if err != nil {
-		return s.s, s.problems, fmt.Errorf("%w: %w", errReadBack, err)
+		return fmt.Errorf("%w: %w", errReadBack, err)
 	}
-	problems = s.withFolder(loaded, problems)
-	s.s, s.problems, s.unread = loaded, problems, false
-	return loaded, problems, nil
+	if loaded.Scheduler.PausedUnread {
+		loaded.Scheduler.Paused = next.Scheduler.Paused // it counts from the next start
+	}
+	if p := f.Unusable(); p != nil {
+		p.Msg += "; the file couldn't be used, so the settings in use were saved in its place. What was in it is in " + f.Copy + ": copy what you need from there"
+		if len(kept) > 0 {
+			p.Msg += ". What it restricts is kept as far as it could be read: " + strings.Join(kept, ", ")
+		}
+		s.replaced = append(s.replaced, *p)
+	}
+	s.s, s.problems, s.waiting = loaded, append(s.withFolder(loaded, problems), s.replaced...), waiting
+	s.pausedOnDoubt = s.pausedOnDoubt && loaded.Scheduler.PausedUnread
+	return nil
+}
+
+// fileError is err for the user if it says what to change in config.yaml
+// before it can be saved: a config.TwiceError or a config.UsedError.
+func fileError(err error) error {
+	var text string
+	if te, ok := errors.AsType[*config.TwiceError](err); ok {
+		text = te.Error()
+	} else if ue, ok := errors.AsType[*config.UsedError](err); ok {
+		text = ue.Error()
+	} else {
+		return err
+	}
+	return invalid("N" + strings.TrimPrefix(text, "n") + ".")
+}
+
+// heldError is err for the user if config.yaml couldn't be read or written,
+// most often since another program holds it.
+func heldError(err error, what string) error {
+	if err == nil {
+		return nil
+	}
+	_, path := errors.AsType[*fs.PathError](err)
+	_, link := errors.AsType[*os.LinkError](err)
+	if !path && !link {
+		return err
+	}
+	return &UIError{Kind: KindBusy, Message: "Nothing was saved: config.yaml can't be " + what + ". If another program has it open, close it there, then try again.",
+		Details: err.Error(), Cause: err}
 }
 
 // applyLatest calls the OnChange functions with the settings now, one save
@@ -174,7 +305,7 @@ func (s *Settings) applyLatest() {
 func (s *Settings) view() SettingsView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return settingsView(s.s, s.problems)
+	return settingsView(s.s, s.allProblems())
 }
 
 func settingsView(s config.Settings, ps []config.Problem) SettingsView {
@@ -274,20 +405,6 @@ func (s *SettingsService) CheckFolder(ctx context.Context, dir string) (w *proje
 func (s *SettingsService) Get(ctx context.Context) (v SettingsView, err error) {
 	defer s.guard("settings.get", &err)
 	return s.withKeys(s.settings.view()), nil
-}
-
-// Save stores the settings and applies them.
-func (s *SettingsService) Save(ctx context.Context, next config.Settings) (v SettingsView, err error) {
-	defer s.guard("settings.save", &err)
-	if dir := next.DataFolder; dir != "" && dir != s.settings.Get().DataFolder {
-		// A folder the projects can't move to is refused, not reset to the
-		// default (TASK-068).
-		if err := s.dataFolderError(ctx, dir); err != nil {
-			return s.withKeys(s.settings.view()), err
-		}
-	}
-	loaded, problems, err := s.settings.save(next)
-	return s.withKeys(settingsView(loaded, problems)), err
 }
 
 // ProviderStatus is a connected provider's state, for the bottom bar

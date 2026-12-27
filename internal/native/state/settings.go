@@ -16,7 +16,6 @@ import (
 // it.
 type SettingsAPI interface {
 	Get(ctx context.Context) (app.SettingsView, error)
-	Save(ctx context.Context, next config.Settings) (app.SettingsView, error)
 	SaveChanges(ctx context.Context, base, next config.Settings) (app.SettingsView, error)
 	Models(ctx context.Context) ([]app.ModelGroup, error)
 	Started(ctx context.Context) (app.Started, error)
@@ -242,7 +241,8 @@ func (s *Settings) LoadStarted() <-chan error {
 // Edit makes a change to the settings. The view shows it at once; it is
 // saved after the edits before it: the values it changed from the
 // settings as last saved, on top of the settings the app has now. A
-// failed save takes it out again.
+// failed save takes it out again, and reads the settings: what the edit
+// restricts can be in force all the same.
 // change only sets values: it runs on a copy each time the view is shown
 // and once more for the save. An edit made before the settings are read
 // reads them first, and shows once they are.
@@ -274,7 +274,12 @@ func (s *Settings) Edit(change func(*config.Settings)) <-chan error {
 		next := cloneSettings(saved.Settings)
 		change(&next)
 		v, err := s.api.SaveChanges(background, saved.Settings, next)
-		if err == nil {
+		ok := err == nil
+		if !ok {
+			now, gerr := s.api.Get(background)
+			v, ok = now, gerr == nil
+		}
+		if ok {
 			s.mu.Lock()
 			s.saved = &v
 			s.mu.Unlock()

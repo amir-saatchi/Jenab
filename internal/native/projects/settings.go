@@ -143,8 +143,12 @@ func (s *Screens) otherApps(c *kit.Context, p id.Project) {
 	st := s.Stores
 	v := st.Settings.View
 	text := "Agents on this computer, such as Claude Code, can use it over MCP, as Settings › General › Other apps (MCP) allows. Off keeps it from them."
+	unread := v != nil && v.Settings.MCPOffUnread
+	if unread {
+		text = "Off for every project: mcp_off in config.yaml, the projects kept from other apps, can't be read. Settings lists what to correct."
+	}
 	kit.SettingRow(c, otherAppsLabel, text, func() {
-		if v == nil {
+		if v == nil || unread {
 			return
 		}
 		on := v.Settings.MCPProjectOn(string(p))

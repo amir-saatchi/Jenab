@@ -91,6 +91,10 @@ func NewServices(s Services) Bound {
 		// The cards of writes from other apps follow the permission for
 		// changes (mcp_ask) as it changes; none is answered by it.
 		s.Settings.OnChange(func(c config.Settings) { waits.setMode(c.MCPAsk) })
+		if s.Scheduler != nil {
+			// Pause all (PauseAll), also written in config.yaml by hand.
+			s.Settings.OnChange(func(c config.Settings) { s.Scheduler.SetPaused(c.Scheduler.Paused) })
+		}
 	}
 	return Bound{
 		Project: &ProjectService{base: b, projects: s.Projects, emit: emit},

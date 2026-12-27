@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/amir-saatchi/jenab/internal/provider"
 )
 
 // hold opens file as another program would, sharing only what share says,
@@ -84,4 +87,59 @@ func TestAConfigAnotherProgramHolds(t *testing.T) {
 		t.Errorf("next start: %+v, %s", r.moved, r.problems())
 	}
 	r.in(dir, ps...)
+}
+
+// Another program holds config.yaml during a save, to read it alone or
+// without letting it be replaced: the save says so, changes nothing, and
+// works once the file is free.
+func TestASaveWhileAnotherProgramHoldsTheConfig(t *testing.T) {
+	root := t.TempDir()
+	paths, dir, _ := custom(t, root)
+	r := startApp(t, root)
+	defer r.stop()
+	text := folderLine(dir) + "llm:\n  turn_max_requests: 7\n"
+	write(t, paths.Settings, text)
+	for _, share := range []uint32{0, syscall.FILE_SHARE_READ} {
+		free := hold(t, paths.Settings, share)
+		err := r.change(dark)
+		free()
+		r.refused(err, text, "another program")
+		if got := r.live.Get().UI.Theme; got == "dark" {
+			t.Error("the setting applies without being saved")
+		}
+	}
+	if err := r.change(dark); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.live.Get(); s.UI.Theme != "dark" || s.LLM.TurnMaxRequests != 7 {
+		t.Errorf("in use: %s, %d", s.UI.Theme, s.LLM.TurnMaxRequests)
+	}
+}
+
+// While another program holds config.yaml, Pause all is in force without
+// being saved, and no key is changed for a provider that can't be.
+func TestARestrictionWhileAnotherProgramHoldsTheConfig(t *testing.T) {
+	ctx := context.Background()
+	for _, share := range []uint32{0, syscall.FILE_SHARE_READ, syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE} {
+		r := newSchedRun(t)
+		r.fp.Listed = []provider.ModelInfo{{ID: "gemini-3.8-flash"}}
+		free := hold(t, r.paths.Settings, share)
+		_, err := r.ps.PauseAll(ctx, true)
+		_, cerr := r.svc.Settings.Connect(ctx, ConnectRequest{Name: "g", Kind: string(provider.KindGemini), Key: "g-key-0123456789"})
+		cheap := r.settings.savable()
+		free()
+		uiErr(t, err, KindBusy)
+		if !strings.Contains(err.Error(), "until Jenab closes") || !strings.Contains(err.Error(), "another program") {
+			t.Errorf("err = %v", err)
+		}
+		r.paused("held", true)
+		uiErr(t, cerr, KindBusy)
+		uiErr(t, cheap, KindBusy) // so the keychain wasn't touched
+		if _, err := r.secrets.Get(provider.KeyName("g")); err == nil {
+			t.Error("the key is stored")
+		}
+		r.theme("dark")
+		r.restart()
+		r.paused("the next start", true)
+	}
 }

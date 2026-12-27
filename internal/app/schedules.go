@@ -86,20 +86,14 @@ func (s *PipelineService) PauseAll(ctx context.Context, on bool) (sc Schedules, 
 	if s.sched == nil || s.settings == nil {
 		return Schedules{}, errNoScheduler
 	}
-	resumed, changed := s.sched.SetPaused(on)
-	if changed {
+	// The scheduler follows the settings (NewServices), so another save that
+	// applies its own at the same moment never resumes what this paused. A
+	// pause applies also when it can't be saved, and err says so.
+	if s.sched.Paused() != on || s.settings.Get().Scheduler.PausedUnread {
 		_, _, err = s.settings.update(func(c *config.Settings) error {
 			c.Scheduler.Paused = on
-			if !on {
-				c.Scheduler.ResumedAt = resumed.UTC()
-			}
 			return nil
-		})
-		if err != nil {
-			// Not kept: the scheduler goes back, so what shows is what a
-			// restart would do.
-			s.sched.SetPaused(!on)
-		}
+		}, []string{"scheduler", "paused"})
 	}
 	sc, serr := s.Schedules(ctx)
 	return sc, errors.Join(err, serr)
@@ -178,7 +172,7 @@ func (s *SettingsService) loginAsked() error {
 	_, _, err := s.settings.update(func(c *config.Settings) error {
 		c.UI.StartAtLoginAsked = true
 		return nil
-	})
+	}, []string{"ui", "start_at_login_asked"})
 	return err
 }
 

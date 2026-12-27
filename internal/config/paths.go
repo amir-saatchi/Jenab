@@ -73,7 +73,7 @@ func (p Paths) LastFolder() (string, error) {
 // SaveLastFolder records dir in LastData, in one step: half a path could
 // name another folder.
 func (p Paths) SaveLastFolder(dir string) error {
-	return writeFile(p.LastData, []byte(dir+"\n"))
+	return writeFile(p.LastData, []byte(dir+"\n"), nil)
 }
 
 // userDataDir is the per-user folder for app data that is not synced:

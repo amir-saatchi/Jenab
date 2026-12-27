@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
 	"github.com/amir-saatchi/jenab/internal/store"
@@ -410,6 +411,18 @@ func TestCleanRuns(t *testing.T) {
 			}
 		}
 		return rid
+	}
+	// The most config.yaml takes, and values above it that would overflow,
+	// delete nothing (TASK-102).
+	ancient := add(3650*day, 3650*day, false)
+	for _, days := range []int{config.MaxKeepDays, 200000, 213504} {
+		previews, runs := config.SchedulerSettings{RunPreviewDays: days, RunKeepDays: days}.Keep()
+		if rep, err := db.CleanRuns(e.ctx, now, previews, runs); err != nil || rep.Runs != 0 || rep.Previews != 0 {
+			t.Errorf("%d days: %+v, %v", days, rep, err)
+		}
+	}
+	if rep, err := db.CleanRuns(e.ctx, now, 0, 0); err != nil || rep.Runs != 1 {
+		t.Fatalf("%s: %+v, %v", ancient, rep, err)
 	}
 	fresh, old, oldRunning := add(day, day, false), add(400*day, 400*day, false), add(400*day, 400*day, true)
 	// A run that started 4 months ago and ended a day ago: its previews go

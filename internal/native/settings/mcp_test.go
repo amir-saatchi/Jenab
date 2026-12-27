@@ -59,3 +59,14 @@ func TestOtherAppsCanUseThisProject(t *testing.T) {
 		t.Errorf("mcp_off = %v", got)
 	}
 }
+
+// With an mcp_off that can't be read, a project's settings say so and have
+// no switch: it would change nothing (TASK-102).
+func TestOtherAppsWithAnUnreadableMCPOff(t *testing.T) {
+	s := seed()
+	s.View.Settings.MCPOffUnread = true
+	x := start(t, false, s)
+	x.click(t, "Project settings")
+	shows(t, x.tt, "Other apps can use this project",
+		"Off for every project: mcp_off in config.yaml, the projects kept from other apps, can't be read. Settings lists what to correct.")
+}

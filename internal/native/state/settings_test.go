@@ -12,7 +12,7 @@ import (
 	"github.com/amir-saatchi/jenab/internal/config"
 )
 
-// fakeSettings saves like Go: Save replaces all the settings. Each Save
+// fakeSettings saves like Go: SaveChanges merges. Each save
 // waits until release is called, so edits can overlap.
 type fakeSettings struct {
 	mu       sync.Mutex
@@ -20,6 +20,7 @@ type fakeSettings struct {
 	saves    []config.Settings
 	waiting  []chan struct{}
 	failNext bool
+	inForce  func(*config.Settings) // what a failed save changes all the same
 }
 
 func (f *fakeSettings) view() app.SettingsView {
@@ -46,7 +47,7 @@ func (f *fakeSettings) Connect(_ context.Context, req app.ConnectRequest) (app.C
 	return app.ConnectResult{View: f.view(), Provider: req.Name}, nil
 }
 
-func (f *fakeSettings) SaveChanges(ctx context.Context, base, next config.Settings) (app.SettingsView, error) {
+func (f *fakeSettings) SaveChanges(_ context.Context, base, next config.Settings) (app.SettingsView, error) {
 	f.mu.Lock()
 	cur := cloneSettings(f.disk)
 	f.mu.Unlock()
@@ -54,10 +55,10 @@ func (f *fakeSettings) SaveChanges(ctx context.Context, base, next config.Settin
 	if err != nil {
 		return app.SettingsView{}, err
 	}
-	return f.Save(ctx, merged)
+	return f.save(merged)
 }
 
-func (f *fakeSettings) Save(_ context.Context, next config.Settings) (app.SettingsView, error) {
+func (f *fakeSettings) save(next config.Settings) (app.SettingsView, error) {
 	ch := make(chan struct{})
 	f.mu.Lock()
 	f.saves = append(f.saves, cloneSettings(next))
@@ -68,13 +69,17 @@ func (f *fakeSettings) Save(_ context.Context, next config.Settings) (app.Settin
 	defer f.mu.Unlock()
 	if f.failNext {
 		f.failNext = false
+		if f.inForce != nil {
+			f.disk = cloneSettings(f.disk)
+			f.inForce(&f.disk)
+		}
 		return app.SettingsView{}, errors.New("disk full")
 	}
 	f.disk = cloneSettings(next)
 	return f.view(), nil
 }
 
-// release lets the next Save finish.
+// release lets the next save finish.
 func (f *fakeSettings) release(t *testing.T, l *loop) {
 	t.Helper()
 	until(t, l, func() bool {
@@ -148,6 +153,31 @@ func TestAFailedSaveTakesItsEditOut(t *testing.T) {
 	await(t, l, b)
 	same(t, f.onDisk().DevTools, false)
 	same(t, f.onDisk().Approvals.DefaultLevel, "strict")
+}
+
+// What a failed save puts in force all the same, such as other apps turned
+// off while config.yaml is held, shows, and the next edit starts from it.
+func TestAFailedSaveShowsWhatIsInForce(t *testing.T) {
+	s, f, l, _ := newSettings(t)
+	f.mu.Lock()
+	f.disk = cloneSettings(f.disk)
+	f.disk.MCP = config.MCPModeChange
+	f.mu.Unlock()
+	if err := await(t, l, s.Load()); err != nil {
+		t.Fatal(err)
+	}
+	off := func(c *config.Settings) { c.MCP = config.MCPModeOff }
+	f.mu.Lock()
+	f.failNext, f.inForce = true, off
+	f.mu.Unlock()
+	done := s.Edit(off)
+	f.release(t, l)
+	if err := await(t, l, done); err == nil {
+		t.Fatal("no error")
+	}
+	if got := s.View.Settings.MCP; got != config.MCPModeOff {
+		t.Errorf("shown: mcp %q", got)
+	}
 }
 
 func TestSetThemeAppliesAtOnceAndGoesBackIfItsSaveFails(t *testing.T) {

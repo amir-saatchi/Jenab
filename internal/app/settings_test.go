@@ -27,7 +27,7 @@ func TestSettingsService(t *testing.T) {
 	next.UI.Theme = "dark"
 	next.LLM.MaxParallelCalls = 3
 	next.Context.HistoryMinTurns = -5 // out of range: the default is used
-	v, err = ss.Save(ctx, next)
+	v, err = ss.SaveChanges(ctx, v.Settings, next)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -31,7 +31,7 @@ func TestPauseAllService(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sched.Stop()
-	ps := &PipelineService{base: e.svc.Pipelines.base, runs: runs, sched: sched, settings: e.settings, projects: e.pm}
+	ps := NewServices(Services{Projects: e.pm, Registry: e.reg, Settings: e.settings, Runs: runs, Scheduler: sched}).Pipelines
 	stale, err := e.svc.Settings.Get(ctx) // the Settings screen, opened before the pause
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestPauseAllService(t *testing.T) {
 	}
 	next := stale.Settings
 	next.UI.Theme = "dark"
-	if _, err := e.svc.Settings.Save(ctx, next); err != nil {
+	if _, err := e.svc.Settings.SaveChanges(ctx, stale.Settings, next); err != nil {
 		t.Fatal(err)
 	}
 	if s := e.settings.Get(); !s.Scheduler.Paused || s.UI.Theme != "dark" {

@@ -44,7 +44,7 @@ func cards(t *testing.T, e *env, n int) []MCPApproval {
 // it.
 func setAskQuietly(t *testing.T, e *env, ask string) {
 	t.Helper()
-	if _, _, err := e.settings.write(func(c *config.Settings) error { c.MCPAsk = ask; return nil }); err != nil {
+	if _, _, _, err := e.settings.write(func(c *config.Settings) error { c.MCPAsk = ask; return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 }

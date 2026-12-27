@@ -111,29 +111,21 @@ func TestASecondDocument(t *testing.T) {
 		{"ui: {}\n...\n# mine\n", 0},
 	} {
 		path := writeConfig(t, c.text)
-		_, probs, err := LoadSettings(path)
+		s, probs, err := LoadSettings(path)
 		if (err != nil) != (c.line > 0) || len(probs) != 0 {
 			t.Errorf("%q: %v, %v", c.text, probs, err)
 		}
-		if p := unreadable(path, cmp.Or(err, errors.New(""))); p.Line != c.line {
+		if p := unreadable(path, cmp.Or(err, errors.New("")), s); p.Line != c.line {
 			t.Errorf("%q: line %d, want %d: %s", c.text, p.Line, c.line, p.Msg)
 		}
 		if migrated, err := MigrateSettings(path); migrated || err != nil {
 			t.Errorf("%q: migrated %v, %v", c.text, migrated, err)
 		}
-		if err := CopyUnread(path); err != nil {
-			t.Fatal(err)
-		}
-		_, err = os.Stat(path + ".broken")
-		if copied := err == nil; copied != (c.line == 0) { // SaveSettings copies the others
-			t.Errorf("%q: copied %v", c.text, copied)
-		}
-		os.Remove(path + ".broken")
-		if n := DataFolderLines(path); n != 0 {
-			t.Errorf("%q has %d data_folder lines", c.text, n)
+		if f, err := ReadFile(path); err != nil || f.HasFolder() || (f.Unusable() != nil) != (c.line > 0) {
+			t.Errorf("%q: a data_folder line %v, unusable %v, %v", c.text, f.HasFolder(), f.Unusable(), err)
 		}
 
-		s := noFolder()
+		s = noFolder()
 		s.UI.Theme = "light"
 		if err := SaveSettings(path, s); err != nil {
 			t.Fatal(err)

@@ -9,14 +9,17 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// p1 is a project's ID.
+const p1 = "01KA0000000000000000000001"
+
 // The MCP settings (SPEC 8.12, TASK-087).
 func TestMCPDefaults(t *testing.T) {
 	d := Defaults()
-	if d.MCP != MCPModeOff || d.MCPAsk != MCPAskNever || len(d.MCPOff) != 0 || d.MCPOn() || d.MCPWrites() || !d.MCPProjectOn("p1") {
+	if d.MCP != MCPModeOff || d.MCPAsk != MCPAskNever || len(d.MCPOff) != 0 || d.MCPOn() || d.MCPWrites() || !d.MCPProjectOn(p1) {
 		t.Errorf("defaults: %q %q %v", d.MCP, d.MCPAsk, d.MCPOff)
 	}
-	s, probs, err := ParseSettings([]byte("mcp: change\nmcp_ask: every\nmcp_off: [p1]\n"))
-	if err != nil || len(probs) != 0 || !s.MCPOn() || !s.MCPWrites() || s.MCPAsk != MCPAskEvery || s.MCPProjectOn("p1") || !s.MCPProjectOn("p2") {
+	s, probs, err := ParseSettings([]byte("mcp: change\nmcp_ask: every\nmcp_off: [" + p1 + "]\n"))
+	if err != nil || len(probs) != 0 || !s.MCPOn() || !s.MCPWrites() || s.MCPAsk != MCPAskEvery || s.MCPProjectOn(p1) || !s.MCPProjectOn("p2") {
 		t.Errorf("%+v %v %v", s, probs, err)
 	}
 	// Plain off reads as text, not as a YAML 1.1 bool.
@@ -24,7 +27,7 @@ func TestMCPDefaults(t *testing.T) {
 		t.Errorf("mcp: off: %q %v", s.MCP, probs)
 	}
 	s, probs, _ = ParseSettings([]byte("mcp: write\nmcp_ask: sometimes\n"))
-	if s.MCP != MCPModeOff || s.MCPAsk != MCPAskNever || len(probs) != 2 {
+	if s.MCP != MCPModeOff || s.MCPAsk != MCPAskEvery || len(probs) != 2 {
 		t.Errorf("bad values: %q %q %v", s.MCP, s.MCPAsk, probs)
 	}
 }
@@ -34,17 +37,17 @@ func TestMCPDefaults(t *testing.T) {
 func TestMCPLegacyKeys(t *testing.T) {
 	for _, c := range []struct{ file, want string }{
 		{"mcp_server: false\nmcp_writes: []\nmcp_create_projects: false\n", MCPModeOff},
-		{"mcp_server: false\nmcp_writes: [p1]\nmcp_create_projects: true\n", MCPModeOff},
+		{"mcp_server: false\nmcp_writes: [" + p1 + "]\nmcp_create_projects: true\n", MCPModeOff},
 		{"mcp_server: true\nmcp_writes: []\nmcp_create_projects: false\n", MCPModeRead},
 		{"mcp_server: true\n", MCPModeRead},
-		{"mcp_server: true\nmcp_writes: [p1]\nmcp_create_projects: false\n", MCPModeChange},
+		{"mcp_server: true\nmcp_writes: [" + p1 + "]\nmcp_create_projects: false\n", MCPModeChange},
 		{"mcp_server: true\nmcp_writes: []\nmcp_create_projects: true\n", MCPModeChange},
 		{"mcp_server: true\nmcp_writes: [p1, p2]\nmcp_create_projects: true\n", MCPModeChange},
 		{"mcp_server: yes please\n", MCPModeOff}, // the wrong type counts as off
-		{"mcp_writes: [p1]\n", MCPModeOff},
+		{"mcp_writes: [" + p1 + "]\n", MCPModeOff},
 		// mcp wins over the old keys, as after an older build saved them
 		// again.
-		{"mcp: read\nmcp_server: true\nmcp_writes: [p1]\n", MCPModeRead},
+		{"mcp: read\nmcp_server: true\nmcp_writes: [" + p1 + "]\n", MCPModeRead},
 	} {
 		s, probs, err := ParseSettings([]byte(c.file))
 		if err != nil || s.MCP != c.want || s.MCPAsk != MCPAskNever || len(probs) != 0 {
@@ -59,7 +62,7 @@ func TestMCPLegacyKeys(t *testing.T) {
 func TestMigrateSettings(t *testing.T) {
 	path := writeConfig(t, "# mine\nui:\n  theme: dark   # I like it\n"+
 		"mcp_server: true                     # old comment\n"+
-		"mcp_writes: [p1]\n"+
+		"mcp_writes: ["+p1+"]\n"+
 		"mcp_create_projects: false\n"+
 		"future_key: 1\n")
 	migrated, err := MigrateSettings(path)
@@ -112,8 +115,8 @@ func TestMigrateSettingsOnDisk(t *testing.T) {
 		{"on with create", "mcp_server: true\nmcp_writes: []\nmcp_create_projects: true\n", MCPModeChange},
 		{"on alone", "mcp_server: true\nmcp_writes: []\nmcp_create_projects: false\n", MCPModeRead},
 		{"on, no other keys", "mcp_server: true\n", MCPModeRead},
-		{"off with writes", "mcp_server: false\nmcp_writes: [p1]\nmcp_create_projects: true\n", MCPModeOff},
-		{"missing", "mcp_writes: [p1]\nmcp_create_projects: true\n", MCPModeOff},
+		{"off with writes", "mcp_server: false\nmcp_writes: [" + p1 + "]\nmcp_create_projects: true\n", MCPModeOff},
+		{"missing", "mcp_writes: [" + p1 + "]\nmcp_create_projects: true\n", MCPModeOff},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := writeConfig(t, "ui:\n  theme: dark\n"+c.old+"context:\n  tool_preview_tokens: 900\n")
@@ -157,7 +160,7 @@ func TestMigrateSettingsOnDisk(t *testing.T) {
 
 // Any save drops the old keys, even when mcp is there already.
 func TestSaveDropsLegacyKeys(t *testing.T) {
-	path := writeConfig(t, "mcp: read          # mine\nmcp_server: true\nmcp_writes: [p1]\n")
+	path := writeConfig(t, "mcp: read          # mine\nmcp_server: true\nmcp_writes: ["+p1+"]\n")
 	s, _, err := LoadSettings(path)
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +200,7 @@ type oldSettings struct {
 func TestOlderBuildReadsTheNewFile(t *testing.T) {
 	path := writeConfig(t, "")
 	s := Defaults()
-	s.MCP, s.MCPAsk, s.MCPOff = MCPModeChange, MCPAskAlways, []string{"p1"}
+	s.MCP, s.MCPAsk, s.MCPOff = MCPModeChange, MCPAskAlways, []string{p1}
 	if err := SaveSettings(path, s); err != nil {
 		t.Fatal(err)
 	}

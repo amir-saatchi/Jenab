@@ -43,7 +43,7 @@ func TestTheDataFolderIsRefusedWhereProjectsCantMove(t *testing.T) {
 		}
 		next := e.settings.Get()
 		next.DataFolder = c.dir
-		if _, err := ss.Save(ctx, next); !errors.As(err, &ue) || !strings.Contains(ue.Message, c.want) {
+		if _, err := ss.SaveChanges(ctx, e.settings.Get(), next); !errors.As(err, &ue) || !strings.Contains(ue.Message, c.want) {
 			t.Errorf("Save(%q) = %v", c.dir, err)
 		}
 		if got := e.settings.Get().DataFolder; got != "" {
@@ -56,13 +56,13 @@ func TestTheDataFolderIsRefusedWhereProjectsCantMove(t *testing.T) {
 	}
 	next := e.settings.Get()
 	next.DataFolder = good
-	if _, err := ss.Save(ctx, next); err != nil || e.settings.Get().DataFolder != good {
+	if _, err := ss.SaveChanges(ctx, e.settings.Get(), next); err != nil || e.settings.Get().DataFolder != good {
 		t.Errorf("Save(good) = %v; data folder %q", err, e.settings.Get().DataFolder)
 	}
 	// A save that keeps the folder isn't checked again.
 	next = e.settings.Get()
 	next.DevTools = !next.DevTools
-	if _, err := ss.Save(ctx, next); err != nil {
+	if _, err := ss.SaveChanges(ctx, e.settings.Get(), next); err != nil {
 		t.Errorf("Save(same folder) = %v", err)
 	}
 }

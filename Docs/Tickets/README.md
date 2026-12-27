@@ -156,7 +156,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-099](TASK-099-true-schedules-and-data.md) | True run times, no invented data, fair checks (6.1, 8.3) | Task | Done | 4 |
 | [TASK-100](TASK-100-form-and-filter-values.md) | Page forms and filters must read numbers the user's way and keep the values they did not change (5.2, 5.5) | Task | Open | 4 |
 | [TASK-101](TASK-101-chart-size-and-filter-options.md) | A chart must stay within its size limits, and a page filter's options must follow the data (5.2, 5.4) | Task | Open | 4 |
-| [TASK-102](TASK-102-settings-file-safety.md) | A save must keep hand edits in config.yaml, and a bad value there must not delete or expose more (2.1, 6.6, 8.12) | Task | Open | 4 |
+| [TASK-102](TASK-102-settings-file-safety.md) | A save must keep hand edits in config.yaml, and a bad value there must not delete or expose more (2.1, 6.6, 8.12) | Task | Done | 4 |
 | [TASK-103](TASK-103-connect-form-and-stores.md) | The settings screens and stores must not share data across threads, lose typed text or keep every opened file (3.3, 3.9, 4.7) | Task | Open | 4 |
 | [TASK-104](TASK-104-stream-errors-and-late-message.md) | A provider's error must stop the turn with its reason, and every message must get an answer (3.8, 8.3) | Task | Open | 4 |
 | [TASK-105](TASK-105-pipeline-numbers-and-clock.md) | A pipeline keeps whole numbers exact, and schedules come back after a wrong clock is corrected (6.5, 6.2) | Task | Open | 4 |

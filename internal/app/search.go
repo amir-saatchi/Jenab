@@ -115,14 +115,20 @@ func (s *SettingsService) SetSearchProvider(ctx context.Context, r SearchForm) (
 	// it, together.
 	s.searchMu.Lock()
 	defer s.searchMu.Unlock()
+	if err := s.settings.savable(); err != nil {
+		return st, err
+	}
 	typed := strings.TrimSpace(r.Key)
-	var undo func()
+	undo := func() error { return nil }
 	switch {
 	case p.Kind == web.ProviderTavily && typed != "":
 		if s.secrets == nil {
 			return st, invalid("Keys can't be stored here.")
 		}
-		if undo, err = s.setSearchKey(typed); err != nil {
+		if undo, err = s.keepKeys(SearchKeyName); err != nil {
+			return st, err
+		}
+		if err := s.secrets.Set(SearchKeyName, typed); err != nil {
 			return st, err
 		}
 	case p.Kind == web.ProviderTavily:
@@ -137,13 +143,8 @@ func (s *SettingsService) SetSearchProvider(ctx context.Context, r SearchForm) (
 	if _, _, err := s.settings.update(func(next *config.Settings) error {
 		next.Search = config.SearchSettings{Provider: p.Kind, URL: p.URL}
 		return nil
-	}); err != nil {
-		// Once the file is written it names the provider, so the key stays,
-		// also when reading the file back failed.
-		if undo != nil && !errors.Is(err, errReadBack) {
-			undo()
-		}
-		return st, err
+	}, []string{"search"}); err != nil {
+		return st, s.notSaved(err, undo)
 	}
 	if p.Kind != web.ProviderTavily {
 		if err := s.deleteSearchKey(); err != nil {
@@ -151,30 +152,6 @@ func (s *SettingsService) SetSearchProvider(ctx context.Context, r SearchForm) (
 		}
 	}
 	return s.searchSetup(), nil
-}
-
-// setSearchKey stores Tavily's key, and returns how to put back the key
-// stored before, or none, should the setting fail to save.
-func (s *SettingsService) setSearchKey(key string) (undo func(), err error) {
-	old, err := s.secrets.Get(SearchKeyName)
-	had := err == nil
-	if err != nil && !errors.Is(err, secret.ErrNotFound) {
-		return nil, fmt.Errorf("reading the keychain: %w", err)
-	}
-	if err := s.secrets.Set(SearchKeyName, key); err != nil {
-		return nil, err
-	}
-	return func() {
-		var err error
-		if had {
-			err = s.secrets.Set(SearchKeyName, old.Reveal())
-		} else {
-			err = s.secrets.Delete(SearchKeyName)
-		}
-		if err != nil {
-			s.log.Warn("settings: putting back the search key", "err", err)
-		}
-	}, nil
 }
 
 // RemoveSearchProvider removes the provider and deletes Tavily's key.
@@ -185,7 +162,7 @@ func (s *SettingsService) RemoveSearchProvider(ctx context.Context) (st SearchSe
 	if _, _, err := s.settings.update(func(next *config.Settings) error {
 		next.Search = config.SearchSettings{}
 		return nil
-	}); err != nil {
+	}, []string{"search"}); err != nil {
 		return st, err
 	}
 	if err := s.deleteSearchKey(); err != nil {

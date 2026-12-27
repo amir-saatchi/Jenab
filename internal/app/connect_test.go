@@ -70,7 +70,7 @@ func TestConnectSendsKeptMessage(t *testing.T) {
 	none := e.settings.Get()
 	none.LLM.Providers = map[string]config.ProviderSettings{}
 	none.LLM.Models = map[string]string{}
-	if _, err := ss.Save(ctx, none); err != nil {
+	if _, err := ss.SaveChanges(ctx, e.settings.Get(), none); err != nil {
 		t.Fatal(err)
 	}
 	op, err := e.svc.Project.Create(ctx, "Coins")

@@ -79,6 +79,24 @@ Rules of thumb: **views read, pipelines write. Tables hold data, memory holds in
 
 - `<user data dir>` is `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS and `$XDG_DATA_HOME` or `~/.local/share` on Linux. Moving the data folder moves only the projects; the settings, registry and logs stay, so the app can always find them.
 - `config.yaml` is read into typed settings with the same YAML library as the configs (10). Saving from *Settings* keeps comments the user wrote. An unknown key, a wrong type or a value out of range is logged with its line and replaced by the default, so the app still starts. A file that doesn't parse at all gives the defaults; the next save first keeps a copy of it as `config.yaml.broken`. The settings are one YAML document: a file with a second one counts as one that doesn't parse.
+- **Settings that guard something are strict in doubt** (TASK-102). One that guards access or deletes history gets its strictest value, not the default, when it is there and can't be used, or when an unknown key looks like it:
+
+  | Setting | In doubt |
+  |---|---|
+  | `mcp_ask` | `every` |
+  | `mcp_off` | other apps (MCP) are off, and can't be turned on until the line is corrected |
+  | `approvals.default_level` | `strict` |
+  | `downloads.allowed_mime` | no type is allowed |
+  | `scheduler.paused` | paused at a start; while the app runs, *Pause all* stays as it is |
+  | `scheduler.run_preview_days`, `scheduler.run_keep_days` | 36,500 days, also their maximum |
+
+  A file that can't be read gives all of these. One that doesn't parse gives them too, except that *Pause all*, `allowed_mime` and `mcp_off` follow what can be made out in its lines.
+- **A save keeps what the user wrote** (TASK-102):
+  - It starts from the file as it is at that moment, so an edit by hand stays and applies with it. Nothing watches the file.
+  - A value that can't be used stays as written until the user corrects it or changes that setting in the app. A setting chosen in the app is always written.
+  - A value two settings share (`&u` and `*u`, or `<<`) changes only where the user changed it. A save that would take out a value another place uses is refused and names the line.
+  - A file with a key twice isn't saved over; the message names both lines.
+  - **When a save fails,** what it makes stricter, such as *Pause all* or turning other apps off, is in force until the app closes, and the next save that works writes it. The app says so. Everything else in it is refused.
 - **When the projects move** (TASK-098): only when `config.yaml` gives another data folder; `data_folder: ""` gives the default, `~/Jenab`.
   - **In doubt nothing moves:** a file that can't be read or is gone, or a `data_folder` that is missing, has no value, is there more than once or can't be used. The app keeps the last recorded data folder (the file `data-folder`), or the default with no record, and every project opens from where it is. Settings and the log say so, unless every project is in the default folder, no other folder is recorded and nothing in the file is wrong.
   - **A save in Settings** then keeps the user's `data_folder` lines, unless the user chooses a folder there. Without a line, it writes the folder in use if every project is in it, and else none, until the user chooses one.
@@ -1281,7 +1299,7 @@ The frame is `internal/native/shell`, built from the kit's frame pieces (5.8):
   - A failed run's notice whose error can quote outside data counts as saved rows for the turn that first reads it (8.8, TASK-093).
   - **The streak** is read from the run log, newest first: a `failed` or `partial` scheduled or catch-up run counts 1 (a failed-before-start row counts the failures it stands for); a success from any trigger ends it; manual and form failures, skipped and interrupted runs are passed over. Nothing is stored, so the flag survives restarts. A success after a flag clears it and is told, from any trigger (P4-11).
   - **Repeats are throttled:** the first failure of a streak, the one that flags, and a different failure are told at once; the same failure at most once an hour, saying how many times it happened since. "The same failure" compares the state, the failing steps and the error with times, durations, IDs and addresses masked; plain numbers such as status codes stay. It is a best-effort comparison (P4-11 report). The runs in between only update the counts.
-  - **Pause all** (5.12) stops every scheduled and catch-up run in the app until resumed; manual runs still work. It is kept in `config.yaml` (`scheduler.paused`, `scheduler.resumed_at`), and a resume counts from now, so the pause isn't caught up, also after a restart (P4-11).
+  - **Pause all** (5.12) stops every scheduled and catch-up run in the app until resumed; manual runs still work. It is kept in `config.yaml` (`scheduler.paused`, `scheduler.resumed_at`), and a resume counts from now, so the pause isn't caught up, also after a restart (P4-11). If the app starts and `scheduler.paused` can't be read, every schedule is paused and Settings says why; *Resume all* writes a clean line. While the app runs, a line that is taken out by hand or can't be read resumes nothing (2.1, TASK-102).
 
 ### 6.3 Step fields
 
@@ -1499,7 +1517,7 @@ Pipelines cannot delete objects. Deletion is manual or through lifecycle rules.
 - A run records the project's schema version when it starts. If the version has changed at a write step, the runner re-validates the remaining steps of its own revision of the pipeline (a migration rewrites the saved one) against the new schema. If they are still valid, the run continues. If not, the step fails with `schema_changed` and the validation errors. The check runs before every try, and the version is checked again inside each write's transaction; a write step whose tries use a retry must be safe to run again (P4-03).
 - Each run is recorded in `_jenab_runs` with the pipeline revision, trigger, schema version and token usage. Each step result is recorded in `_jenab_run_steps` with a preview truncated to 2 KB, with secrets redacted.
 - A run is recorded when it leaves the queue (started, or skipped for waiting too long). The run log has no change-log entries and no undo.
-- Retention: step previews 90 days, run records 1 year (`scheduler.run_preview_days`, `scheduler.run_keep_days`), both counted from the run's start; a running run is never deleted.
+- Retention: step previews 90 days, run records 1 year (`scheduler.run_preview_days`, `scheduler.run_keep_days`), both counted from the run's start; a running run is never deleted. Both take 1 to 36,500 days (2.1).
 - HTTP response limit for `http.get` and `html.extract`: 5 MB.
 - If a target table has `_run_id` and `_fetched_at` columns, `db.insert` and `db.insert_many` fill them automatically; `update` updates them, and `db.update` sets them on each row it updates. They always take the run's values; a step's own values for them are ignored. The `insert` tool and a migration's `insert_rows` never write them: they leave values for them out and say so, so that rows written by hand don't look fetched. An update by `insert` keeps those of the row. Where such a column can't be empty, both refuse with the reason (TASK-099). Steps that move rows, such as `copy_data` and `rebuild_table`, keep both, and so do undo and *Revert run*. The schema agent adds these columns to tables it creates for pipeline data.
 
@@ -1745,7 +1763,7 @@ llm:
 - **Background calls wait** in one first-come queue, for `max_parallel_calls` and for their provider's limit: pipeline steps, background tasks and subagents, *Refresh memory* (3.5), turns the app starts and Mother's delegations (8.6). Time in the queue doesn't count toward step timeouts (6.5).
 - **Embedding** (later, 2.9, 3.8): embedding stored messages and file chunks is background work, within `max_parallel_calls` and the provider's limit. A search query is embedded right away, like a chat call: it counts but doesn't wait. A message or file is found by FTS at once, and by meaning once its vectors are written. Chat smoothness while embedding (N-01) is measured when this is built.
 - **Pipeline runs** wait for `max_parallel_runs` in their own first-come queue (6.2). This limit also bounds memory: each run can start a script process of up to 256 MB (6.5), and the project it writes to holds a 64 MB write cache (7.2).
-- **Changing a limit:** in *Settings → Models → Limits* or in `config.yaml`. A change applies at once. More slots start waiting work right away; fewer slots let running work finish and start nothing new until the count is below the limit.
+- **Changing a limit:** in *Settings → Models → Limits*, where a change applies at once, or in `config.yaml`, where it applies with the next save in the app or at the next start (2.1). More slots start waiting work right away; fewer slots let running work finish and start nothing new until the count is below the limit.
 - The 10:1 rule (7.3) is for writes only, since chat calls never queue.
 
 ### 7.7 Scope
@@ -2508,7 +2526,7 @@ Other agents on this computer, such as Claude Code or Claude Desktop, can read a
   - It is built on the official `modelcontextprotocol/go-sdk`, the SDK of 8.7.
 - **Off by default:** *Settings → General → Other apps (MCP)*: *Off*, *Read only* or *Read and change* (`mcp` in `config.yaml`, TASK-087). It replaces TASK-085's `mcp_server` and TASK-086's two write switches; on first start the old values map to it: the read switch off is *Off*, on with no write switch is *Read only*, and any write switch on is *Read and change*.
   - The old keys are removed when the app starts; an older build reading the new file ignores the new keys and treats MCP as off. Moving from TASK-086, any project's write switch on gives *Read and change* for every project.
-  - A project can be kept from other apps in its own settings: *Other apps can use this project*, on by default (`mcp_off`, a list of project IDs in `config.yaml`). Off leaves it out of `list_projects` and refuses every call on it. `create_project` with a name only such projects have is refused without naming them. IDs of projects that are gone stay in the list, since a project folder put back keeps its ID.
+  - A project can be kept from other apps in its own settings: *Other apps can use this project*, on by default (`mcp_off`, a list of project IDs in `config.yaml`; if it can't be read, or has an entry that isn't a project ID, other apps are off, 2.1). Off leaves it out of `list_projects` and refuses every call on it. `create_project` with a name only such projects have is refused without naming them. IDs of projects that are gone stay in the list, since a project folder put back keeps its ID.
   - The setting shows the command to add Jenab to Claude Code, with the app's own path quoted for the shell it names: PowerShell on Windows (single quotes), bash or zsh elsewhere.
   - It takes effect without a restart. Turning it off disconnects connected clients until they reconnect.
   - While it is off, the app creates no pipe, the bridge still lists its tools, and a call says how to turn the setting on. A settings file that can't be read counts as off, as it does for the app.

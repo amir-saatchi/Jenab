@@ -70,7 +70,7 @@ func TestALocalProvidersKeyIsReplacedAndRemoved(t *testing.T) {
 	if _, ok := r.View.Settings.LLM.Providers["p"]; !ok || slices.Contains(r.View.LocalKeys, "p") {
 		t.Errorf("p: %v", r.View.LocalKeys)
 	}
-	saved, err := ss.Save(ctx, r.View.Settings)
+	saved, err := ss.SaveChanges(ctx, r.View.Settings, r.View.Settings)
 	if err != nil || saved.LocalKeys == nil || len(saved.LocalKeys) != 0 {
 		t.Errorf("Save: local keys = %#v, %v", saved.LocalKeys, err)
 	}

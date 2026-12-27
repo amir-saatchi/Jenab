@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -50,11 +51,15 @@ type Settings struct {
 	// use this project" is off in their settings.
 	MCPOff []string `yaml:"mcp_off" json:"mcp_off"`
 
+	// MCPOffUnread is an mcp_off that can't be read: any project may be in
+	// it, so MCP is off, and a save leaves the user's line as it is.
+	MCPOffUnread bool `yaml:"-" json:"-"`
+
 	// DataFolderUnset is a file that gives no data folder: it can't be
 	// read or isn't there, its data_folder is missing or has no value, or
-	// it can't be used. DataFolder is "" then, and doesn't mean ~/Jenab: nothing says
-	// where the projects are to be, so they stay (LoadStart). A save with
-	// it on leaves the file's data_folder as it is.
+	// it can't be used. DataFolder is "" then, and doesn't mean ~/Jenab:
+	// nothing says where the projects are to be, so they stay (LoadStart).
+	// A save with it on leaves the file's data_folder as it is.
 	DataFolderUnset bool `yaml:"-" json:"-"`
 }
 
@@ -81,8 +86,10 @@ func (s Settings) MCPOn() bool { return s.MCP == MCPModeRead || s.MCP == MCPMode
 func (s Settings) MCPWrites() bool { return s.MCP == MCPModeChange }
 
 // MCPProjectOn reports whether other apps may use project p: the project
-// isn't kept from them in its settings.
-func (s Settings) MCPProjectOn(p string) bool { return !slices.Contains(s.MCPOff, p) }
+// isn't kept from them in its settings, as far as those can be read.
+func (s Settings) MCPProjectOn(p string) bool {
+	return !s.MCPOffUnread && !slices.Contains(s.MCPOff, p)
+}
 
 // ContextSettings size the history window (SPEC 3.6).
 type ContextSettings struct {
@@ -142,6 +149,10 @@ type SchedulerSettings struct {
 	// Paused is Pause all in the rail's schedules (P4-11): no scheduled
 	// or catch-up run starts while it is on; manual runs still work.
 	Paused bool `yaml:"paused" json:"paused"`
+	// PausedUnread is a paused that can't be read. Paused is on then as the
+	// file gives it, so nothing starts; the running app keeps its own
+	// (app.Settings). A save leaves the user's line as it is.
+	PausedUnread bool `yaml:"-" json:"-"`
 	// ResumedAt is when Resume all was last used: missed times count
 	// from no earlier, so a restart doesn't catch up the pause.
 	ResumedAt time.Time `yaml:"resumed_at,omitempty" json:"resumed_at,omitzero"`
@@ -208,7 +219,8 @@ func Defaults() Settings {
 }
 
 // Problem is a setting that was ignored: unknown, of the wrong type or out
-// of range. The default is used instead.
+// of range. The default is used instead, or the strictest value where it
+// guards access or deletes history (guard.go).
 type Problem struct {
 	Path string `json:"path"` // e.g. "context.history_min_turns"
 	Line int    `json:"line"`
@@ -237,16 +249,17 @@ func noFolder() Settings {
 
 // LoadSettings reads config.yaml. A missing file gives the defaults. Unknown
 // keys (for example from a newer version), wrong types and values out of
-// range are returned as problems and replaced by their defaults, so the app
-// still starts. Only a file that can't be read or parsed is an error.
-// DataFolderUnset is on when the file gives no data folder.
+// range are returned as problems and replaced by their defaults, or the
+// strictest value (guard.go), so the app still starts. Only a file that
+// can't be read or parsed is an error. DataFolderUnset is on when the file
+// gives no data folder.
 func LoadSettings(path string) (Settings, []Problem, error) {
 	src, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return noFolder(), nil, nil
 	}
 	if err != nil {
-		return noFolder(), nil, fmt.Errorf("config: %w", err)
+		return unusable(nil), nil, fmt.Errorf("config: %w", err)
 	}
 	s, probs, err := ParseSettings(src)
 	if err != nil {
@@ -258,6 +271,23 @@ func LoadSettings(path string) (Settings, []Problem, error) {
 // ParseSettings reads settings from YAML as LoadSettings reads
 // config.yaml, for callers that build them, such as the scenario runner.
 func ParseSettings(src []byte) (Settings, []Problem, error) {
+	root, err := parseRoot(src)
+	if err != nil {
+		return unusable(src), nil, err
+	}
+	if root == nil {
+		return noFolder(), nil, nil
+	}
+	s, probs, err := decode(root)
+	if err != nil {
+		return unusable(src), nil, err
+	}
+	return s, probs, nil
+}
+
+// parseRoot returns the mapping the settings in src are in, or nil when src
+// has none, as in a file that is empty or has only comments.
+func parseRoot(src []byte) (*yaml.Node, error) {
 	doc, err := parse(src)
 	if err != nil {
 		// At the end of the text, as with a quote never closed, the line
@@ -267,16 +297,13 @@ func ParseSettings(src []byte) (Settings, []Problem, error) {
 		if errors.As(err, &le) && le.Mark.Index >= len(src) && le.ContextMark.Line > 0 {
 			err = fmt.Errorf("yaml: line %d: %s", le.ContextMark.Line, le.Message)
 		}
-		return noFolder(), nil, err
+		return nil, err
 	}
 	root := docRoot(doc)
-	if root == nil {
-		return noFolder(), nil, nil
+	if root != nil && root.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("line %d: expected settings, found %s", root.Line, kindName(root))
 	}
-	if root.Kind != yaml.MappingNode {
-		return noFolder(), nil, fmt.Errorf("line %d: expected settings, found %s", root.Line, kindName(root))
-	}
-	return decode(root)
+	return root, nil
 }
 
 // parse reads config.yaml, for a load and for a save alike. The settings
@@ -303,17 +330,38 @@ func parse(src []byte) (*yaml.Node, error) {
 
 // LoadSettingsOrDefaults is LoadSettings for the MCP bridge, which only
 // reads the settings (the app starts with LoadStart): a file that can't be
-// read or parsed gives the defaults and a problem saying so (SPEC 2.1).
+// read or parsed gives the defaults, strict where they guard something, and
+// a problem saying so (SPEC 2.1).
 func LoadSettingsOrDefaults(path string) (Settings, []Problem) {
 	s, probs, err := LoadSettings(path)
 	if err != nil {
-		probs = []Problem{unreadable(path, err)}
+		probs = []Problem{unreadable(path, err, s)}
 	}
 	return s, probs
 }
 
-// unreadable is the problem of a file LoadSettings gave err for.
-func unreadable(path string, err error) Problem {
+// unreadable is the problem of a file LoadSettings gave err and s for.
+func unreadable(path string, err error, s Settings) Problem {
+	p := whyUnusable(path, err)
+	strict := "every setting except the data folder has its default," +
+		" or the strictest value where it guards something: other apps (MCP) are off, approvals are strict, and no run is deleted."
+	if s.Scheduler.Paused {
+		strict += " Every schedule is paused until you use Resume all, or the file can be used again."
+	}
+	if _, held := errors.AsType[*fs.PathError](err); held {
+		p.Msg += "; the file can't be read, most often since another program has it open, so " + strict +
+			" Pipelines download no files." +
+			" What is in it isn't lost: once it can be read, it counts from the next save in Settings or the next start"
+		return p
+	}
+	p.Msg += "; the file can't be used, so " + strict +
+		" Fix it and start the app again, or save in Settings, which keeps a copy of it as " + filepath.Base(path) + ".broken"
+	return p
+}
+
+// whyUnusable is err, for a settings file that can't be read or parsed, with
+// its line.
+func whyUnusable(path string, err error) Problem {
 	msg := strings.TrimPrefix(err.Error(), "config: ")
 	msg = strings.TrimPrefix(msg, filepath.Base(path)+": ")
 	msg = strings.TrimPrefix(msg, "yaml: ")
@@ -321,8 +369,7 @@ func unreadable(path string, err error) Problem {
 	if _, err := fmt.Sscanf(msg, "line %d:", &line); err == nil {
 		_, msg, _ = strings.Cut(msg, ": ")
 	}
-	return Problem{Line: line, Msg: msg + "; the file can't be used, so every setting except the data folder has its default." +
-		" Fix it and start the app again, or save in Settings, which keeps a copy of it as " + filepath.Base(path) + ".broken"}
+	return Problem{Line: line, Msg: msg}
 }
 
 // decode reads the settings in root, a mapping.
@@ -340,34 +387,48 @@ func decode(root *yaml.Node) (Settings, []Problem, error) {
 	if err := read.Decode(&s); err != nil {
 		var te *yaml.TypeError
 		if !errors.As(err, &te) {
-			return noFolder(), nil, err
-		}
-		if twice {
-			// The decoder stops at such a key and reads no setting at all.
-			for _, msg := range te.Errors {
-				p := typeProblem(msg)
-				p.Msg = strings.TrimSuffix(p.Msg, "; the default is used") +
-					"; no setting can be read until one of the two is removed, so every setting except the data folder has its default"
-				probs = append(probs, p)
-			}
-			te.Errors = nil
+			return s, nil, err
 		}
 		for _, msg := range te.Errors { // "line 3: cannot unmarshal …"; the field keeps its default
-			probs = append(probs, typeProblem(msg))
+			p := typeProblem(msg)
+			switch {
+			case twice:
+				// The decoder stops at such a key and reads no setting at all.
+				p.Msg += "; no setting can be read, and settings can't be saved, until one of the two is removed," +
+					" so every setting except the data folder has its default, or the strictest value where it guards something," +
+					" and every schedule is paused when the app starts"
+			case strings.Contains(p.Msg, keyTwiceMsg):
+				p.Msg += "; none of the settings beside it can be read, and settings can't be saved, until one of the two is removed"
+			default:
+				p.Msg += defaultUsed
+			}
+			probs = append(probs, p)
 		}
 	}
-	legacyMCP(root, &s)
+	if twice {
+		s.strict()
+	} else {
+		legacyMCP(root, &s)
+	}
 	if msg := s.checkFolder(root); msg != "" {
 		if _, v := lookup(root, "data_folder"); v != nil && !twice {
 			// It replaces what the decoder said of the value.
-			probs = slices.DeleteFunc(probs, func(p Problem) bool { return p.Line == v.Line })
+			probs = unsay(probs, v, new(string))
 		}
 		probs = append(probs, Problem{Path: "data_folder", Line: lineOf(root, "data_folder"), Msg: msg + "; it isn't used"})
 	}
-	probs = append(probs, unknownKeys(root, reflect.TypeFor[Settings](), "")...)
+	if !twice {
+		probs = s.guard(&read, probs)
+	}
+	probs = append(probs, unknownKeys(root, settingsType, "")...)
 	probs = append(probs, s.check(root)...)
+	if s.MCPOffUnread {
+		s.MCP = MCPModeOff
+	}
 	return s, probs, nil
 }
+
+var settingsType = reflect.TypeFor[Settings]()
 
 // folderUnread is the data folder before the settings are decoded. No path
 // has it, so one the decoder didn't read is never taken for an empty one.
@@ -449,20 +510,6 @@ func keyTwice(root *yaml.Node) bool {
 	return false
 }
 
-// DataFolderLines counts the data_folder lines of the settings file at
-// path, ones that can be used or not.
-func DataFolderLines(path string) int {
-	src, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	doc, err := parse(src)
-	if err != nil {
-		return 0
-	}
-	return len(folderKeys(docRoot(doc)))
-}
-
 // legacyKeys are the MCP settings of TASK-085 and TASK-086, which mcp,
 // mcp_ask and mcp_off replaced (TASK-087). They are read while the file
 // has no mcp, and a save removes them.
@@ -498,39 +545,21 @@ func legacyMCP(root *yaml.Node, s *Settings) {
 	}
 }
 
-// HasLegacyKeys reports whether the settings file at path has the old MCP
-// settings, which MigrateSettings removes.
-func HasLegacyKeys(path string) bool {
-	src, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	doc, err := parse(src)
-	if err != nil {
-		return false
-	}
-	root := docRoot(doc)
-	for _, key := range legacyKeys {
-		if k, _ := lookup(root, key); k != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // MigrateSettings rewrites config.yaml at the app's start when it has the
 // old MCP settings (TASK-087): their value goes to mcp, in the place of
-// mcp_server, and the old keys go. A file that can't be read or parsed is
-// left as it is. It reports whether it rewrote the file.
+// mcp_server, and the old keys go. A file that can't be read or parsed, or
+// has a key twice, is left as it is. It reports whether it rewrote the
+// file.
 func MigrateSettings(path string) (bool, error) {
-	if !HasLegacyKeys(path) {
+	f, err := ReadFile(path)
+	if err != nil || !slices.ContainsFunc(legacyKeys, func(key string) bool { k, _ := lookup(f.root, key); return k != nil }) {
 		return false, nil
 	}
-	s, _, err := LoadSettings(path)
+	s, _, err := f.Settings()
 	if err != nil {
 		return false, nil
 	}
-	if err := SaveSettings(path, s); err != nil {
+	if err := f.Save(s); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -582,7 +611,7 @@ func typeProblem(msg string) Problem {
 	if _, err := fmt.Sscanf(msg, "line %d:", &line); err == nil {
 		_, msg, _ = strings.Cut(msg, ": ")
 	}
-	return Problem{Line: line, Msg: msg + "; the default is used"}
+	return Problem{Line: line, Msg: msg}
 }
 
 // unknownKeys lists keys in a mapping that t has no field for.
@@ -617,12 +646,13 @@ func fieldByKey(t reflect.Type, key string) (reflect.StructField, bool) {
 	return reflect.StructField{}, false
 }
 
-// check replaces values out of range with their defaults.
+// check replaces values out of range with their defaults. Those that guard
+// something are guard's.
 func (s *Settings) check(root *yaml.Node) []Problem {
 	d := Defaults()
 	var probs []Problem
 	bad := func(path, msg string) {
-		probs = append(probs, Problem{Path: path, Line: lineOf(root, path), Msg: msg + "; the default is used"})
+		probs = append(probs, Problem{Path: path, Line: lineOf(root, path), Msg: msg + defaultUsed})
 	}
 	atLeast := func(path string, v *int, min, def int) {
 		if *v < min {
@@ -694,9 +724,6 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 	}
 
 	atLeast("scheduler.max_parallel_runs", &s.Scheduler.MaxParallelRuns, 1, d.Scheduler.MaxParallelRuns)
-	atLeast("scheduler.run_preview_days", &s.Scheduler.RunPreviewDays, 1, d.Scheduler.RunPreviewDays)
-	atLeast("scheduler.run_keep_days", &s.Scheduler.RunKeepDays, 1, d.Scheduler.RunKeepDays)
-	oneOf("approvals.default_level", &s.Approvals.DefaultLevel, d.Approvals.DefaultLevel, "strict", "standard", "auto")
 	oneOf("ui.theme", &s.UI.Theme, d.UI.Theme, "light", "dark", "system")
 	oneOf("updates.mode", &s.Updates.Mode, d.Updates.Mode, "automatic", "notify", "off")
 	oneOf("updates.channel", &s.Updates.Channel, d.Updates.Channel, "stable", "beta")
@@ -724,7 +751,6 @@ func (s *Settings) check(root *yaml.Node) []Problem {
 		sr.URL = "" // only SearXNG has a URL
 	}
 	oneOf("mcp", &s.MCP, d.MCP, MCPModeOff, MCPModeRead, MCPModeChange)
-	oneOf("mcp_ask", &s.MCPAsk, d.MCPAsk, MCPAskNever, MCPAskAlways, MCPAskEvery)
 	return probs
 }
 
@@ -754,122 +780,16 @@ func lookup(n *yaml.Node, key string) (k, v *yaml.Node) {
 	return nil, nil
 }
 
-// SaveSettings writes s to path. Values in the existing file are updated in
-// place, so the user's comments and keys this version doesn't know stay. A
-// new file starts from default.yaml, with its comments. Map entries that
-// were left out at load (a provider with an unknown kind, say) stay in the
-// file until they are fixed. A file that can't be parsed is copied to
-// config.yaml.broken first. The file is replaced in one step, so a crash
-// leaves the old or the new file.
-//
-// With s.DataFolderUnset the file's data_folder lines stay as they are, and
-// a new file gets none: an empty one would mean ~/Jenab, and move the
-// projects there. Otherwise one line stays, with s.DataFolder.
-func SaveSettings(path string, s Settings) error {
-	base, err := os.ReadFile(path)
-	fresh := false // the new file starts from default.yaml
-	if errors.Is(err, os.ErrNotExist) {
-		base, fresh = defaultYAML, true
-	} else if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	doc, err := parse(base)
-	if err != nil || docRoot(doc) == nil || docRoot(doc).Kind != yaml.MappingNode {
-		// A broken file isn't merged: keep a copy, then start again from
-		// the defaults.
-		if len(bytes.TrimSpace(base)) > 0 {
-			if err := backup(path, base); err != nil {
-				return err
-			}
-		}
-		fresh = true
-		if doc, err = parse(defaultYAML); err != nil {
-			return fmt.Errorf("config: default.yaml: %w", err)
-		}
-	}
-	root := docRoot(doc)
-	// The old MCP settings go; mcp takes the place of the first.
-	dropLegacy(root)
-	// loaded is what LoadSettings makes of the file. An entry the file has
-	// but loaded doesn't was rejected at load, not removed by the user.
-	cur, _, err := decode(root)
-	if err != nil {
-		cur = s // can't tell: an entry s doesn't have was removed
-	}
-	var loaded, next yaml.Node
-	if err := loaded.Encode(cur); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if err := next.Encode(s); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if s.DataFolderUnset {
-		_, line := lookup(root, "data_folder")
-		if k, v := lookup(&next, "data_folder"); line != nil && !fresh {
-			*v = *line
-		} else {
-			next.Content = slices.DeleteFunc(next.Content, func(n *yaml.Node) bool { return n == k || n == v })
-		}
-	} else if keys := folderKeys(root); len(keys) > 1 {
-		// The folder saved settles which one it is: one line stays.
-		first, _ := lookup(root, "data_folder")
-		root.Content = without(root, slices.DeleteFunc(keys, func(k *yaml.Node) bool { return k == first }))
-	}
-	merge(root, &next, &loaded, reflect.TypeFor[Settings]())
-
-	var b strings.Builder
-	enc := yaml.NewEncoder(&b)
-	enc.SetIndent(2)
-	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if err := enc.Close(); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	// A line that went can hold an anchor used elsewhere in the file.
-	if _, err := parse([]byte(b.String())); err != nil {
-		return fmt.Errorf("config: nothing was saved, since config.yaml couldn't be read afterwards: %w", err)
-	}
-	return writeFile(path, []byte(b.String()))
-}
-
-// CopyUnread keeps a copy of the settings file at path, as SaveSettings
-// does of one that can't be parsed, before a save by an app that couldn't
-// read the file when it started: the save changes settings the user never
-// saw. One that can't be parsed is left to SaveSettings.
-func CopyUnread(path string) error {
-	src, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	doc, err := parse(src)
-	if err != nil || docRoot(doc) == nil || docRoot(doc).Kind != yaml.MappingNode {
-		return nil
-	}
-	return backup(path, src)
-}
-
-// backup copies a broken config.yaml to config.yaml.broken, or to a name
-// with the time if that is taken, so a save never loses the user's file.
-func backup(path string, data []byte) error {
-	name := path + ".broken"
-	if _, err := os.Stat(name); err == nil {
-		name += "-" + time.Now().Format("20060102-150405")
-	}
-	return writeFile(name, data)
-}
-
 // merge copies the values of next into old. Struct fields are merged key by
-// key; a known field next leaves out (omitempty) is removed, keys this
-// version doesn't know stay. A map such as llm.models gets the keys of
-// next, plus the keys of old that loaded doesn't have: those were rejected
-// at load, and stay until they are fixed. Entries it already had keep
-// their node, so their comments stay, and struct values are merged too. A
-// list of items with an id is merged item by item. A scalar is replaced.
-// Comments on the old nodes stay. loaded may be nil.
+// key; a value that next has as loaded does isn't touched. A known field
+// next leaves out (omitempty) is removed, unless loaded has none either and
+// isn't marked by choose; keys this version doesn't know stay. A map such
+// as llm.models gets the keys of next, plus the keys of old that loaded
+// doesn't have: those were rejected at load, and stay until they are fixed.
+// Entries it already had keep their node, so their comments stay, and
+// struct values are merged too. A list of items with an id is merged item
+// by item. A scalar is replaced. Comments on the old nodes stay. loaded may
+// be nil.
 func merge(old, next, loaded *yaml.Node, t reflect.Type) {
 	for i := 0; i+1 < len(next.Content); i += 2 {
 		nk, nv := next.Content[i], next.Content[i+1]
@@ -884,6 +804,7 @@ func merge(old, next, loaded *yaml.Node, t reflect.Type) {
 			old.Content = append(old.Content, nk, nv)
 		case f.Type.Kind() == reflect.Struct && ov.Kind == yaml.MappingNode:
 			merge(ov, nv, lv, f.Type)
+		case equal(nv, lv), equal(nv, ov):
 		case f.Type.Kind() == reflect.Map && ov.Kind == yaml.MappingNode:
 			mergeMap(ov, nv, lv, f.Type.Elem())
 			lineComment(ok2, ov)
@@ -898,17 +819,36 @@ func merge(old, next, loaded *yaml.Node, t reflect.Type) {
 			setValue(ov, nv)
 		}
 	}
-	content := old.Content[:0]
-	for i := 0; i+1 < len(old.Content); i += 2 {
-		k := old.Content[i]
-		if _, known := fieldByKey(t, k.Value); known {
-			if nk, _ := lookup(next, k.Value); nk == nil {
-				continue // empty, so next omits it
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, opts, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		mayBeOut := opts == "omitempty" // another that is out is left to the file (Save)
+		nk, _ := lookup(next, name)
+		lk, _ := lookup(loaded, name)
+		if nk != nil || loaded != nil && lk == nil && !(mayBeOut && loaded.Tag == chosenTag) {
+			continue
+		}
+		// Empty, so next omits it.
+		if k, _ := lookup(old, name); k != nil {
+			old.Content = without(old, []*yaml.Node{k})
+		}
+		// A merge key can still give it a value: an empty one goes before.
+		if v, _ := value(old, name); v != nil && mayBeOut {
+			var empty yaml.Node
+			if empty.Encode(reflect.Zero(f.Type).Interface()) == nil {
+				old.Content = append(old.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, &empty)
 			}
 		}
-		content = append(content, k, old.Content[i+1])
 	}
-	old.Content = content
+}
+
+// equal reports whether two encoded values are the same.
+func equal(a, b *yaml.Node) bool {
+	return a != nil && b != nil && a.Kind == b.Kind && a.Value == b.Value && a.ShortTag() == b.ShortTag() &&
+		slices.EqualFunc(a.Content, b.Content, equal)
 }
 
 func mergeMap(old, next, loaded *yaml.Node, elem reflect.Type) {
@@ -922,10 +862,12 @@ func mergeMap(old, next, loaded *yaml.Node, elem reflect.Type) {
 			}
 			continue // removed
 		}
-		if elem.Kind() == reflect.Struct && ov.Kind == yaml.MappingNode && nv.Kind == yaml.MappingNode {
-			_, lv := lookup(loaded, ok.Value)
+		_, lv := lookup(loaded, ok.Value)
+		switch {
+		case equal(nv, lv):
+		case elem.Kind() == reflect.Struct && ov.Kind == yaml.MappingNode && nv.Kind == yaml.MappingNode:
 			merge(ov, nv, lv, elem)
-		} else {
+		default:
 			setValue(ov, nv)
 		}
 		content = append(content, ok, ov)
@@ -1002,7 +944,7 @@ func lineComment(k, v *yaml.Node) {
 }
 
 func setValue(old, next *yaml.Node) {
-	old.Kind, old.Tag, old.Value, old.Content, old.Style = next.Kind, next.Tag, next.Value, next.Content, next.Style
+	old.Kind, old.Tag, old.Value, old.Content, old.Style, old.Alias = next.Kind, next.Tag, next.Value, next.Content, next.Style, nil
 	if next.Kind == yaml.MappingNode && len(next.Content) == 0 {
 		old.Style = yaml.FlowStyle
 	}
@@ -1026,7 +968,9 @@ func kindName(n *yaml.Node) string {
 	}
 }
 
-func writeFile(path string, data []byte) error {
+// writeFile replaces the file at path in one step. ready, if any, is asked
+// just before that.
+func writeFile(path string, data []byte, ready func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
@@ -1046,6 +990,11 @@ func writeFile(path string, data []byte) error {
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+	if ready != nil {
+		if err := ready(); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("config: %w", err)

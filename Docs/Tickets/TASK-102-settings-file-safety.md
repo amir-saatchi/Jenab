@@ -1,6 +1,6 @@
 # TASK-102 — A save must keep hand edits in config.yaml, and a bad value there must not delete or expose more
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 4
 **Needs:** P1-02, TASK-087, P4-03
 
@@ -26,3 +26,21 @@ A code review on 2026-12-25 found three faults in how `config.yaml`, the setting
 - A test that saving after an unreadable `mcp_off` keeps the line, and the project is still not reachable over MCP.
 - Tests with huge `run_keep_days` and `run_preview_days`: the durations are positive and no run or preview is deleted.
 - The existing settings tests pass.
+
+## Result
+Merged on 2026-12-27. Report: [TASK-102-report.md](reports/TASK-102-report.md).
+
+- Every claim of the ticket was reproduced with a failing test, and holds no longer.
+- **Point 3:** no file watch. An edit by hand applies with the next save in the app or at the next start, `scheduler.paused` included; the data folder waits for a start. SPEC (7.6) says so now.
+- **More than the ticket asked:** the same strictness for `approvals.default_level`, `downloads.allowed_mime` and `scheduler.paused`; a key twice is refused; a stricter choice is in force also when the file can't be saved; *Connect* puts the old key back when the save fails.
+- **Found at the merge check, and older than this ticket:** with an address two providers share in the file (`&u` and `*u`), changing one changed the other, so its key would have gone to the new host. A shared `run_preview_days` and `run_keep_days` had the same fault and could delete history.
+- `SettingsService.Save`, which replaced every setting, is gone.
+
+### Open
+- A typo still gives the default for `updates.mode` and the `llm` limits. A valid ID of the wrong project in `mcp_off` can't be noticed.
+- In a file that doesn't parse, the name of a guarding setting that is more than two letters off isn't seen.
+- An emptied or deleted file counts as a new one, so the default retention applies at the next start.
+- Between storing a new key and undoing a refused *Connect*, the keychain briefly holds the new key. If the app stops there, the key stays without its provider. If another save applies an address edited by hand in that moment, a model call could use both.
+- If an entry that can't be used has an anchor (`g: &g`) and another is its alias (`h: *g`), connecting "g" makes "h" valid too, without a key.
+- An edit in the very short moment between the last look at the file and its replacement could still be lost.
+- The new tests ran on Windows only, with a stand-in for the keychain, and the messages haven't been seen in the running app.

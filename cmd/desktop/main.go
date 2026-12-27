@@ -227,8 +227,7 @@ func run() (err error) {
 			return l
 		},
 		RunKeep: func() (time.Duration, time.Duration) {
-			sc := live.Get().Scheduler
-			return time.Duration(sc.RunPreviewDays) * 24 * time.Hour, time.Duration(sc.RunKeepDays) * 24 * time.Hour
+			return live.Get().Scheduler.Keep()
 		}})
 	// Pipeline runs (SPEC 6.2, P4-03): max_parallel_runs applies at once.
 	// The steps' runtimes come with P4-04 to P4-08.

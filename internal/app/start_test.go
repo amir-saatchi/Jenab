@@ -229,11 +229,11 @@ func TestAConfigWithoutAUsableFolderMovesNothing(t *testing.T) {
 			}
 
 			r := startApp(t, root)
-			if err := r.change(dark); err != nil {
+			if err := r.change(dark); strings.HasSuffix(name, "another key twice") {
+				r.refused(err, c.text, "a setting twice") // TASK-102
+			} else if err != nil {
 				t.Fatal(err)
-			}
-			// With another key twice the decoder reads no settings at all.
-			if got := r.live.Get().UI.Theme; got != "dark" && !strings.HasSuffix(name, "another key twice") {
+			} else if got := r.live.Get().UI.Theme; got != "dark" {
 				t.Errorf("theme = %q", got)
 			}
 			r.stop()
@@ -288,21 +288,17 @@ func TestAConfigThatCantBeReadMovesNothing(t *testing.T) {
 	if err := r.change(dark); err == nil {
 		t.Error("the save worked")
 	}
-	// It can be read again while the app runs: a save keeps the user's
-	// data folder, and a copy of the file, since the app never read it.
+	// It can be read again while the app runs: a save keeps all the user
+	// wrote, and it applies (TASK-102).
 	if err := os.Remove(paths.Settings); err != nil {
 		t.Fatal(err)
 	}
-	want := folderLine(dir) + "llm:\n  turn_max_requests: 7\n"
-	write(t, paths.Settings, want)
+	write(t, paths.Settings, folderLine(dir)+"llm:\n  turn_max_requests: 7\n")
 	if err := r.change(dark); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, paths.Settings+".broken"); got != want {
-		t.Errorf("the copy has:\n%s", got)
-	}
-	if got := r.live.Get().DataFolder; got != dir {
-		t.Errorf("data folder = %q", got)
+	if s := r.live.Get(); s.DataFolder != dir || s.LLM.TurnMaxRequests != 7 || s.UI.Theme != "dark" {
+		t.Errorf("in use: data folder %q, %d requests, theme %s", s.DataFolder, s.LLM.TurnMaxRequests, s.UI.Theme)
 	}
 	r.stop()
 	r = startApp(t, root)
@@ -373,7 +369,8 @@ func TestASaveAfterABrokenStartKeepsTheDataFolder(t *testing.T) {
 }
 
 // The rewrite of the old MCP settings runs before the start reads the
-// file; it doesn't replace a data folder that can't be used either.
+// file; it doesn't replace a data folder that can't be used either, and
+// leaves a file with a key twice alone.
 func TestTheMCPRewriteKeepsTheDataFolderLine(t *testing.T) {
 	for _, line := range []string{"data_folder: Jenab\n", "", "data_folder: # mine\n",
 		"data_folder: \"\"\ndata_folder: '/x'\n", "data_folder: '/x'\ndata_folder: \"\"\n", "data_folder: \"\"\nui: {}\nui: {}\n"} {
@@ -384,8 +381,7 @@ func TestTheMCPRewriteKeepsTheDataFolderLine(t *testing.T) {
 		if r.moved != nil || r.paths.DataFolder != dir || r.live.Get().MCP != config.MCPModeRead && !strings.Contains(r.problems(), "already defined") {
 			t.Errorf("%q: %+v, %s\n%s", line, r.moved, r.paths.DataFolder, read(t, paths.Settings))
 		}
-		own, _, _ := strings.Cut(line, "ui:")
-		if got := read(t, paths.Settings); !strings.HasPrefix(got, own) || strings.Contains(got, "mcp_server") {
+		if got := read(t, paths.Settings); !strings.HasPrefix(got, line) || strings.Contains(got, "mcp_server") != strings.Contains(line, "ui:") {
 			t.Errorf("%q: rewritten:\n%s", line, got)
 		}
 		r.in(dir, ps...)

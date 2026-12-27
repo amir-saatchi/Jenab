@@ -16,7 +16,7 @@ import (
 func MoveAtStart(ctx context.Context, st config.Start, live *Settings, reg *store.Registry, log *slog.Logger) (*project.MoveResult, error) {
 	dir := st.Paths.DataFolder
 	if !st.Settings.DataFolderUnset {
-		live.started(dir, false, st.Unread)
+		live.started(dir, false)
 		return project.MoveProjects(ctx, st.Paths, reg, log)
 	}
 	away, err := project.Elsewhere(ctx, st.Paths, reg, log)
@@ -28,11 +28,11 @@ func MoveAtStart(ctx context.Context, st config.Start, live *Settings, reg *stor
 		// No config.yaml, as before the first save in Settings, or one
 		// that leaves the data folder out, and the default is the only
 		// folder there is: this records it.
-		live.started("", true, false)
+		live.started("", true)
 		project.RecordFolder(st.Paths, log)
 		return nil, nil
 	}
-	live.started(dir, all && st.Recorded, st.Unread)
+	live.started(dir, all && st.Recorded)
 	log.Warn("app: "+folderNote(dir), "folder", dir, "recorded", st.Recorded, "elsewhere", away)
 	return nil, nil
 }

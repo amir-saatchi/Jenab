@@ -13,6 +13,7 @@ import (
 
 	"github.com/amir-saatchi/jenab/internal/config"
 	"github.com/amir-saatchi/jenab/internal/provider"
+	"github.com/amir-saatchi/jenab/internal/secret"
 )
 
 // ModelGroup is one connected provider with its models that are on, for
@@ -139,26 +140,41 @@ func (s *SettingsService) Connect(ctx context.Context, req ConnectRequest) (r Co
 	req.Name, req.BaseURL = strings.TrimSpace(req.Name), strings.TrimSpace(req.BaseURL)
 	kind := provider.Kind(req.Kind)
 	// Checked before the key is stored, and again when saving.
-	if old, ok := s.settings.Get().LLM.Providers[req.Name]; ok && !sameConnection(old, kind, req.BaseURL) {
+	old, connected := s.settings.Get().LLM.Providers[req.Name]
+	if connected && !sameConnection(old, kind, req.BaseURL) {
 		return r, nameTaken(req.Name)
 	}
-	c, err := s.models.Connect(ctx, req.Name, kind, req.BaseURL, strings.TrimSpace(req.Key), req.Fields)
+	if err := s.settings.savable(); err != nil {
+		return r, err
+	}
+	names := providerKeys(req.Name, kind, req.BaseURL)
+	undo, err := s.keepKeys(names...)
 	if err != nil {
 		return r, err
 	}
+	c, err := s.models.Connect(ctx, req.Name, kind, req.BaseURL, strings.TrimSpace(req.Key), req.Fields)
+	if err != nil {
+		return r, s.notSaved(err, undo)
+	}
 	loaded, problems, err := s.settings.update(func(next *config.Settings) error {
 		// A new key for a connected provider keeps the models the user chose.
+		// One written in config.yaml that isn't in use yet keeps those it has
+		// there, and gets those found if it has none.
 		if old, ok := next.LLM.Providers[req.Name]; ok {
 			if !sameConnection(old, kind, req.BaseURL) {
 				return nameTaken(req.Name)
 			}
-			c.Settings.Models = old.Models
+			if connected || len(old.Models) > 0 {
+				c.Settings.Models = old.Models
+			}
 		}
 		next.LLM.Providers[req.Name] = c.Settings
 		setAliases(&next.LLM, s.models.Catalog(), req.Name, c.Settings)
 		return nil
-	})
+	}, []string{"llm", "providers", req.Name, "kind"}, []string{"llm", "providers", req.Name, "base_url"})
 	if err != nil {
+		err = s.notSaved(err, undo)
+		s.models.Forget(req.Name)
 		return r, err
 	}
 	s.models.Forget(req.Name) // the next call reads the new key
@@ -168,6 +184,76 @@ func (s *SettingsService) Connect(ctx context.Context, req ConnectRequest) (r Co
 		r.Other = append(r.Other, m.ID)
 	}
 	return r, nil
+}
+
+// providerKeys are the names of what the keychain holds for a provider: its
+// key and the values of its base URL's placeholders.
+func providerKeys(name string, kind provider.Kind, baseURL string) []string {
+	names := []string{provider.KeyName(name)}
+	for _, f := range provider.Placeholders(cmp.Or(baseURL, provider.DefaultBaseURL(kind))) {
+		names = append(names, provider.FieldName(name, f))
+	}
+	return names
+}
+
+// keepKeys remembers what the keychain has under names now. undo puts it
+// back where it changed.
+func (s *SettingsService) keepKeys(names ...string) (undo func() error, err error) {
+	if s.secrets == nil {
+		return func() error { return nil }, nil
+	}
+	read := func(name string) (v string, had bool, err error) {
+		got, err := s.secrets.Get(name)
+		if errors.Is(err, secret.ErrNotFound) {
+			return "", false, nil
+		} else if err != nil {
+			return "", false, fmt.Errorf("reading the keychain: %w", err)
+		}
+		return got.Reveal(), true, nil
+	}
+	type kept struct {
+		v   string
+		had bool
+	}
+	old := map[string]kept{}
+	for _, n := range names {
+		v, had, err := read(n)
+		if err != nil {
+			return nil, err
+		}
+		old[n] = kept{v, had}
+	}
+	return func() error {
+		var errs []error
+		for _, n := range names {
+			v, has, err := read(n)
+			switch was := old[n]; {
+			case err == nil && has == was.had && v == was.v:
+			case was.had:
+				errs = append(errs, s.secrets.Set(n, was.v))
+			default:
+				errs = append(errs, s.secrets.Delete(n))
+			}
+		}
+		return errors.Join(errs...)
+	}, nil
+}
+
+// notSaved is err, for a change that failed after it may have stored a key:
+// undo puts the key back, so nothing changed, or the user reads that it
+// couldn't. A file that is written but couldn't be read back names what
+// the key is for, so the key stays.
+func (s *SettingsService) notSaved(err error, undo func() error) error {
+	if errors.Is(err, errReadBack) {
+		return err
+	}
+	uerr := undo()
+	if uerr == nil {
+		return err
+	}
+	return &UIError{Kind: KindInternal, Message: "The settings weren't saved, but the key in the keychain was changed and the one before couldn't be put back. " +
+		"Set it up again once the settings can be saved.",
+		Details: s.redact(errors.Join(err, uerr).Error())}
 }
 
 // sameConnection tells whether a connected provider has this kind and base
@@ -212,10 +298,13 @@ func setAliases(llm *config.LLMSettings, cat *provider.Catalog, name string, ps 
 // and its key and base-URL values are deleted from the keychain.
 func (s *SettingsService) Remove(ctx context.Context, name string) (v SettingsView, err error) {
 	defer s.guard("settings.remove", &err)
-	var ps config.ProviderSettings
+	// One deleted from config.yaml by hand is still in use until a save: its
+	// key and aliases go too.
+	ps, had := s.settings.Get().LLM.Providers[name]
 	loaded, problems, err := s.settings.update(func(next *config.Settings) error {
-		var ok bool
-		if ps, ok = next.LLM.Providers[name]; !ok {
+		if p, ok := next.LLM.Providers[name]; ok {
+			ps = p
+		} else if !had {
 			return fmt.Errorf("%w: %q", provider.ErrUnknownProvider, name)
 		}
 		delete(next.LLM.Providers, name)
@@ -229,23 +318,18 @@ func (s *SettingsService) Remove(ctx context.Context, name string) (v SettingsVi
 			setAliases(&next.LLM, s.models.Catalog(), p, next.LLM.Providers[p])
 		}
 		return nil
-	})
+	}, []string{"llm", "providers", name}, []string{"llm", "provider_max_parallel_calls", name})
 	if err != nil {
 		return v, err
 	}
 	v = s.withKeys(settingsView(loaded, problems))
+	if _, still := loaded.LLM.Providers[name]; still {
+		return v, invalid(fmt.Sprintf("%q is still connected, and its key was kept: it comes from a shared block in config.yaml (<<), so take it out there, then remove it here.", name))
+	}
 	if s.secrets == nil {
 		return v, nil
 	}
-	base := ps.BaseURL
-	if base == "" {
-		base = provider.DefaultBaseURL(provider.Kind(ps.Kind))
-	}
-	names := []string{provider.KeyName(name)}
-	for _, f := range provider.Placeholders(base) {
-		names = append(names, provider.FieldName(name, f))
-	}
-	for _, n := range names {
+	for _, n := range providerKeys(name, provider.Kind(ps.Kind), ps.BaseURL) {
 		if err := s.secrets.Delete(n); err != nil {
 			return v, fmt.Errorf("the provider was removed, but its key is still in the keychain: %w", err)
 		}

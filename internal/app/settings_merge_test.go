@@ -44,13 +44,6 @@ func TestSaveChangesKeepsAProjectKeptFromOtherApps(t *testing.T) {
 	if !slices.Equal(v.Settings.MCPOff, made) {
 		t.Errorf("the view: %v", v.Settings.MCPOff)
 	}
-	// Save, which replaces every setting, would have dropped it.
-	if _, err := e.svc.Settings.Save(ctx, next); err != nil {
-		t.Fatal(err)
-	}
-	if got := e.settings.Get().MCPOff; len(got) != 0 {
-		t.Errorf("Save kept %v", got)
-	}
 }
 
 func TestMergeSettings(t *testing.T) {

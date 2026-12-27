@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"testing"
@@ -48,7 +49,7 @@ func TestProviderModelsRekeyAndRemove(t *testing.T) {
 	next := e.settings.Get()
 	next.LLM.Providers = map[string]config.ProviderSettings{"p": next.LLM.Providers["p"],
 		"g": {Kind: "gemini", Models: []config.ModelSettings{{ID: "gemini-3.8-flash"}, {ID: "gemini-next", Context: 4000}}}}
-	if _, err := ss.Save(ctx, next); err != nil {
+	if _, err := ss.SaveChanges(ctx, e.settings.Get(), next); err != nil {
 		t.Fatal(err)
 	}
 	r, err := ss.Connect(ctx, ConnectRequest{Name: "g", Kind: string(provider.KindGemini), Key: "g-key-new-0123456789"})
@@ -96,8 +97,9 @@ func TestUsage(t *testing.T) {
 	now := time.Date(2026, 10, 5, 12, 0, 0, 0, time.Local)
 	ss.now = func() time.Time { return now }
 	next := e.settings.Get()
+	next.LLM.Providers = maps.Clone(next.LLM.Providers)
 	next.LLM.Providers["g"] = config.ProviderSettings{Kind: "gemini", Models: []config.ModelSettings{{ID: "gemini-3.8-flash"}}}
-	if _, err := ss.Save(ctx, next); err != nil {
+	if _, err := ss.SaveChanges(ctx, e.settings.Get(), next); err != nil {
 		t.Fatal(err)
 	}
 	op, err := e.svc.Project.Create(ctx, "Coins")

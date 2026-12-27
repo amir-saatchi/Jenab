@@ -123,13 +123,16 @@ updates:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff(noFolder(), s); diff != "" {
+	want := noFolder()
+	want.Approvals.DefaultLevel = "strict" // it guards something (guard.go)
+	if diff := cmp.Diff(want, s); diff != "" {
 		t.Errorf("bad values should fall back to the defaults (-want +got):\n%s", diff)
 	}
 	lines := map[int]bool{}
 	for _, p := range probs {
 		lines[p.Line] = true
-		if !strings.HasSuffix(p.Msg, "the default is used") && !(p.Path == "data_folder" && strings.HasSuffix(p.Msg, "it isn't used")) {
+		if !strings.HasSuffix(p.Msg, "the default is used") && !(p.Path == "data_folder" && strings.HasSuffix(p.Msg, "it isn't used")) &&
+			!(p.Path == "approvals.default_level" && strings.HasSuffix(p.Msg, "the strictest value, strict, is used")) {
 			t.Errorf("problem without the fallback note: %v", p)
 		}
 	}
@@ -201,7 +204,7 @@ func TestLoadSyntaxError(t *testing.T) {
 		if err == nil {
 			t.Errorf("%q: no error", text)
 		}
-		if diff := cmp.Diff(noFolder(), s); diff != "" {
+		if diff := cmp.Diff(unusable([]byte(text)), s); diff != "" {
 			t.Errorf("%q: the defaults should come with the error (-want +got):\n%s", text, diff)
 		}
 	}
@@ -321,7 +324,7 @@ func TestLoadSettingsOrDefaults(t *testing.T) {
 		{"- a list\n", 1},
 	} {
 		s, probs := LoadSettingsOrDefaults(writeConfig(t, c.text))
-		if diff := cmp.Diff(noFolder(), s); diff != "" {
+		if diff := cmp.Diff(unusable([]byte(c.text)), s); diff != "" {
 			t.Errorf("%q: (-want +got):\n%s", c.text, diff)
 		}
 		if len(probs) != 1 || probs[0].Line != c.line || !strings.Contains(probs[0].Msg, "config.yaml.broken") ||

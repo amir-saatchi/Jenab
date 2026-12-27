@@ -73,21 +73,14 @@ func (s *Settings) Get(context.Context) (app.SettingsView, error) {
 	return s.View, nil
 }
 
-func (s *Settings) SaveChanges(ctx context.Context, base, next config.Settings) (app.SettingsView, error) {
+func (s *Settings) SaveChanges(_ context.Context, base, next config.Settings) (app.SettingsView, error) {
 	s.mu.Lock()
-	cur := s.View.Settings
-	s.mu.Unlock()
-	merged, err := app.MergeSettings(base, next, cur)
+	defer s.mu.Unlock()
+	merged, err := app.MergeSettings(base, next, s.View.Settings)
 	if err != nil {
 		return app.SettingsView{}, err
 	}
-	return s.Save(ctx, merged)
-}
-
-func (s *Settings) Save(_ context.Context, next config.Settings) (app.SettingsView, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.View = app.SettingsView{Settings: next, LocalKeys: s.View.LocalKeys}
+	s.View = app.SettingsView{Settings: merged, LocalKeys: s.View.LocalKeys}
 	return s.View, nil
 }
 

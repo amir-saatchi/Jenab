@@ -14,9 +14,6 @@ type Start struct {
 	// Wrong is on when config.yaml, or its data_folder, can't be used; off
 	// for a file that is gone or has none.
 	Wrong bool
-	// Unread is on when config.yaml is there and couldn't be read or
-	// parsed.
-	Unread bool
 }
 
 // LoadStart reads config.yaml for the start of the app and picks the data
@@ -28,16 +25,16 @@ type Start struct {
 func LoadStart(p Paths) Start {
 	s, probs, err := LoadSettings(p.Settings)
 	if err != nil {
-		probs = []Problem{unreadable(p.Settings, err)}
+		probs = []Problem{unreadable(p.Settings, err, s)}
 	}
-	st := Start{Settings: s, Problems: probs, Paths: p, Default: p.DataFolder, Unread: err != nil}
+	st := Start{Settings: s, Problems: probs, Paths: p, Default: p.DataFolder}
 	if !s.DataFolderUnset {
 		st.Paths = p.WithDataFolder(s.DataFolder)
 		return st
 	}
 	last, _ := p.LastFolder() // one that can't be read counts as none
 	st.Recorded = last != ""
-	st.Wrong = st.Unread || slices.ContainsFunc(probs, func(q Problem) bool { return q.Path == "data_folder" })
+	st.Wrong = err != nil || slices.ContainsFunc(probs, func(q Problem) bool { return q.Path == "data_folder" })
 	st.Paths = p.WithDataFolder(last)
 	return st
 }
