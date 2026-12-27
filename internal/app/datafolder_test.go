@@ -32,6 +32,7 @@ func TestTheDataFolderIsRefusedWhereProjectsCantMove(t *testing.T) {
 	}
 	for _, c := range []struct{ dir, want string }{
 		{"Jenab", "not a full path"},
+		{filepath.Join(root, "a\tb"), "control character"},
 		{e.paths.Projects, "inside the projects folder"},
 		{inProject, "inside the projects folder"},
 		{filepath.Join(elsewhere, "x"), "inside the folder of the project Coins"},

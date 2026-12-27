@@ -125,9 +125,9 @@ func run() (err error) {
 	mygo.App.SetPath(mygo.PathLogs, paths.Logs)
 	// The MCP settings of TASK-085 and TASK-086 become mcp (TASK-087).
 	migrated, migrateErr := config.MigrateSettings(paths.Settings)
-	settings, problems := config.LoadSettingsOrDefaults(paths.Settings)
-	defaultData := paths.DataFolder
-	paths = paths.WithDataFolder(settings.DataFolder)
+	start := config.LoadStart(paths)
+	settings, problems := start.Settings, start.Problems
+	paths = start.Paths
 	log, logClose, err := logfile.Open(paths.Logs, settings.DevTools)
 	if err != nil {
 		return err
@@ -189,7 +189,7 @@ func run() (err error) {
 	}
 	closeRegistry := sync.OnceValue(registry.Close)
 	defer closeRegistry()
-	moved, err := project.MoveProjects(ctx, paths, registry, log)
+	moved, err := app.MoveAtStart(ctx, start, live, registry, log)
 	if err != nil {
 		log.Error("project: moving the projects to the new data folder failed", "err", err)
 	}
@@ -343,7 +343,7 @@ func run() (err error) {
 		Secrets: secrets, Settings: live, Traces: traces, Logs: paths.Logs, Log: log,
 		Events: pub, Notify: appNotify, OpenFile: mygo.Shell.OpenPath, Pipelines: app.FormPipelines{Runner: runs},
 		Runs: runs, Scheduler: sched, Login: loginStarter, Web: webClient,
-		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: defaultData, DevTools: settings.DevTools, Moved: moved,
+		Started: app.Started{DataFolder: paths.DataFolder, DefaultDataFolder: start.Default, DevTools: settings.DevTools, Moved: moved,
 			MCPCommand: mcpCommand(), MCPShell: mcpShell(runtime.GOOS)}})
 	go b.CleanOpened()
 	// Other apps read the projects over MCP while the setting is on (SPEC

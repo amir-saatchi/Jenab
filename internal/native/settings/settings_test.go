@@ -2,6 +2,7 @@ package settings_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -399,6 +400,31 @@ func TestTheDataFolderDialog(t *testing.T) {
 		t.Errorf("data folder = %q", got)
 	}
 	shows(t, x.tt, `At the next start, the projects move to E:\Sync. Settings and logs stay where they are.`)
+}
+
+// With no data folder in config.yaml the projects stay: Settings says so,
+// promises no move, and lets the user save the folder in use, also when it
+// is the default (TASK-098).
+func TestTheDataFolderWhenConfigGivesNone(t *testing.T) {
+	def, other := filepath.Join(t.TempDir(), "Jenab"), filepath.Join(t.TempDir(), "Jenab")
+	for _, dir := range []string{other, def} {
+		s := seed()
+		s.Start.DataFolder, s.Start.DefaultDataFolder = dir, def
+		s.View.FolderUnset = true
+		s.View.Problems = []config.Problem{{Path: "data_folder", Msg: "no project was moved"}}
+		x := start(t, false, s)
+		shows(t, x.tt, "config.yaml needs attention", "• data_folder: no project was moved", dir)
+		hides(t, x.tt, "At the next start, the projects move to "+dir+". Settings and logs stay where they are.",
+			"At the next start, the projects move to "+def+". Settings and logs stay where they are.")
+		x.click(t, "Change…")
+		time.Sleep(400 * time.Millisecond) // the check waits for a pause in typing
+		x.settle(nil)
+		x.click(t, "Save")
+		x.settle(func() bool { return x.saved().DataFolder != "" })
+		if got := x.saved().DataFolder; got != dir {
+			t.Errorf("saved %q, want %q", got, dir)
+		}
+	}
 }
 
 func TestTheAboutRowCopiesTheVersion(t *testing.T) {

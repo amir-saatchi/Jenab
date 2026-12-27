@@ -103,7 +103,7 @@ func (s *Screen) layout(c *kit.Context) {
 			return
 		}
 		s.problems(c, view.Problems)
-		s.general(c, view.Settings)
+		s.general(c, view.Settings, view.FolderUnset)
 		kit.SettingsDivider(c)
 		s.memoryPage(c)
 		kit.SettingsDivider(c)
@@ -159,7 +159,8 @@ func (s *Screen) openProjectPages(c *kit.Context) {
 	}
 }
 
-// problems lists the settings in config.yaml that were ignored.
+// problems lists what is wrong with config.yaml: settings that were
+// ignored, or a file that is gone or can't be read.
 func (s *Screen) problems(c *kit.Context, ps []config.Problem) {
 	if len(ps) == 0 {
 		return
@@ -171,19 +172,23 @@ func (s *Screen) problems(c *kit.Context, ps []config.Problem) {
 		}
 		text += "• " + logic.ProblemLine(p)
 	}
-	kit.Alert(c, kit.Amber, "Some settings in config.yaml were ignored", text)
+	kit.Alert(c, kit.Amber, "config.yaml needs attention", text)
 }
 
 // general is Settings › General (SPEC 3.9): the data folder, the approval
 // level for new projects, desktop control, reads by other apps over MCP
-// and the app's version.
-func (s *Screen) general(c *kit.Context, set config.Settings) {
+// and the app's version. unset: config.yaml gives no data folder.
+func (s *Screen) general(c *kit.Context, set config.Settings, unset bool) {
 	st := s.st
 	started := st.Settings.Started
 	kit.SettingsSection(c, "General", "", func() {
 		saved := set.DataFolder
+		unset = unset && saved == ""
 		if saved == "" && started != nil {
 			saved = started.DefaultDataFolder
+			if unset {
+				saved = started.DataFolder // the projects stay (SPEC 2.1)
+			}
 		}
 		kit.FactRow(c, "Data folder", func() {
 			if started != nil {
@@ -192,7 +197,7 @@ func (s *Screen) general(c *kit.Context, set config.Settings) {
 		}, func() {
 			b := kit.Disable(kit.Button(c, "Change…", kit.Outline).Height(32).PaddingX(12), started == nil)
 			if b.Clicked() && started != nil {
-				s.folder.open(saved, started.DefaultDataFolder)
+				s.folder.open(saved, started.DefaultDataFolder, unset)
 			}
 		})
 		if started != nil && !logic.SamePath(saved, started.DataFolder) {

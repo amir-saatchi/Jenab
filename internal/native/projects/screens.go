@@ -152,6 +152,8 @@ func (s *Screens) Welcome(c *kit.Context) {
 	folder := "~/" + appinfo.Name
 	if v := st.Settings.View; v != nil && v.Settings.DataFolder != "" {
 		folder = v.Settings.DataFolder
+	} else if v != nil && v.FolderUnset && st.Settings.Started != nil {
+		folder = st.Settings.Started.DataFolder
 	}
 	col := kit.Column(c).Grow(1).AlignItems(kit.Center).Justify(kit.Center).Padding(24).Gap(8)
 	col.Children(func() {

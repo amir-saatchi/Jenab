@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/amir-saatchi/jenab/internal/config"
@@ -29,11 +30,13 @@ type MoveResult struct {
 // the new: the projects can't move into or out of themselves.
 var ErrNested = errors.New("project: the new data folder and the old one are inside each other")
 
-// rename, removeAll and saveProject are swapped in tests to fail.
+// rename, removeAll, saveProject and saveLastFolder are swapped in tests
+// to fail.
 var (
-	rename      = os.Rename
-	removeAll   = os.RemoveAll
-	saveProject = (*store.Registry).SaveProject
+	rename         = os.Rename
+	removeAll      = os.RemoveAll
+	saveProject    = (*store.Registry).SaveProject
+	saveLastFolder = config.Paths.SaveLastFolder
 )
 
 // errGone is a project folder that isn't there any more, so there is
@@ -52,11 +55,10 @@ var errGone = errors.New("the folder is gone")
 // there, and the next start tries again. MoveProjects returns nil when
 // there was nothing to move and the data folder didn't change.
 func MoveProjects(ctx context.Context, paths config.Paths, reg *store.Registry, log *slog.Logger) (*MoveResult, error) {
-	last, err := os.ReadFile(paths.LastData)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	from, err := paths.LastFolder()
+	if err != nil {
 		return nil, err
 	}
-	from := strings.TrimSpace(string(last))
 	changed := from != "" && !samePath(from, paths.DataFolder)
 	moves, err := pendingMoves(ctx, paths, from, changed, reg, log)
 	if err != nil {
@@ -64,9 +66,11 @@ func MoveProjects(ctx context.Context, paths config.Paths, reg *store.Registry, 
 	}
 	if len(moves) == 0 {
 		if !changed {
-			return nil, saveLast(paths, from)
+			saveLast(paths, from, log)
+			return nil, nil
 		}
-		return &MoveResult{From: from, To: paths.DataFolder, Failed: []string{}}, saveLast(paths, from)
+		saveLast(paths, from, log)
+		return &MoveResult{From: from, To: paths.DataFolder, Failed: []string{}}, nil
 	}
 	r := &MoveResult{From: from, To: paths.DataFolder, Failed: []string{}}
 	if !changed {
@@ -81,7 +85,10 @@ func MoveProjects(ctx context.Context, paths config.Paths, reg *store.Registry, 
 		}
 	}
 	if err := os.MkdirAll(paths.Projects, 0o755); err != nil {
-		return nil, fmt.Errorf("project: making the new data folder: %w", err)
+		for _, mv := range moves {
+			r.Failed = append(r.Failed, mv.name)
+		}
+		return r, fmt.Errorf("project: making the new data folder: %w", err)
 	}
 	for _, mv := range moves {
 		dst := filepath.Join(paths.Projects, string(mv.pid))
@@ -101,7 +108,39 @@ func MoveProjects(ctx context.Context, paths config.Paths, reg *store.Registry, 
 	if len(r.Failed) > 0 {
 		return r, nil
 	}
-	return r, saveLast(paths, from)
+	saveLast(paths, from, log)
+	return r, nil
+}
+
+// Elsewhere counts the registered projects outside the data folder in
+// paths, which MoveProjects would move into it. One whose folder is gone
+// doesn't count.
+func Elsewhere(ctx context.Context, paths config.Paths, reg *store.Registry, log *slog.Logger) (int, error) {
+	moves, err := pendingMoves(ctx, paths, "", false, reg, log)
+	moves = slices.DeleteFunc(moves, func(mv pendingMove) bool { return gone(mv.src) })
+	return len(moves), err
+}
+
+// gone tells whether the project folder dir was removed: its projects
+// folder is there and holds others. A projects folder that is missing or
+// empty can be on a drive that isn't connected, so it proves nothing.
+func gone(dir string) bool {
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	ents, err := os.ReadDir(filepath.Dir(dir))
+	return err == nil && len(ents) > 0
+}
+
+// RecordFolder records the data folder in paths as the one in use, and
+// moves nothing.
+func RecordFolder(paths config.Paths, log *slog.Logger) {
+	last, err := paths.LastFolder()
+	if err != nil {
+		log.Error("project: the record of the data folder couldn't be read", "err", err)
+		return
+	}
+	saveLast(paths, last, log)
 }
 
 // pendingMove is a project folder to move.
@@ -347,19 +386,22 @@ func sameTree(a, b string) bool {
 	return true
 }
 
-// saveLast records the data folder in use, if it isn't recorded yet.
-func saveLast(paths config.Paths, last string) error {
+// saveLast records the data folder in use, if it isn't recorded yet. When
+// that fails, e.g. while another program holds the file, the projects are
+// in their place all the same, so it is only logged: the next start still
+// sees the older folder, finds nothing to move from it, and records again.
+func saveLast(paths config.Paths, last string, log *slog.Logger) {
 	if last != "" && samePath(last, paths.DataFolder) {
-		return nil
+		return
 	}
 	dir, err := filepath.Abs(paths.DataFolder)
+	if err == nil {
+		err = saveLastFolder(paths, dir)
+	}
 	if err != nil {
-		return err
+		log.Error("project: the projects are in the data folder, only the record of it couldn't be written; the next start tries again",
+			"folder", paths.DataFolder, "err", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(paths.LastData), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(paths.LastData, []byte(dir+"\n"), 0o644)
 }
 
 // samePath tells whether a and b name the same folder. When both exist the

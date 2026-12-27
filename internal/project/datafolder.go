@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/amir-saatchi/jenab/internal/store"
 )
@@ -17,6 +18,9 @@ import (
 func DataFolderProblem(dir, projects string, list []store.ProjectEntry) string {
 	if !filepath.IsAbs(dir) {
 		return fmt.Sprintf("%q is not a full path. Choose a folder.", dir)
+	}
+	if strings.ContainsFunc(dir, unicode.IsControl) {
+		return fmt.Sprintf("%q has a control character. Choose another folder.", dir) // config refuses it too
 	}
 	in := func(parent string) bool { return within(resolve(dir), resolve(parent), caseless(runtime.GOOS)) }
 	if projects != "" && in(projects) {

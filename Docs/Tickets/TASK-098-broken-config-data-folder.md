@@ -1,6 +1,6 @@
 # TASK-098 — A broken config.yaml must not move the projects
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 4
 **Needs:** P1-02, P1-16
 
@@ -24,3 +24,16 @@ SPEC 2.1 says a file that doesn't parse gives the defaults. It doesn't say that 
 - A test that saving another setting after such a start, then starting again, moves nothing.
 - A test that a valid change of `data_folder` still moves the projects.
 - A test for a first start with no record of a last data folder.
+
+## Result
+Merged on 2026-12-27. Report: [TASK-098-report.md](reports/TASK-098-report.md).
+
+- The claims held, and more files moved the projects than the ticket lists: an empty or deleted file, no `data_folder` line or one without a value, `data_folder` twice, any other top-level key twice, and a second YAML document.
+- In doubt nothing moves: the app keeps the recorded folder, and Settings says what to do. Only `data_folder: ""` means the default folder.
+- **A change for users:** deleting the `data_folder` line no longer moves the projects back to the default folder. Choose it in Settings, or write `data_folder: ""`.
+- The record of the last folder is written in one step, and a failed write no longer counts as a failed move.
+
+### Open
+- TASK-102: other settings can still be lost on a save, for example when the file is repaired while the app runs. With another top-level key twice, a save writes the defaults without a copy.
+- When every project in an older projects folder was deleted by hand, the note stays until the user chooses a folder.
+- The new tests ran on Windows only.

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"unicode"
 )
 
 // Paths are the app's folders and files.
@@ -51,6 +53,27 @@ func (p Paths) WithDataFolder(dir string) Paths {
 		p.Projects = filepath.Join(dir, "projects")
 	}
 	return p
+}
+
+// LastFolder reads LastData: the data folder in use at the last start that
+// left no project to move. It is "" with no record, or one that isn't a
+// folder's full path.
+func (p Paths) LastFolder() (string, error) {
+	b, err := os.ReadFile(p.LastData)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("config: %w", err)
+	}
+	dir := strings.TrimSpace(string(b))
+	if !filepath.IsAbs(dir) || strings.ContainsFunc(dir, unicode.IsControl) {
+		return "", nil
+	}
+	return dir, nil
+}
+
+// SaveLastFolder records dir in LastData, in one step: half a path could
+// name another folder.
+func (p Paths) SaveLastFolder(dir string) error {
+	return writeFile(p.LastData, []byte(dir+"\n"))
 }
 
 // userDataDir is the per-user folder for app data that is not synced:

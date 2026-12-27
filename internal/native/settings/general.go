@@ -23,13 +23,17 @@ type folderDialog struct {
 	fallback, checked string
 	warning           *project.FolderWarning
 	err               string
+	unset             bool   // config.yaml gives no folder, so the one in use can be saved too
 	passed            string // the folder the last check passed; Save waits for it
 	busy              bool
 	seq               int
 }
 
-func (d *folderDialog) open(current, fallback string) {
-	*d = folderDialog{shown: true, dir: current, current: current, fallback: fallback, checked: current}
+func (d *folderDialog) open(current, fallback string, unset bool) {
+	*d = folderDialog{shown: true, dir: current, current: current, fallback: fallback, checked: current, unset: unset}
+	if unset {
+		d.current, d.checked = "", "" // so the folder in use is checked and can be saved
+	}
 }
 
 // check asks about the folder typed once typing pauses; only the latest
@@ -109,7 +113,7 @@ func (d *folderDialog) view(c *kit.Context, s *Screen) {
 			if kit.Disable(kit.Button(c, "Save", kit.Default), off).Clicked() && !off {
 				d.busy = true
 				value := dir
-				if logic.SamePath(dir, d.fallback) {
+				if logic.SamePath(dir, d.fallback) && !d.unset {
 					value = ""
 				}
 				s.wait(s.st.Settings.Edit(func(c *config.Settings) { c.DataFolder = value }), func(err error) {

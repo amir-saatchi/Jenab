@@ -30,6 +30,13 @@ type Settings struct {
 	s        config.Settings
 	problems []config.Problem
 	apply    []func(config.Settings)
+	// For a config.yaml that gives no data folder (SPEC 2.1): folder is
+	// the one in use, or "" when that is the default and nothing is in
+	// doubt; sure tells that every project is in it, and unread that the
+	// settings aren't from the file, which couldn't be read.
+	folder string
+	sure   bool
+	unread bool
 
 	applying sync.Mutex // runs the OnChange functions one save at a time
 }
@@ -37,6 +44,24 @@ type Settings struct {
 // NewSettings holds s, as loaded from path with problems.
 func NewSettings(path string, s config.Settings, problems []config.Problem) *Settings {
 	return &Settings{path: path, load: config.LoadSettings, s: s, problems: problems}
+}
+
+// started tells the settings the data folder in use, for when config.yaml
+// gives none (MoveAtStart).
+func (s *Settings) started(folder string, sure, unread bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folder, s.sure, s.unread = folder, sure, unread
+	s.problems = s.withFolder(s.s, s.problems)
+}
+
+// withFolder adds to ps what became of the projects when the settings give
+// no data folder.
+func (s *Settings) withFolder(cur config.Settings, ps []config.Problem) []config.Problem {
+	if !cur.DataFolderUnset || s.folder == "" {
+		return ps
+	}
+	return append(slices.Clone(ps), config.Problem{Path: "data_folder", Msg: folderNote(s.folder)})
 }
 
 // Get returns the settings now. Callers must not change its maps.
@@ -102,6 +127,25 @@ func (s *Settings) write(fn func(*config.Settings) error) (config.Settings, []co
 	if err := fn(&next); err != nil {
 		return s.s, s.problems, err
 	}
+	// Settings that give no data folder keep giving none until the user
+	// picks one: the file's lines stay. A file without a line gets the
+	// folder in use, if every project is there; else it stays without one,
+	// so the next start moves nothing either.
+	picked := next.DataFolder != s.s.DataFolder
+	next.DataFolderUnset = s.s.DataFolderUnset && !picked
+	switch lines := config.DataFolderLines(s.path); {
+	case lines == 0 && next.DataFolderUnset && s.sure:
+		next.DataFolder, next.DataFolderUnset = s.folder, false
+	case lines > 1 && !picked:
+		// Added while the app runs: all stay, and as at a start with such
+		// a file, the user is to say which one it is.
+		next.DataFolder, next.DataFolderUnset = "", true
+	}
+	if s.unread {
+		if err := config.CopyUnread(s.path); err != nil {
+			return s.s, s.problems, err
+		}
+	}
 	if err := config.SaveSettings(s.path, next); err != nil {
 		return s.s, s.problems, err
 	}
@@ -109,7 +153,8 @@ func (s *Settings) write(fn func(*config.Settings) error) (config.Settings, []co
 	if err != nil {
 		return s.s, s.problems, fmt.Errorf("%w: %w", errReadBack, err)
 	}
-	s.s, s.problems = loaded, problems
+	problems = s.withFolder(loaded, problems)
+	s.s, s.problems, s.unread = loaded, problems, false
 	return loaded, problems, nil
 }
 
@@ -136,13 +181,18 @@ func settingsView(s config.Settings, ps []config.Problem) SettingsView {
 	if ps == nil {
 		ps = []config.Problem{}
 	}
-	return SettingsView{Settings: s, Problems: ps}
+	// withFolder, or the value's own problem, tells when that matters.
+	noted := slices.ContainsFunc(ps, func(p config.Problem) bool { return p.Path == "data_folder" })
+	return SettingsView{Settings: s, Problems: ps, FolderUnset: s.DataFolderUnset && noted}
 }
 
 // SettingsView is the settings with the problems found reading them.
 type SettingsView struct {
 	Settings config.Settings  `json:"settings"`
 	Problems []config.Problem `json:"problems"`
+	// FolderUnset: config.yaml gives no data folder, so the projects stay
+	// where they are and Started.DataFolder is in use (SPEC 2.1).
+	FolderUnset bool `json:"folder_unset"`
 	// LocalKeys are the providers on this computer with a key in the
 	// keychain; the others always have one (TASK-074).
 	LocalKeys []string `json:"local_keys"`

@@ -392,6 +392,114 @@ func TestMoveProjectsRefusesNestedFolders(t *testing.T) {
 	})
 }
 
+// A registered project counts as one elsewhere unless its folder is gone
+// from a projects folder that is there and holds others: a missing or
+// empty one can be a drive that isn't connected.
+func TestElsewhere(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	e := newEnv(t, root)
+	defer e.stop(t)
+	create(t, e.m, "Here")
+	pid := id.New()
+	old := filepath.Join(root, "old", "projects")
+	dir := filepath.Join(old, pid)
+	if err := e.reg.SaveProject(ctx, store.ProjectEntry{ID: id.Project(pid), Name: "There", Folder: dir, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, want int) {
+		t.Helper()
+		if n, err := Elsewhere(ctx, e.paths, e.reg, slog.New(slog.DiscardHandler)); n != want || err != nil {
+			t.Errorf("%s: %d, %v; want %d", what, n, err, want)
+		}
+	}
+	mkdir := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("no projects folder", 1)
+	mkdir(old)
+	check("an empty projects folder", 1)
+	mkdir(filepath.Join(old, id.New()))
+	check("the folder gone from the others", 0)
+	mkdir(dir)
+	check("the folder there", 1)
+}
+
+// The record is replaced in one step, so a crash can't leave half a path
+// in it: another name of the old file keeps its text.
+func TestTheRecordIsReplacedInOneStep(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	e := newEnv(t, root)
+	defer e.stop(t)
+	log := slog.New(slog.DiscardHandler)
+	if _, err := MoveProjects(ctx, e.paths, e.reg, log); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Link(e.paths.LastData, link); err != nil {
+		t.Skip("no hard links here: ", err)
+	}
+	moved := e.paths.WithDataFolder(filepath.Join(root, "elsewhere"))
+	if _, err := MoveProjects(ctx, moved, e.reg, log); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{link: e.paths.DataFolder, e.paths.LastData: moved.DataFolder} {
+		if b, err := os.ReadFile(file); err != nil || string(b) != want+"\n" {
+			t.Errorf("%s: %q, %v; want %q", file, b, err, want)
+		}
+	}
+}
+
+// The projects move, but the record of the new data folder can't be
+// written, e.g. while another program holds it. That is no failed move,
+// and the next start writes the record and moves nothing else.
+func TestMoveProjectsWhenTheRecordCantBeWritten(t *testing.T) {
+	ctx := context.Background()
+	e, a, b, root := moveEnv(t)
+	moved := e.paths.WithDataFolder(filepath.Join(root, "other"))
+	saveLastFolder = func(config.Paths, string) error { return errors.New("in use") }
+	defer func() { saveLastFolder = config.Paths.SaveLastFolder }()
+	var buf strings.Builder
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	r, err := MoveProjects(ctx, moved, e.reg, log)
+	if err != nil || r.Moved != 2 || len(r.Failed) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if got := buf.String(); !strings.Contains(got, "only the record") || !strings.Contains(got, "in use") {
+		t.Errorf("the log says:\n%s", got)
+	}
+	m := NewManager(Deps{Paths: moved, Registry: e.reg})
+	c := create(t, m, "Between")
+	if err := m.CloseAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Twice more: the record still fails, then works.
+	for _, works := range []bool{false, true} {
+		if works {
+			saveLastFolder = config.Paths.SaveLastFolder
+		}
+		r, err = MoveProjects(ctx, moved, e.reg, log)
+		if err != nil || r == nil || r.Moved != 0 || len(r.Failed) != 0 {
+			t.Fatalf("next start: %+v, %v", r, err)
+		}
+		for _, pid := range []id.Project{a, b, c} {
+			if got, want := folderOf(t, e, pid), filepath.Join(moved.Projects, string(pid)); got != want || !hasProject(ctx, want, pid) {
+				t.Errorf("%s is at %s, want %s", pid, got, want)
+			}
+		}
+	}
+	if last, err := moved.LastFolder(); last != moved.DataFolder || err != nil {
+		t.Errorf("recorded %q, %v", last, err)
+	}
+	if r, err := MoveProjects(ctx, moved, e.reg, log); r != nil || err != nil {
+		t.Errorf("the start after: %+v, %v", r, err)
+	}
+}
+
 func TestSamePath(t *testing.T) {
 	root := t.TempDir()
 	a := filepath.Join(root, "Data")
