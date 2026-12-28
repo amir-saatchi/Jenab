@@ -102,9 +102,17 @@ type filterTextState struct {
 // filterText is a text or a number filter: a field committing on Enter or
 // as the focus leaves it. An emptied optional field binds nil; an emptied
 // required one, or a number that is none, goes back, and bad is why,
-// until the next commit or Escape.
+// until the next commit or Escape. Text left as the filter showed it
+// changes nothing.
 func filterText(c *Context, spec FilterSpec, value *any, number bool) (changed bool, bad string) {
-	shown := plainText(*value)
+	locale := formatLocale(c)
+	show := func(v any) string {
+		if number {
+			return writeNumber(plainText(v), locale)
+		}
+		return plainText(v)
+	}
+	shown := show(*value)
 	box := ui.Column(c).AlignItems(ui.Stretch)
 	st := ui.Local(box, "filter", func() filterTextState { return filterTextState{text: shown, shown: shown} })
 	if st.shown != shown {
@@ -130,13 +138,15 @@ func filterText(c *Context, spec FilterSpec, value *any, number bool) (changed b
 			return true
 		})
 		if in.Submitted() || in.FocusLeft() {
-			v, why := readFilter(st.text, formatLocale(c), spec.Required, number)
+			v, why := readFilter(st.text, locale, spec.Required, number)
 			switch {
+			case st.text == st.shown && (st.text != "" || !spec.Required):
+				st.bad = ""
 			case why != "":
 				st.bad, st.text = why, st.shown
 			case !sameFilter(v, *value):
 				*value, changed = v, true
-				st.bad, st.shown = "", plainText(v)
+				st.bad, st.shown = "", show(v)
 				st.text = st.shown
 			default:
 				st.bad, st.text = "", st.shown
@@ -164,25 +174,31 @@ func readFilter(text, locale string, required, number bool) (any, string) {
 	if v, ok := readNumber(t, locale); ok {
 		return v, ""
 	}
-	return nil, "Not a number; write it as " + i18n.FormatNumber(locale, 1234.5, i18n.NumberOptions{MinFractionDigits: 1})
+	return nil, notANumber(locale)
+}
+
+// notANumber says that a field's text is no number, with one as locale
+// writes it.
+func notANumber(locale string) string {
+	return "Not a number; write it as " + i18n.FormatNumber(locale, 1234.5, i18n.NumberOptions{MinFractionDigits: 1})
 }
 
 // numberWriting is how a locale writes numbers: its group separator and
-// decimal point, and whether it groups by two before the last three, as
-// India does (12,34,567).
+// decimal point, its digit zero, and whether it groups by two before the
+// last three, as India does (12,34,567).
 type numberWriting struct {
-	group, point rune
-	twos         bool
+	group, point, zero rune
+	twos               bool
 }
 
 // writingOf learns locale's numberWriting from how it writes 1234567.5.
 func writingOf(locale string) numberWriting {
-	s := []rune(latinDigits(numberMarks.Replace(i18n.FormatNumber(locale, 1234567.5, i18n.NumberOptions{MinFractionDigits: 1}))))
-	w := numberWriting{group: ',', point: '.'}
+	s := []rune(numberMarks.Replace(i18n.FormatNumber(locale, 1234567.5, i18n.NumberOptions{MinFractionDigits: 1})))
+	w := numberWriting{group: ',', point: '.', zero: s[0] - 1}
 	lead, grouped := 0, false
 	for i, r := range s {
 		switch {
-		case r >= '0' && r <= '9':
+		case r >= w.zero && r <= w.zero+9:
 			if !grouped {
 				lead++
 			}
@@ -202,7 +218,45 @@ var numberMarks = strings.NewReplacer("\u200e", "", "\u200f", "", "\u061c", "")
 // spaceLike are the spaces a locale grouping with one may be typed with.
 const spaceLike = " \u00a0\u202f"
 
-// readNumber reads s as locale writes numbers: its decimal point, and its
+// writeNumber writes a number for a field to show: plain, in Latin digits
+// with a point, in locale's digits and with its decimal point, ungrouped,
+// so plainNumber reads the same number back. Text that is no plain number
+// stays as it is.
+func writeNumber(plain, locale string) string {
+	whole, frac, hasPoint := strings.Cut(strings.TrimPrefix(plain, "-"), ".")
+	if !digitsOnly(whole) || hasPoint && !digitsOnly(frac) {
+		return plain
+	}
+	w := writingOf(locale)
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '.':
+			return w.point
+		case r >= '0' && r <= '9':
+			return w.zero + r - '0'
+		}
+		return r
+	}, plain)
+}
+
+// readNumber reads s as plainNumber does. The value is an int64 when it is
+// a whole number that fits, else a float64.
+func readNumber(s, locale string) (any, bool) {
+	plain, ok := plainNumber(s, locale)
+	if !ok {
+		return nil, false
+	}
+	if n, err := strconv.ParseInt(plain, 10, 64); err == nil {
+		return n, true
+	}
+	f, err := strconv.ParseFloat(plain, 64)
+	if err != nil || math.IsInf(f, 0) {
+		return nil, false
+	}
+	return f, true
+}
+
+// plainNumber reads s as locale writes numbers: its decimal point, and its
 // group separator only where its grouping puts it, by threes (1,234,567)
 // or, in India, by twos before the last three (12,34,567), so "1,5" is no
 // number in English, rather than 15, and "1.5" none in German. Also read
@@ -211,11 +265,16 @@ const spaceLike = " \u00a0\u202f"
 // neither a comma nor a point and its decimal point is no comma (as in
 // Persian and Swiss German); and a "." where locale's decimal point is
 // another and its group no ".". A sign is - or the minus −, first. The
-// value is an int64 when it is a whole number that fits, else a float64.
-func readNumber(s, locale string) (any, bool) {
+// number comes back exactly, in Latin digits with a point.
+func plainNumber(s, locale string) (string, bool) {
 	w := writingOf(locale)
 	group, point := string(w.group), string(w.point)
-	s = numberMarks.Replace(latinDigits(s))
+	s = strings.Map(func(r rune) rune {
+		if r >= w.zero && r <= w.zero+9 {
+			return '0' + r - w.zero
+		}
+		return r
+	}, latinDigits(numberMarks.Replace(strings.TrimSpace(s))))
 	s = strings.NewReplacer("\u066b", point, "\u066c", group).Replace(s)
 	switch {
 	case strings.ContainsRune(spaceLike, w.group):
@@ -244,29 +303,19 @@ func readNumber(s, locale string) (any, bool) {
 		whole, frac, hasPoint = strings.Cut(s, ".")
 	}
 	if hasPoint && !digitsOnly(frac) {
-		return nil, false
+		return "", false
 	}
-	whole, ok := ungroup(whole, w)
+	plain, ok := ungroup(whole, w)
 	if !ok {
-		return nil, false
+		return "", false
 	}
 	if neg {
-		whole = "-" + whole
+		plain = "-" + plain
 	}
-	if !hasPoint {
-		if n, err := strconv.ParseInt(whole, 10, 64); err == nil {
-			return n, true
-		}
-	}
-	t := whole
 	if hasPoint {
-		t += "." + frac
+		plain += "." + frac
 	}
-	f, err := strconv.ParseFloat(t, 64)
-	if err != nil || math.IsInf(f, 0) {
-		return nil, false
-	}
-	return f, true
+	return plain, true
 }
 
 // digitsOnly reports whether s is one or more Latin digits.
@@ -282,7 +331,8 @@ func digitsOnly(s string) bool {
 // ungroup takes the group separators out of a number's whole part, which
 // is digits alone, or grouped as w groups: by threes, the first of one to
 // three digits, or, in India, by twos, the first of one or two, before
-// the last three.
+// the last three. A grouped number doesn't start with 0: 0,500 is more
+// likely a half, written another way.
 func ungroup(s string, w numberWriting) (string, bool) {
 	parts := strings.Split(s, string(w.group))
 	for _, p := range parts {
@@ -293,7 +343,7 @@ func ungroup(s string, w numberWriting) (string, bool) {
 	if len(parts) == 1 {
 		return s, true
 	}
-	if len(parts[len(parts)-1]) != 3 {
+	if len(parts[len(parts)-1]) != 3 || parts[0][0] == '0' {
 		return "", false
 	}
 	size := 3

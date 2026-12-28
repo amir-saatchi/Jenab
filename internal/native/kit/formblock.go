@@ -38,20 +38,26 @@ type FormField struct {
 }
 
 // FormValue is a field's value, in plain Go: Text for text, textarea and
-// select, a number as typed, and a file's bucket key once it is uploaded;
-// Number the number read from it as the form submits (nil for none); Int
-// the same number exactly, when it is a whole one that fits, since a
-// float64 rounds those past 2^53; Date a date (nil for none); Checked a
-// check box.
+// select, a number exactly, and a file's bucket key once it is uploaded;
+// Number the number (nil for none); Int the same number exactly, when it
+// is a whole one that fits, since a float64 rounds those past 2^53; Date a
+// date (nil for none); Checked a check box.
 //
-// Text is the exact value of a number as typed. To fill a number field,
-// give Text, Int or Number, in that order of preference.
+// A number's Text is plain, in Latin digits with a point: the field shows
+// and reads it the user's way. To fill a number field, give Text, Int or
+// Number, in that order of preference.
+//
+// A field the user leaves as it was filled submits the value it was given.
+// Loaded comes back as it was given in either case: it is what the row
+// held in the field's column, for the write to compare with (nil when the
+// form didn't load it).
 type FormValue struct {
 	Text    string
 	Number  *float64
 	Int     *int64
 	Date    *time.Time
 	Checked bool
+	Loaded  *any
 }
 
 // FormSpec is what a form block shows: its fields, the submit button's
@@ -104,13 +110,18 @@ type FormResult struct {
 type formState struct {
 	spec   *FormSpec
 	fields map[string]*fieldState
+	// locale is the one the numbers in the fields are written in.
+	locale string
 	// focus names the field to take the focus in the next frame, as the
 	// first one not filled as required when the form is submitted.
 	focus string
 }
 
-// fieldState is a field as it is edited.
+// fieldState is a field as it is edited: given is the value it was filled
+// with, and shown the text it showed for it.
 type fieldState struct {
+	given   FormValue
+	shown   string
 	text    string
 	date    *time.Time
 	checked bool
@@ -165,7 +176,7 @@ func (fs *formState) show(c *Context, spec *FormSpec, st FormState) (values map[
 		return nil, false
 	}
 	ui.Column(c).Gap(16).AlignItems(ui.Stretch).Children(func() {
-		fs.fill(spec)
+		fs.fill(spec, formatLocale(c))
 		submit := false
 		for _, f := range spec.Fields {
 			if fs.field(c, spec, f, st) {
@@ -225,34 +236,69 @@ func formProblems(spec *FormSpec, st FormState) []string {
 	return out
 }
 
+// left reports whether the field is as it was filled.
+func (st *fieldState) left() bool {
+	return st.text == st.shown && st.checked == st.given.Checked && sameDay(st.date, st.given.Date)
+}
+
+func sameDay(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Format(time.DateOnly) == b.Format(time.DateOnly)
+}
+
 // fill fills the fields from spec's values, as the form is given a new
-// spec.
-func (fs *formState) fill(spec *FormSpec) {
+// spec. As the user's formats change, it writes the numbers in them anew.
+func (fs *formState) fill(spec *FormSpec, locale string) {
 	if fs.spec == spec {
+		if fs.locale != locale {
+			for _, f := range spec.Fields {
+				if f.Control == FormNumber {
+					st := fs.fields[f.Name]
+					st.text = rewriteNumber(st.text, fs.locale, locale)
+					st.shown = rewriteNumber(st.shown, fs.locale, locale)
+				}
+			}
+			fs.locale = locale
+		}
 		return
 	}
-	fs.spec, fs.focus = spec, ""
+	fs.spec, fs.locale, fs.focus = spec, locale, ""
 	fs.fields = make(map[string]*fieldState, len(spec.Fields))
 	for _, f := range spec.Fields {
 		v := spec.Values[f.Name]
-		st := &fieldState{text: v.Text, checked: v.Checked}
+		if f.Control == FormNumber && v.Text == "" {
+			switch {
+			case v.Int != nil:
+				v.Text = strconv.FormatInt(*v.Int, 10)
+			case v.Number != nil:
+				v.Text = strconv.FormatFloat(*v.Number, 'f', -1, 64)
+			}
+		}
+		st := &fieldState{given: v, text: v.Text, checked: v.Checked}
 		if v.Date != nil {
 			d := *v.Date
 			st.date = &d
 		}
-		if f.Control == FormNumber && v.Text == "" {
-			switch {
-			case v.Int != nil:
-				st.text = strconv.FormatInt(*v.Int, 10)
-			case v.Number != nil:
-				st.text = strconv.FormatFloat(*v.Number, 'f', -1, 64)
-			}
+		if f.Control == FormNumber {
+			st.text = writeNumber(v.Text, locale)
 		}
+		st.shown = st.text
 		if f.Control == FormFile && v.Text != "" {
 			st.file.name = path.Base(v.Text)
 		}
 		fs.fields[f.Name] = st
 	}
+}
+
+// rewriteNumber writes a number written in one locale in another; text
+// that is no number stays.
+func rewriteNumber(s, from, to string) string {
+	if plain, ok := plainNumber(s, from); ok {
+		return writeNumber(plain, to)
+	}
+	return s
 }
 
 // submit checks the fields and, filled as required, returns their
@@ -263,7 +309,10 @@ func (fs *formState) submit(spec *FormSpec) (map[string]FormValue, bool) {
 	for _, f := range spec.Fields {
 		st := fs.fields[f.Name]
 		st.problem, st.edited = "", false
-		v := FormValue{Text: st.text, Checked: st.checked}
+		v := FormValue{Text: st.text, Checked: st.checked, Loaded: st.given.Loaded}
+		if st.left() {
+			v = st.given
+		}
 		if st.date != nil {
 			// A copy: the date control edits its own in place.
 			d := *st.date
@@ -272,18 +321,22 @@ func (fs *formState) submit(spec *FormSpec) (map[string]FormValue, bool) {
 		empty := strings.TrimSpace(st.text) == ""
 		switch f.Control {
 		case FormDate:
-			empty = st.date == nil
+			empty = empty && st.date == nil
 		case FormCheckbox:
 			empty = !st.checked
 		case FormNumber:
-			if !empty {
-				n, ok := readDecimal(st.text)
+			if !empty && !st.left() {
+				n, ok := readNumber(st.text, fs.locale)
 				if !ok {
-					st.problem = "Enter a number"
+					st.problem = notANumber(fs.locale)
 				}
-				v.Number = &n
-				if i, ok := readWhole(st.text); ok {
-					v.Int = &i
+				v.Text, _ = plainNumber(st.text, fs.locale)
+				switch n := n.(type) {
+				case int64:
+					f := float64(n)
+					v.Int, v.Number = &n, &f
+				case float64:
+					v.Number = &n
 				}
 			}
 		case FormFile:
@@ -303,26 +356,6 @@ func (fs *formState) submit(spec *FormSpec) (map[string]FormValue, bool) {
 		return nil, false
 	}
 	return values, true
-}
-
-// readDecimal reads a number as typed, with Persian or Arabic digits too,
-// and commas between groups of digits.
-func readDecimal(s string) (float64, bool) {
-	n, err := strconv.ParseFloat(plainNumber(s), 64)
-	return n, err == nil && finite(n)
-}
-
-// readWhole reads a whole number as typed, as readDecimal does, exactly.
-func readWhole(s string) (int64, bool) {
-	n, err := strconv.ParseInt(plainNumber(s), 10, 64)
-	return n, err == nil
-}
-
-// plainNumber is a number as typed in Latin digits, without the commas
-// between groups of digits, and with a point for a Persian decimal one.
-func plainNumber(s string) string {
-	s = latinDigits(strings.TrimSpace(s))
-	return strings.NewReplacer(",", "", "٬", "", "٫", ".").Replace(s)
 }
 
 // field builds a field, and reports whether Enter in it submits the form.
@@ -379,6 +412,11 @@ func (fs *formState) field(c *Context, spec *FormSpec, f FormField, st FormState
 				// An optional select can go back to no choice.
 				options = append([]PickerOption{{Value: "", Label: "None"}}, options...)
 			}
+			if fst.text != "" && !slices.ContainsFunc(options, func(o PickerOption) bool { return o.Value == fst.text }) {
+				// The row holds a value that is no choice: it shows, since a
+				// save keeps it, until the user picks another.
+				options = append(slices.Clip(options), PickerOption{Value: fst.text, Label: fst.text})
+			}
 			control(Picker(c, f.Label, &fst.text, options).Height(36))
 		case FormFile:
 			fs.fileField(c, spec, f, fst, st.Busy, control)
@@ -390,22 +428,26 @@ func (fs *formState) field(c *Context, spec *FormSpec, f FormField, st FormState
 }
 
 // dateField is a date picker, or a button choosing today while there is
-// no date, and a button clearing an optional one.
+// no date, beside the text the field was filled with if that is no date,
+// and a button clearing an optional one.
 func (fs *formState) dateField(c *Context, f FormField, fst *fieldState, control func(Element) Element) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		if fst.date == nil {
+			if fst.text != "" {
+				Text(c, fst.text).FontSize(14).Shrink(1)
+			}
 			// The button's name says what it does and for which field.
 			if control(Button(c, "Choose a date", Outline).Label("Choose a date, " + f.Label)).Clicked() {
 				now := c.Now()
 				d := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-				fst.date, fst.edited, fst.problem = &d, true, ""
+				fst.date, fst.text, fst.edited, fst.problem = &d, "", true, ""
 				fs.focus = f.Name
 			}
-			return
+		} else {
+			control(ui.DateInput(c, fst.date).Label(f.Label).Height(36).Radius(Radius * 0.8).FontSize(14))
 		}
-		control(ui.DateInput(c, fst.date).Label(f.Label).Height(36).Radius(Radius * 0.8).FontSize(14))
-		if !f.Required && control(IconButton(c, IconX, "Clear "+f.Label, Ghost)).Clicked() {
-			fst.date, fst.edited = nil, true
+		if (fst.date != nil || fst.text != "") && !f.Required && control(IconButton(c, IconX, "Clear "+f.Label, Ghost)).Clicked() {
+			fst.date, fst.text, fst.edited = nil, "", true
 		}
 	})
 }

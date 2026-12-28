@@ -14,16 +14,21 @@ import (
 
 // Value is a form field's value as the form block gives it, the kit's
 // FormValue field for field (P3-08): Text for text, textarea and select (an
-// option's text, as Option.Text), a number as typed and a file's bucket
-// key; Number the number read from it; Int the same number exactly when
-// it is whole and fits, as a float64 rounds those past 2^53; Date a date;
-// Checked a check box.
+// option's text, as Option.Text), a number in Latin digits with a point and
+// a file's bucket key; Number the number read from it; Int the same number
+// exactly when it is whole and fits, as a float64 rounds those past 2^53;
+// Date a date; Checked a check box.
+//
+// Loaded is what the row an update form opened held in the field's column,
+// which the page sends back with what the field shows now: a field that
+// still shows it isn't written. It is nil where the form didn't load it.
 type Value struct {
 	Text    string     `json:"text,omitempty"`
 	Number  *float64   `json:"number,omitempty"`
 	Int     *int64     `json:"int,omitempty"`
 	Date    *time.Time `json:"date,omitempty"`
 	Checked bool       `json:"checked,omitempty"`
+	Loaded  *any       `json:"loaded,omitempty"`
 }
 
 // Option is one choice of a select: Text as the form shows it, and the
@@ -260,10 +265,12 @@ func float(n any) float64 {
 	return math.NaN()
 }
 
-// parseNumber reads s as a number, as typed in a text field: Persian and
-// Arabic digits and decimal separator, Persian thousands separators, a
-// sign. A whole number is an int64, exactly; NaN and the infinities are
-// no number.
+// parseNumber reads s as a number written without a locale, as in a
+// config, a row or a choice: with a point, or in Persian and Arabic digits
+// with their decimal separator, and their thousands separator between
+// groups of three. What a user types is read in the form, which knows their
+// locale (kit.FormBlock). A whole number is an int64, exactly; NaN and the
+// infinities are no number.
 func parseNumber(s string) (any, bool) {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(s) {
@@ -274,15 +281,14 @@ func parseNumber(s string) (any, bool) {
 			b.WriteRune('0' + r - '٠')
 		case r == '٫':
 			b.WriteByte('.')
-		case r == '٬':
 		case r == '−':
 			b.WriteByte('-')
 		default:
 			b.WriteRune(r)
 		}
 	}
-	t := b.String()
-	if t == "" || strings.ContainsAny(t, "xXpP_") { // no hex, no Go digit separators
+	t, ok := ungroup(b.String())
+	if !ok || t == "" || strings.ContainsAny(t, "xXpP_") { // no hex, no Go digit separators
 		return nil, false
 	}
 	if i, err := strconv.ParseInt(t, 10, 64); err == nil {
@@ -293,6 +299,33 @@ func parseNumber(s string) (any, bool) {
 		return nil, false
 	}
 	return f, true
+}
+
+// ungroup takes the thousands separators ٬ out of a number's whole part;
+// false when one isn't between groups of three digits, or the first starts
+// with 0.
+func ungroup(s string) (string, bool) {
+	whole, frac, hasPoint := strings.Cut(s, ".")
+	groups := strings.Split(whole, "٬")
+	if strings.Contains(frac, "٬") {
+		return "", false
+	}
+	if len(groups) == 1 {
+		return s, true
+	}
+	for i, g := range groups {
+		if i == 0 {
+			g = strings.TrimLeft(g, "+-")
+		}
+		if len(g) != 3 && (i > 0 || len(g) == 0 || len(g) > 3) || i == 0 && g[0] == '0' {
+			return "", false
+		}
+	}
+	whole = strings.Join(groups, "")
+	if hasPoint {
+		whole += "." + frac
+	}
+	return whole, true
 }
 
 // text writes v as text, numbers in Go's shortest form, as viewrun gives
@@ -325,8 +358,9 @@ func optionsOf(vals []any) []Option {
 }
 
 // valueOf is the value a field shows for v, a row's value as the driver
-// gives it (an update form's load) or a field's default.
-func valueOf(f view.FormField, v any, opts []Option, today time.Time) Value {
+// gives it (an update form's load) or a field's default; a time shows as
+// its day in zone.
+func valueOf(f view.FormField, v any, opts []Option, zone *time.Location) Value {
 	if b, ok := v.([]byte); ok {
 		v = string(b)
 	}
@@ -358,20 +392,10 @@ func valueOf(f view.FormField, v any, opts []Option, today time.Time) Value {
 		}
 		return out
 	case "date":
-		s, ok := v.(string)
-		if !ok {
-			return Value{}
-		}
-		if t, ok := view.RelativeDate(s, today); ok {
-			d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		if d, ok := dayOf(v, zone); ok {
 			return Value{Date: &d}
 		}
-		if len(s) >= len(time.DateOnly) {
-			if t, err := time.Parse(time.DateOnly, s[:len(time.DateOnly)]); err == nil {
-				return Value{Date: &t}
-			}
-		}
-		return Value{Text: s}
+		return Value{Text: text(v)}
 	case "select":
 		t := text(v)
 		for _, o := range opts {

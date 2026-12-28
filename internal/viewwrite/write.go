@@ -61,6 +61,9 @@ type Writer struct {
 
 	// readsOutside, a test's, stands in for DB.QueryReadsOutside.
 	readsOutside func(ctx context.Context, q string) (bool, error)
+	// beforeRow, a test's, runs before each rowOf, so a write can come
+	// between a form's reads.
+	beforeRow func()
 }
 
 func (w *Writer) issued(form, field, key string) bool {

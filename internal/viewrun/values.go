@@ -68,7 +68,7 @@ func value(f string, v any) any {
 	case FormatNumber, FormatCurrency, FormatPercent:
 		return number(v)
 	case FormatDate, FormatDateTime:
-		if t, _, ok := timeOf(v); ok {
+		if t, _, ok := TimeOf(v); ok {
 			return t
 		}
 	case FormatBoolean:
@@ -222,11 +222,11 @@ var dateLayouts = []string{
 	"2006-01-02 15:04",
 }
 
-// timeOf reads v as the kit's TimeOf does: a time.Time, or text as
+// TimeOf reads v as the kit's TimeOf does: a time.Time, or text as
 // SQLite's date functions write it or RFC 3339. day reports a day on the
 // calendar: a date alone, or a time at midnight in its own zone. A time
 // without a zone is UTC, as datetime('now') writes it.
-func timeOf(v any) (t time.Time, day, ok bool) {
+func TimeOf(v any) (t time.Time, day, ok bool) {
 	switch x := v.(type) {
 	case time.Time:
 		if x.IsZero() {
@@ -235,7 +235,7 @@ func timeOf(v any) (t time.Time, day, ok bool) {
 		h, m, s := x.Clock()
 		return x, h == 0 && m == 0 && s == 0 && x.Nanosecond() == 0, true
 	case []byte:
-		return timeOf(string(x))
+		return TimeOf(string(x))
 	case string:
 		s := strings.TrimSpace(x)
 		if t, err := time.Parse(time.DateOnly, s); err == nil {
@@ -243,7 +243,7 @@ func timeOf(v any) (t time.Time, day, ok bool) {
 		}
 		for _, l := range dateLayouts {
 			if t, err := time.Parse(l, s); err == nil {
-				return timeOf(t)
+				return TimeOf(t)
 			}
 		}
 	}

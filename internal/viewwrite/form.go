@@ -3,12 +3,12 @@ package viewwrite
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/amir-saatchi/jenab/internal/id"
 	"github.com/amir-saatchi/jenab/internal/limit"
@@ -40,7 +40,7 @@ type Form struct {
 type Field struct {
 	Field    string   `json:"field"`
 	Label    string   `json:"label"`   // the field's name when the config has none
-	Control  string   `json:"control"` // text, textarea, number, date, select, checkbox, file
+	Control  string   `json:"control"` // text, textarea, number, date, select, checkbox, file; number for a text field of a number column
 	Required bool     `json:"required,omitempty"`
 	Options  []Option `json:"options,omitempty"` // a select's choices
 	// Problem is why a select has no choices, as its options query
@@ -93,12 +93,30 @@ func (w *Writer) Open(ctx context.Context, v *view.View, key any) (Form, error) 
 	if err := ctx.Err(); err != nil {
 		return Form{}, err
 	}
+	var shape store.Table
+	if f.Submit.Table != "" {
+		if shape, err = w.DB.TableShape(ctx, f.Submit.Table); errors.Is(err, store.ErrNotFound) {
+			if f.Submit.Action == "update" {
+				out.Error = fmt.Sprintf("There is no table %s any more.", f.Submit.Table)
+			}
+		} else if err != nil {
+			return Form{}, err
+		}
+	}
 	today := w.now()
+	zone := today.Location()
 	for _, fd := range f.Fields {
+		fd = controlOf(fd, shape)
 		out.Fields = append(out.Fields, Field{Field: fd.Field, Label: cmp.Or(fd.Label, fd.Field), Control: fd.Control,
 			Required: fd.Required, Options: opts[fd.Field], Problem: problems[fd.Field], Prefix: fd.Prefix})
 		if f.Submit.Action != "update" && fd.Default != nil {
-			out.Values[fd.Field] = valueOf(fd, fd.Default, opts[fd.Field], today)
+			def := fd.Default
+			if s, ok := def.(string); ok && fd.Control == "date" {
+				if d, ok := view.RelativeDate(s, today); ok {
+					def = d.Format(time.DateOnly)
+				}
+			}
+			out.Values[fd.Field] = valueOf(fd, def, opts[fd.Field], zone)
 		}
 	}
 	if f.Submit.Action != "update" {
@@ -106,21 +124,25 @@ func (w *Writer) Open(ctx context.Context, v *view.View, key any) (Form, error) 
 	}
 	if key == nil {
 		out.Error = "This form edits a row: open it from the row's action."
+	}
+	if out.Error != "" {
 		return out, nil
 	}
-	shape, err := w.DB.TableShape(ctx, f.Submit.Table)
-	if errors.Is(err, store.ErrNotFound) {
-		out.Error = fmt.Sprintf("There is no table %s any more.", f.Submit.Table)
-		return out, nil
-	}
-	if err != nil {
-		return Form{}, err
-	}
-	if key, err = keyOf(shape, cmp.Or(f.Submit.Key, first(shape.Key)), key); err != nil {
+	keyCol := cmp.Or(f.Submit.Key, first(shape.Key))
+	if key, err = keyOf(shape, keyCol, key); err != nil {
 		return Form{}, err
 	}
 	out.Key = key
-	rows, err := w.DB.ViewQuery(ctx, f.Load, []any{sql.Named("key", key)}, 2)
+	// The row's own columns too, for what the user leaves as it was.
+	var cols []string
+	ownAt := map[string]int{} // field → its place in own
+	for _, fd := range f.Fields {
+		if col, ok := shape.Column(fd.Field); ok {
+			ownAt[fd.Field] = len(cols)
+			cols = append(cols, col.Name)
+		}
+	}
+	rows, own, err := w.loadRow(ctx, f.Load, shape, keyCol, key, cols)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Form{}, ctx.Err()
@@ -128,15 +150,20 @@ func (w *Writer) Open(ctx context.Context, v *view.View, key any) (Form, error) 
 		out.Error = "Can't read the row: " + message(err)
 		return out, nil
 	}
-	if len(rows.Values) == 0 {
+	if len(rows.Values) == 0 || own == nil {
 		out.Missing = true
 		return out, nil
 	}
 	row := rows.Values[0]
 	for _, fd := range f.Fields {
+		fd = controlOf(fd, shape)
 		for j, c := range rows.Columns {
 			if c == fd.Field { // matched as written (P3-02)
-				out.Values[fd.Field] = valueOf(fd, row[j], opts[fd.Field], today)
+				if i, ok := ownAt[fd.Field]; ok {
+					out.Values[fd.Field] = loadedValue(fd, f.Load, row[j], own[i], opts[fd.Field], zone)
+				} else {
+					out.Values[fd.Field] = valueOf(fd, row[j], opts[fd.Field], zone)
+				}
 				break
 			}
 		}
@@ -220,7 +247,9 @@ func (s *Submitted) fieldError(field, msg string) {
 // the row with key, or the start of its pipeline. Each value is read as
 // its control gives it and checked against its column's type before
 // anything is written; a constraint the write breaks comes back on its
-// field (SPEC 5.5). The write is one interactive request with one
+// field (SPEC 5.5). An update writes the fields the user changed: one left
+// as it was loaded keeps what its column holds, byte for byte, and what was
+// written there since. The write is one interactive request with one
 // change-log entry, its source form:<view_id>.
 //
 // The error is for what the user can't fix: the project closed, ctx
@@ -245,8 +274,8 @@ func (w *Writer) Submit(ctx context.Context, v *view.View, key any, values map[s
 			break
 		}
 	}
-	vals := readAll(f, values, opts, &out)
 	if f.Submit.Action == "run_pipeline" {
+		vals := readAll(f.Fields, values, opts, &out)
 		if !out.OK() {
 			return out, nil
 		}
@@ -300,19 +329,42 @@ func (w *Writer) Submit(ctx context.Context, v *view.View, key any, values map[s
 			}
 		}
 	}
-	row := store.Row{}
-	cols := map[string]string{} // field → column
-	kept := map[string]string{} // a file field's key Upload didn't hand out, by field: the row's own on an update
+	// The fields to write: on an update, those not left as they were.
+	var fields []view.FormField
+	cols := map[string]string{} // field → column, of every field
+	zone := w.now().Location()
 	for _, fd := range f.Fields {
+		fd = controlOf(fd, shape)
+		if col, ok := shape.Column(fd.Field); ok {
+			cols[fd.Field] = col.Name
+		}
+		if !update || !left(fd, values[fd.Field], opts[fd.Field], zone) {
+			fields = append(fields, fd)
+		}
+	}
+	vals := readAll(fields, values, opts, &out)
+	row := store.Row{}
+	kept := map[string]string{} // a file field's key Upload didn't hand out, by field: the row's own on an update
+	for _, fd := range fields {
 		col, ok := shape.Column(fd.Field)
 		if !ok {
 			out.fieldError(fd.Field, fmt.Sprintf("has no column in %s any more", shape.Name))
 			continue
 		}
-		cols[fd.Field] = col.Name
 		val, given := vals[fd.Field]
 		if !given {
 			continue // it couldn't be read
+		}
+		sent := values[fd.Field]
+		if day, ok := val.(dateText); ok && sent.Loaded != nil {
+			val = dateText(withDay(text(*sent.Loaded), string(day), zone))
+		}
+		aff := affinity(col.Type, shape.Strict)
+		if aff == "TEXT" && fd.Control == "number" && sent.Number != nil && sent.Text != "" {
+			val = sent.Text // exactly, where a float64 would round it
+		}
+		if val == nil && update && col.NotNull && (fd.Control == "text" || fd.Control == "textarea") && (aff == "TEXT" || aff == "") {
+			val = "" // emptied, and the column can't be NULL
 		}
 		val, problem := fit(val, col.Type, shape.Strict)
 		if problem != "" {
@@ -356,6 +408,16 @@ func (w *Writer) Submit(ctx context.Context, v *view.View, key any, values map[s
 	// load showed, which the page sends back with what the user typed.
 	from := chosenFrom(f, func(field string) bool { return row[cols[field]] != nil })
 	switch {
+	case len(row) == 0 && len(fields) < len(f.Fields):
+		there, err := w.rowOf(ctx, shape, keyCol, key, []string{keyCol})
+		if err != nil {
+			return Submitted{}, err
+		}
+		if there == nil {
+			out.Missing, out.Problem = true, "This row is no longer there."
+			return out, nil
+		}
+		return Submitted{Notice: "Nothing was changed."}, nil
 	case len(row) == 0 && update:
 		out.Problem = "Not saved: the form has nothing to change."
 		return out, nil
@@ -417,19 +479,18 @@ func (w *Writer) keepsFiles(ctx context.Context, shape store.Table, keyCol strin
 	fields := slices.Sorted(maps.Keys(kept))
 	sel := make([]string, len(fields))
 	for i, f := range fields {
-		sel[i] = quoteName(cols[f])
+		sel[i] = cols[f]
 	}
-	q := fmt.Sprintf("SELECT %s FROM %s WHERE %s = :key", strings.Join(sel, ", "), quoteName(shape.Name), quoteName(keyCol))
-	rows, err := w.DB.ViewQuery(ctx, q, []any{sql.Named("key", key)}, 2)
+	row, err := w.rowOf(ctx, shape, keyCol, key, sel)
 	if err != nil {
 		return err
 	}
-	if len(rows.Values) == 0 {
+	if row == nil {
 		out.Missing, out.Problem = true, "This row is no longer there."
 		return nil
 	}
 	for i, f := range fields {
-		if text(rows.Values[0][i]) != kept[f] {
+		if text(row[i]) != kept[f] {
 			out.fieldError(f, "is not a file uploaded to this field")
 		}
 	}
@@ -439,12 +500,12 @@ func (w *Writer) keepsFiles(ctx context.Context, shape store.Table, keyCol strin
 // quoteName quotes a table or column name for SQL.
 func quoteName(n string) string { return `"` + strings.ReplaceAll(n, `"`, `""`) + `"` }
 
-// readAll reads every field's value, as its control gives it: the values
+// readAll reads the fields' values, each as its control gives it: the values
 // by field, nil for an empty one; a field that can't be read gets its
 // error and isn't in the map.
-func readAll(f *view.Form, values map[string]Value, opts map[string][]Option, out *Submitted) map[string]any {
+func readAll(fields []view.FormField, values map[string]Value, opts map[string][]Option, out *Submitted) map[string]any {
 	got := map[string]any{}
-	for _, fd := range f.Fields {
+	for _, fd := range fields {
 		val, problem := read(fd, values[fd.Field], opts[fd.Field])
 		if problem != "" {
 			out.fieldError(fd.Field, problem)

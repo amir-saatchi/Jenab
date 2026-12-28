@@ -141,7 +141,7 @@ func TestFormBlockRequired(t *testing.T) {
 		if len(ft.got) != 0 {
 			t.Fatal("a form with required fields left empty submitted")
 		}
-		shows(t, tt, "Required", "Enter a number")
+		shows(t, tt, "Required", "Not a number; write it as 1,234.5")
 		if !tt.Focused("Keyword") {
 			t.Error("the first field not filled did not take the focus")
 		}
@@ -452,25 +452,18 @@ func TestFormBlockExactNumberAndNoChoice(t *testing.T) {
 	})
 }
 
-func TestReadDecimal(t *testing.T) {
-	for s, want := range map[string]float64{"12": 12, " -3.5 ": -3.5, "1,234.5": 1234.5, "۱۲٫۵": 12.5, "١٢": 12} {
-		if got, ok := readDecimal(s); !ok || got != want {
-			t.Errorf("readDecimal(%q) = %v, %v", s, got, ok)
+func TestReadNumberInEnglish(t *testing.T) {
+	for s, want := range map[string]any{
+		"12": int64(12), " -3.5 ": -3.5, "1,234.5": 1234.5, "۱۲٫۵": 12.5, "١٢": int64(12),
+		"9007199254740993": int64(9007199254740993), "-۱۲": int64(-12), "1,000": int64(1000), "99999999999999999999": 1e20,
+	} {
+		if got, ok := readNumber(s, "en"); !ok || got != want {
+			t.Errorf("readNumber(%q) = %v, %v", s, got, ok)
 		}
 	}
 	for _, s := range []string{"", "twelve", "1e999", "NaN"} {
-		if _, ok := readDecimal(s); ok {
-			t.Errorf("readDecimal(%q) read a number", s)
-		}
-	}
-	for s, want := range map[string]int64{"9007199254740993": 9007199254740993, "-۱۲": -12, "1,000": 1000} {
-		if got, ok := readWhole(s); !ok || got != want {
-			t.Errorf("readWhole(%q) = %v, %v", s, got, ok)
-		}
-	}
-	for _, s := range []string{"2.5", "99999999999999999999", ""} {
-		if _, ok := readWhole(s); ok {
-			t.Errorf("readWhole(%q) read a whole number", s)
+		if _, ok := readNumber(s, "en"); ok {
+			t.Errorf("readNumber(%q) read a number", s)
 		}
 	}
 }

@@ -679,6 +679,27 @@ func TestOpenPagesFormSubmit(t *testing.T) {
 	}
 }
 
+// A failed submit that threw away the new file puts the row's own back in
+// the field, so saving again keeps it.
+func TestOpenPagesFormKeepsFile(t *testing.T) {
+	f := newPageFixture(t)
+	f.forms.forms["edit_keyword"] = viewwrite.Form{View: "edit_keyword", Action: "update",
+		Values: map[string]viewwrite.Value{"keyword": {Text: "ETF"}, "file": {Text: "uploads/own.png"}}}
+	p := f.open(t, "")
+	f.answer(f.views.last(), allPlaces)
+	until(t, f.l, func() bool { return !p.Blocks["1.0.0.0"].Loading })
+	f.forms.acted = []viewwrite.Acted{{OpenForm: "edit_keyword", Key: int64(7)}}
+	f.store.RowAction(f.ref, "1.0.0.0", 1, []any{int64(7)})
+	until(t, f.l, func() bool { return p.Dialog != nil && !p.Dialog.Loading })
+	form := p.Dialog
+	f.forms.submit = viewwrite.Submitted{Errors: map[string]string{"keyword": "is taken"}, Removed: []string{"file"}}
+	f.store.Submit(f.ref, "", map[string]viewwrite.Value{"keyword": {Text: "BTC"}, "file": {Text: "uploads/new.png"}})
+	until(t, f.l, func() bool { return !form.Busy })
+	if form.Values["file"].Text != "uploads/own.png" || form.Values["keyword"].Text != "BTC" {
+		t.Errorf("after the failed submit: %+v", form.Values)
+	}
+}
+
 // A page closes with its dock: closing the dock, docking a file in its
 // place, or the page's delete stops its run. A page somehow left open
 // with no dock runs nothing on a view change or a write: it closes

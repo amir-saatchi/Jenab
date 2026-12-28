@@ -179,7 +179,7 @@ func xKind(pts []point) xkind {
 		default:
 			numbers = false
 		}
-		if _, _, ok := timeOf(p.x); !ok {
+		if _, _, ok := TimeOf(p.x); !ok {
 			times = false
 		}
 		if !numbers && !times {
@@ -195,7 +195,7 @@ func xKind(pts []point) xkind {
 // outOfYears reports whether x is a time outside the years 1 to 9999,
 // which a time axis can't place: it is missing, as NULL is (SPEC 5.4).
 func outOfYears(x any) bool {
-	t, _, ok := timeOf(x)
+	t, _, ok := TimeOf(x)
 	return ok && (t.Year() < 1 || t.Year() > 9999)
 }
 
@@ -205,7 +205,7 @@ func xValue(x any, kind xkind) float64 {
 	if kind == xNumber {
 		return floatOf(x)
 	}
-	t, day, ok := timeOf(x)
+	t, day, ok := TimeOf(x)
 	if !ok || t.Year() < 1 || t.Year() > 9999 {
 		return math.NaN()
 	}

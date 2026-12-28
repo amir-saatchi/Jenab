@@ -966,7 +966,13 @@ func (s *OpenPages) Submit(ref ChatRef, place string, values map[string]viewwrit
 			if len(sub.Removed) > 0 {
 				left := maps.Clone(f.Values)
 				for _, field := range sub.Removed {
-					delete(left, field)
+					// Back to the row's own file, if it had one: saving again
+					// must not take that away.
+					if own, ok := f.Form.Values[field]; ok {
+						left[field] = own
+					} else {
+						delete(left, field)
+					}
 				}
 				f.fill(left)
 			}

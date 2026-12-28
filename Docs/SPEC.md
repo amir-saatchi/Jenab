@@ -916,7 +916,7 @@ filters:
 - Date defaults accept an ISO date or a relative form: `today`, `today-7d`, `today-3m`, `today-1y`, `start_of_month`, `start_of_year`.
 - A cleared optional filter binds `NULL`. Queries handle this explicitly: `(:coin IS NULL OR coin = :coin)`. An optional checkbox binds `NULL` when unchecked; a required one binds false.
 - A date filter binds its date as ISO text (`2026-11-20`), as SQLite compares dates. Relative dates go back only; months and years run on as SQLite's do (March 31 less one month is March 3).
-- A number filter reads the user's regional formats, and grouping must fit their pattern: "1,5" is no number in English. What it can't read, or an emptied required filter, goes back with the reason shown under it (P3-07).
+- A number filter reads the user's regional formats, and grouping must fit their pattern: "1,5" is no number in English, and "0,500" is none anywhere the comma groups. It shows its value the same way, and leaving it unchanged changes nothing (TASK-100). What it can't read, or an emptied required filter, goes back with the reason shown under it (P3-07).
 - A required select with no value takes its first option.
 - `select` options can be a static list or `{ query: "SELECT ..." }`, as in forms (5.5). The query returns one column and takes no parameters. A `select` needs `options`, and only a `select` has them.
   - Options from a query are capped at 1,000. A view's options queries run in parallel.
@@ -1016,9 +1016,10 @@ Forms write only through their `submit` action. Their writes go through the proj
 | `load` | for update | Query that fills the fields; receives the row key as `:key` |
 
 - Controls: `text`, `textarea`, `number`, `date`, `select`, `checkbox`, `file`.
-  - `number` reads Persian digits and separators, and keeps a whole number exactly, for `INTEGER` columns past 2^53.
+  - `number` shows and reads the user's regional formats, as a number filter does (5.2), and Persian and Arabic digits and marks. "3,50" is 3.5 where the comma is the decimal and is refused in English. It keeps a whole number exactly, for `INTEGER` columns past 2^53. A `text` field that writes a number column is shown as a `number` (TASK-100).
   - A required `checkbox` must be checked. An optional `select` has a "None" choice.
-  - `date` starts empty, with a "Choose a date" button.
+  - `date` starts empty, with a "Choose a date" button. On an update it shows the day the table shows, in the computer's zone. A changed day keeps the time of day and the way the stored text is written; where the clocks skip that time, the nearest one is used (TASK-100).
+  - A `select` shows a stored value that is none of its choices, and an update keeps it until the user picks another.
 - `options` can be a static list or `{ query: "SELECT ..." }`.
 - A `file` control uploads into the bucket under `prefix` (e.g. `uploads/`) and stores the key. A `file` field needs a `prefix`, and has no default.
 - In a form, an unchecked checkbox writes false, never NULL, so a checkbox covers a `NOT NULL` column.
@@ -1038,7 +1039,12 @@ submit:
   ```
 - Values are validated in Go against the table's column types before writing.
 - Constraint errors are shown on the field, e.g. `keyword: a row with this value already exists`. A CHECK error goes on a field only when its text names exactly one of the form's columns; otherwise above the button.
-- Values are read as their control gives them (Persian and Arabic digits in numbers), and text a number column would keep as text is refused. An update sends every field, and a row's key is read against its column's type (P3-06).
+- Values are read as their control gives them (Persian and Arabic digits in numbers), and text a number column would keep as text is refused. A row's key is read against its column's type (P3-06).
+- **An update writes only the fields the user changed** (TASK-100).
+  - The others keep what the row holds, byte for byte, and anything written there since the form opened. A field the user changed wins over a newer value.
+  - A value the `load` computes, rather than reads from the column, is written. The day of the column itself, as `date(at)`, counts as read.
+  - Emptied text is saved as `''` in a `NOT NULL` column and as NULL elsewhere. A required field needs a value.
+  - With nothing changed, the form closes with "Nothing was changed." and the change log gets no entry.
 - A file field takes only a file uploaded to it, or on an update the row's own. When a submit fails, its uploads go to the bucket's trash; a file uploaded for a form that is never submitted stays.
 - A form marks its table as holding data from outside (8.8) when its `load` reads a marked table, or when it writes a choice whose options query does. A run it starts with such a choice is marked from its start. When the app can't find out, nothing is saved or started and the form says so (TASK-093).
 - For `run_pipeline`, if the pipeline is already running, the form shows "already running since 08:00" and does not queue a second run.
