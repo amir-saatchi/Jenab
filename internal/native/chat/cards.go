@@ -17,18 +17,20 @@ import (
 // card is a card's input between frames.
 type card struct {
 	busy    bool
+	guard   kit.MoveGuard
 	note    string
 	all     bool
 	step    int
 	choice  map[string]*string // single choice by header
 	checked map[string]map[string]*bool
 	other   map[string]*string
+	was     map[string]string // the choice typing in Other took the place of
 }
 
 func (s *Screen) cardOf(key string) *card {
 	k := s.cards[key]
 	if k == nil {
-		k = &card{choice: map[string]*string{}, checked: map[string]map[string]*bool{}, other: map[string]*string{}}
+		k = &card{choice: map[string]*string{}, checked: map[string]map[string]*bool{}, other: map[string]*string{}, was: map[string]string{}}
 		s.cards[key] = k
 	}
 	return k
@@ -85,84 +87,100 @@ func (s *Screen) approvalCard(c *kit.Context, t *state.Thread, msg id.Message, i
 	if k.all {
 		ask = "Pick a window for the agent to use"
 	}
-	kit.Card(c, "Approval: "+ask, func() {
-		kit.Column(c).Gap(4).Children(func() {
-			kit.Kicker(c, strings.ToUpper("Approval · "+logic.CardKind(a)))
-			kit.CardTitle(c, ask)
-			if a.Why != "" {
-				kit.Text(c, a.Why).FontSize(14)
-			}
-			if a.Risk != "" {
-				kit.Muted(c, a.Risk).MaxLines(4)
-			}
-		})
-		if targets := a.Listed(); targets != nil {
-			targetList(c, logic.TargetsLabel(a), targets)
+	// A card that moves puts another button under the pointer, so a click
+	// that allows something counts only on a card at rest (SPEC 8.10).
+	// Deny always does.
+	box := kit.Column(c.Key(key)).AlignItems(kit.Stretch)
+	k.guard.Watch(c, box, fmt.Sprint(a, k.all, k.busy), s.now)
+	allow := func(b kit.Element, g jc.Grant) {
+		clicked, meant := k.guard.Clicked(c, kit.Disable(b, k.busy), g)
+		switch {
+		case meant:
+			answer(g)
+		case clicked:
+			s.st.TellOnce(kit.MoveGuardText)
 		}
-		if a.Kind == "memory" {
-			if len(a.Edits) > 0 {
-				for _, e := range a.Edits {
-					s.memoryEdit(c, key+e.Target, logic.MemoryTitle(e.Target), e.Before, e.After)
+	}
+	window := func(o jc.ApprovalOption) {
+		allow(kit.SmallButton(c.Key(string(o.Grant)), kit.IconAppWindow, o.Label, kit.Outline).Height(32), o.Grant)
+	}
+	box.Children(func() {
+		kit.Card(c, "Approval: "+ask, func() {
+			kit.Column(c).Gap(4).Children(func() {
+				kit.Kicker(c, strings.ToUpper("Approval · "+logic.CardKind(a)))
+				kit.CardTitle(c, ask)
+				if a.Why != "" {
+					kit.Text(c, a.Why).FontSize(14)
 				}
-			} else {
-				s.memoryEdit(c, key, "", a.Before, a.After)
+				if a.Risk != "" {
+					kit.Muted(c, a.Risk).MaxLines(4)
+				}
+			})
+			if targets := a.Listed(); targets != nil {
+				targetList(c, logic.TargetsLabel(a), targets)
 			}
-		}
-		if view != nil && view.Kind == logic.PickList {
-			kit.Column(c).Gap(4).AlignItems(kit.Stretch).Children(func() {
-				for _, o := range view.First {
-					if windowButton(c, o.Label, k.busy) {
+			if a.Kind == "memory" {
+				if len(a.Edits) > 0 {
+					for _, e := range a.Edits {
+						s.memoryEdit(c, key+e.Target, logic.MemoryTitle(e.Target), e.Before, e.After)
+					}
+				} else {
+					s.memoryEdit(c, key, "", a.Before, a.After)
+				}
+			}
+			if view != nil && view.Kind == logic.PickList {
+				kit.Column(c).Gap(4).AlignItems(kit.Stretch).Children(func() {
+					for _, o := range view.First {
+						window(o)
+					}
+					other := func() {
+						for _, o := range view.Other {
+							window(o)
+						}
+					}
+					if len(view.Other) > 0 && view.Folded {
+						label := fmt.Sprintf("Other windows (%d)", len(view.Other))
+						kit.Disclosure(c, label, s.flag(key+":other"), false, func() { kit.Text(c, label) }, other)
+					} else {
+						other()
+					}
+				})
+			}
+			if a.Details != "" {
+				kit.Disclosure(c, "Details", s.flag(key+":details"), false, func() { kit.Text(c, "Details") }, func() {
+					kit.Panel(c, func() { kit.Text(c, a.Details).PreserveSpaces() })
+				})
+			}
+			kit.Row(c).Gap(8).Wrap().AlignItems(kit.Center).Children(func() {
+				if view != nil && view.Kind == logic.PickOne {
+					allow(kit.Button(c.Key(string(view.Window.Grant)), "Allow", kit.Default), view.Window.Grant)
+				}
+				n := 0
+				for _, o := range a.Options {
+					if logic.IsPick(o.Grant) {
+						continue
+					}
+					v := kit.Default
+					if o.Grant == jc.GrantDeny || n > 0 {
+						v = kit.Outline
+					}
+					n++
+					b := kit.Button(c.Key(string(o.Grant)), o.Label, v)
+					if o.Grant != jc.GrantDeny {
+						allow(b, o.Grant)
+					} else if kit.Disable(b, k.busy).Clicked() {
 						answer(o.Grant)
 					}
 				}
-				other := func() {
-					for _, o := range view.Other {
-						if windowButton(c, o.Label, k.busy) {
-							answer(o.Grant)
-						}
+				if deny {
+					kit.TextInput(c, &k.note, "Note for the agent").Placeholder("Note for the agent (optional)").MinWidth(160).Grow(1)
+				}
+				if view != nil && view.Kind == logic.PickOne {
+					if kit.Disable(kit.Button(c, "Show all windows", kit.Ghost), k.busy).Clicked() {
+						k.all = true
 					}
 				}
-				if len(view.Other) > 0 && view.Folded {
-					label := fmt.Sprintf("Other windows (%d)", len(view.Other))
-					kit.Disclosure(c, label, s.flag(key+":other"), false, func() { kit.Text(c, label) }, other)
-				} else {
-					other()
-				}
 			})
-		}
-		if a.Details != "" {
-			kit.Disclosure(c, "Details", s.flag(key+":details"), false, func() { kit.Text(c, "Details") }, func() {
-				kit.Panel(c, func() { kit.Text(c, a.Details).PreserveSpaces() })
-			})
-		}
-		kit.Row(c).Gap(8).Wrap().AlignItems(kit.Center).Children(func() {
-			if view != nil && view.Kind == logic.PickOne {
-				if kit.Disable(kit.Button(c, "Allow", kit.Default), k.busy).Clicked() {
-					answer(view.Window.Grant)
-				}
-			}
-			n := 0
-			for _, o := range a.Options {
-				if logic.IsPick(o.Grant) {
-					continue
-				}
-				v := kit.Default
-				if o.Grant == jc.GrantDeny || n > 0 {
-					v = kit.Outline
-				}
-				n++
-				if kit.Disable(kit.Button(c.Key(string(o.Grant)), o.Label, v), k.busy).Clicked() {
-					answer(o.Grant)
-				}
-			}
-			if deny {
-				kit.TextInput(c, &k.note, "Note for the agent").Placeholder("Note for the agent (optional)").MinWidth(160).Grow(1)
-			}
-			if view != nil && view.Kind == logic.PickOne {
-				if kit.Disable(kit.Button(c, "Show all windows", kit.Ghost), k.busy).Clicked() {
-					k.all = true
-				}
-			}
 		})
 	})
 }
@@ -183,11 +201,6 @@ func localTime(t *time.Time) *time.Time {
 	}
 	l := t.Local()
 	return &l
-}
-
-func windowButton(c *kit.Context, label string, busy bool) bool {
-	b := kit.SmallButton(c.Key(label), kit.IconAppWindow, label, kit.Outline).Height(32)
-	return kit.Disable(b, busy).Clicked()
 }
 
 // memoryEdit is a memory edit's section, before and after (SPEC 3.3): the
@@ -320,8 +333,21 @@ func (s *Screen) questionForm(c *kit.Context, t *state.Thread, msg id.Message, i
 						kit.Radio(c, choice, o.Label, optionLabel(o), o.Description)
 					}
 				})
+				if *choice != "" && strings.TrimSpace(*other) != "" {
+					*other = "" // an option chosen after typing
+				}
 			}
-			kit.TextInput(c, other, "Other answer").Placeholder("Other…")
+			typed := kit.TextInput(c, other, "Other answer").Placeholder("Other…").Changed()
+			if it.Multi || !typed {
+				return
+			}
+			// One answer only: what is typed takes the option's place, and
+			// gives it back when it is taken out again.
+			if blank := strings.TrimSpace(*other) == ""; !blank && *choice != "" {
+				k.was[it.Header], *choice = *choice, ""
+			} else if blank && *choice == "" {
+				*choice = k.was[it.Header]
+			}
 		})
 		kit.Row(c).Gap(8).AlignItems(kit.Center).Children(func() {
 			many := len(q.Questions) > 1

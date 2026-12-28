@@ -61,6 +61,9 @@ type Shell struct {
 	Projects *projects.Screens
 
 	mcpOpen map[string]*bool // the waiting cards' open blocks
+	// mcpGuard is for the card shown, mcpShown.
+	mcpGuard kit.MoveGuard
+	mcpShown string
 }
 
 // SettingsScreen is the Settings view at a place (package settings).

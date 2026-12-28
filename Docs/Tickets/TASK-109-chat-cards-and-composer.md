@@ -1,6 +1,6 @@
 # TASK-109 — The chat's cards and composer must act only on what the user meant and keep what they typed
 **Type:** Task
-**Status:** Open
+**Status:** Done
 **Gate:** 4
 **Needs:** TASK-035, TASK-019, TASK-054
 
@@ -22,3 +22,16 @@ A code review on 2026-12-25 found four faults in the native chat's cards and com
 - A test: with a recommended option preselected, typing in *Other…* and *Submit* sends only the typed text. Choosing an option afterwards sends only the option. A `multi` question sends both.
 - A test with a send that fails late: new text, a new file and a new quote typed meanwhile are all still there, with the failed text before the new one. With an empty composer the old message comes back.
 - A test with a failing read of earlier messages: several frames make one call and one toast. A click makes a second call.
+
+## Result
+Merged on 2026-12-28. Report: [TASK-109-report.md](reports/TASK-109-report.md).
+
+- All four claims were reproduced with failing tests, and hold no longer.
+- **More than the ticket asked:** the guard is on every approval in the chat and on other apps' requests, and also covers a key held down. Two windows with the same title no longer share one button's state.
+- **A change for users:** on these buttons Space chooses as it goes down, not as it comes up.
+
+### Open
+- Not seen in the running app, so also not with a real input method or a real held key.
+- The guard sees only the card. A dialog or menu closing over it, or the app's window coming to the front, doesn't count as a move.
+- 8.10 says the window list scrolls inside the card; the code shows it in full.
+- If the chat was deleted before its send failed, only the error is shown, not the text.

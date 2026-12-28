@@ -163,7 +163,7 @@ The reports the ticket sessions wrote are in [reports/](reports/), linked from e
 | [TASK-106](TASK-106-restart-logs-and-shutdown.md) | A restart must not lose typed text, a held log must not cost the old logs, and a quit must always end (2.8) | Task | Open | 4 |
 | [TASK-107](TASK-107-exports-opens-and-moves.md) | Exports are complete, and opening or moving a project leaves nothing broken (2.1, 2.3) | Task | Open | 4 |
 | [TASK-108](TASK-108-workspace-rules-and-query-wait.md) | A query stops at its time limit, and a linked folder's rules stay cheap and complete (2.2, 8.5) | Task | Open | 4 |
-| [TASK-109](TASK-109-chat-cards-and-composer.md) | The chat's cards and composer must act only on what the user meant and keep what they typed (8.8, 8.10) | Task | Open | 4 |
+| [TASK-109](TASK-109-chat-cards-and-composer.md) | The chat's cards and composer must act only on what the user meant and keep what they typed (8.3, 8.8, 8.10) | Task | Done | 4 |
 
 ## Phase 1
 

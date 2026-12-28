@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/amir-saatchi/jenab/internal/app"
 	jc "github.com/amir-saatchi/jenab/internal/chat"
@@ -35,6 +37,17 @@ type composer struct {
 	files  []*attached
 	next   int
 	focus  bool // put the focus in the text, as after Reply
+	sends  int
+	back   []*unsent // the failed sends whose text came back, in order
+}
+
+// unsent is a message that wasn't sent, to go back where it came from.
+type unsent struct {
+	chat  id.Chat
+	n     int // which send of the composer it was
+	text  string
+	files []*attached
+	quote *jc.Quote
 }
 
 // composerView is where the user writes (SPEC 8.3, composer.tsx): Enter
@@ -48,8 +61,9 @@ func (s *Screen) composerView(c *kit.Context, v *view, t *state.Thread, readOnly
 		cm.text, cm.loaded, cm.focus = st.Threads.Drafts[ch], true, true
 	}
 	if fill, ok := st.Threads.Fills[ch]; ok {
-		cm.text, cm.files, cm.focus = fill, nil, true
+		cm.text, cm.files, cm.back, cm.focus = fill, nil, nil, true
 		st.Threads.Take(ch)
+		s.keepDraft(ch, fill)
 	}
 	running := t.State != jc.StateIdle
 	quote, quoted := st.Quotes[ch]
@@ -59,25 +73,23 @@ func (s *Screen) composerView(c *kit.Context, v *view, t *state.Thread, readOnly
 		done = done || f.state == "done"
 	}
 	canSend := !readOnly && !uploading && (strings.TrimSpace(cm.text) != "" || done)
+	sends := cm.sends
 	send := func() bool {
 		if !canSend {
 			return false
 		}
-		text, kept := withLinks(cm.text, cm.files), cm.files
-		before := cm.text
-		var q *jc.Quote
-		if quoted {
-			qq := quote
-			q = &qq
+		cm.sends++
+		u := &unsent{chat: ch, n: cm.sends, text: cm.text, files: cm.files}
+		if q, ok := st.Quotes[ch]; ok {
+			u.quote = &q
 		}
-		cm.text, cm.files = "", nil
-		delete(st.Threads.Drafts, ch)
+		text := withLinks(cm.text, cm.files)
+		cm.text, cm.files, cm.back = "", nil, nil
+		s.keepDraft(ch, "")
 		st.Quotes.Set(ch, nil)
-		st.Actions.Send(p, ch, text, q, func(m id.Message, err error) {
+		st.Actions.Send(p, ch, text, u.quote, func(m id.Message, err error) {
 			if err != nil {
-				cm.text, cm.files = before, kept
-				st.Threads.Drafts[ch] = before
-				st.Quotes.Set(ch, q)
+				s.unsent = append(s.unsent, u)
 				st.Error(err)
 				return
 			}
@@ -129,7 +141,9 @@ func (s *Screen) composerView(c *kit.Context, v *view, t *state.Thread, readOnly
 					}
 				})
 			}
-			area := kit.ComposerText(c, &cm.text, "Message").Placeholder(placeholder)
+			// Its own key keeps the focus and the caret as the quote and the
+			// files above it come and go.
+			area := kit.ComposerText(c.Key("text"), &cm.text, "Message").Placeholder(placeholder)
 			if readOnly {
 				kit.Disable(area, true)
 			}
@@ -138,11 +152,7 @@ func (s *Screen) composerView(c *kit.Context, v *view, t *state.Thread, readOnly
 				cm.focus = false
 			}
 			if area.Changed() {
-				if cm.text != "" {
-					st.Threads.Drafts[ch] = cm.text
-				} else {
-					delete(st.Threads.Drafts, ch)
-				}
+				s.keepDraft(ch, cm.text)
 			}
 			kit.ComposerKeys(area, func(text string) bool {
 				cm.text = text
@@ -157,6 +167,7 @@ func (s *Screen) composerView(c *kit.Context, v *view, t *state.Thread, readOnly
 			for _, path := range area.DroppedFiles() {
 				s.attach(cm, p, path)
 			}
+			held := false // Send or Stop, which share their place
 			kit.Row(c).Gap(4).Padding(4, 8, 8, 8).AlignItems(kit.Center).Children(func() {
 				if st.Actions.PickFiles != nil {
 					b := kit.Tooltip(kit.IconButton(c, kit.IconPaperclip, "Attach files", kit.Ghost).Size(32, 32), "Attach files")
@@ -173,15 +184,129 @@ func (s *Screen) composerView(c *kit.Context, v *view, t *state.Thread, readOnly
 				s.levelPicker(c, t, narrow)
 				kit.Spacer(c)
 				if running && strings.TrimSpace(cm.text) == "" && len(cm.files) == 0 {
-					if kit.SmallButton(c, kit.IconStop, "Stop", kit.Default).Height(32).Clicked() {
+					b := kit.SmallButton(c, kit.IconStop, "Stop", kit.Default).Height(32)
+					held = kit.HeldDown(b)
+					if b.Clicked() {
 						st.Actions.Stop(p, ch)
 					}
-				} else if kit.Disable(kit.IconButton(c, kit.IconSend, "Send", kit.Default).Size(32, 32), !canSend).Clicked() {
-					cm.focus = send()
+				} else {
+					b := kit.Disable(kit.IconButton(c, kit.IconSend, "Send", kit.Default).Size(32, 32), !canSend)
+					held = kit.HeldDown(b)
+					if b.Clicked() {
+						cm.focus = send()
+					}
 				}
 			})
+			// Last, so that Enter or Send in this frame sent only what the
+			// user saw. After such a send the next frame does it.
+			// It waits while an input method composes a word, which the edit
+			// would drop, and while Send is held down, which would send it.
+			if cm.sends != sends || !area.Composing() && !held && s.putBack(ch, &area) {
+				c.Invalidate() // the files and the quote are built above
+			}
 		})
 	})
+}
+
+// keepDraft keeps text as the chat's draft, which is what its composer
+// shows.
+func (s *Screen) keepDraft(ch id.Chat, text string) {
+	if text != "" {
+		s.st.Threads.Drafts[ch] = text
+	} else {
+		delete(s.st.Threads.Drafts, ch)
+	}
+}
+
+// putBack puts the failed sends back in the composers they came from, and
+// reports whether there were some. With area, the text field of the chat
+// shown, it does so for that chat, ch; without, for the others.
+func (s *Screen) putBack(ch id.Chat, area *kit.Element) bool {
+	n := len(s.unsent)
+	s.unsent = slices.DeleteFunc(s.unsent, func(u *unsent) bool {
+		if (u.chat == ch) != (area != nil) {
+			return false
+		}
+		if v := s.views[u.chat]; v != nil { // nil: the chat was deleted
+			s.takeBack(&v.composer, u, area)
+		}
+		return true
+	})
+	return len(s.unsent) < n
+}
+
+// takeBack puts u back in cm and keeps all that was added since: u's text
+// goes before the new text, the files of both stay, and so does a newer
+// quote. An empty composer holds the message as it was.
+func (s *Screen) takeBack(cm *composer, u *unsent, area *kit.Element) {
+	if fill, ok := s.st.Threads.Fills[u.chat]; ok { // it would replace u
+		cm.text, cm.files, cm.back = fill, nil, nil
+		s.st.Threads.Take(u.chat)
+	}
+	quote, quoted := s.st.Quotes[u.chat]
+	// An earlier send that failed too stays before u: at is past its text,
+	// unless the user changed that since.
+	at, i := 0, 0
+	for ; i < len(cm.back) && cm.back[i].n < u.n; i++ {
+		b := cm.back[i]
+		was := b.text
+		if at > 0 {
+			was = blankLine + was
+		}
+		rest, ok := strings.CutPrefix(cm.text[at:], was)
+		if ok && !blank(b.text) && (rest == "" || strings.HasPrefix(rest, blankLine)) {
+			at = len(cm.text) - len(rest)
+		}
+		if quoted && b.quote != nil && *b.quote == quote {
+			quoted = false // older than u's
+		}
+	}
+	cm.back = slices.Insert(cm.back, i, u)
+	if !quoted && u.quote != nil {
+		s.st.Quotes.Set(u.chat, u.quote)
+	}
+	// By their numbers, the files are in the order they were attached.
+	cm.files = slices.Concat(u.files, cm.files)
+	slices.SortFunc(cm.files, func(a, b *attached) int { return a.id - b.id })
+	switch {
+	case blank(u.text):
+	case blank(cm.text):
+		cm.replace(area, 0, len(cm.text), u.text)
+	case at == 0:
+		cm.replace(area, 0, 0, u.text+blankLine)
+	default:
+		cm.replace(area, at, at, blankLine+u.text)
+	}
+	s.keepDraft(u.chat, cm.text)
+}
+
+// blankLine is between the texts of two messages in one composer.
+const blankLine = "\n\n"
+
+func blank(s string) bool { return strings.TrimSpace(s) == "" }
+
+// replace replaces the text's bytes from start to end with s. In area, the
+// field showing it, that is an edit: a letter typed meanwhile stays, and
+// the caret stays at its place in the text around s.
+func (cm *composer) replace(area *kit.Element, start, end int, s string) {
+	if area == nil {
+		cm.text = cm.text[:start] + s + cm.text[end:]
+		return
+	}
+	from, to := utf8.RuneCountInString(cm.text[:start]), utf8.RuneCountInString(cm.text[:end])
+	anchor, caret := area.TextAnchorCaret()
+	area.ReplaceText(from, to, s)
+	if from < to || cm.text == s {
+		return // all of it: the caret is at its end
+	}
+	n := utf8.RuneCountInString(s)
+	if anchor >= from {
+		anchor += n
+	}
+	if caret >= from {
+		caret += n
+	}
+	area.SetTextSelection(anchor, caret)
 }
 
 func (cm *composer) remove(n int) {

@@ -28,6 +28,11 @@ type fixture struct {
 	p    id.Project
 	ch   id.Chat
 	seq  uint64
+
+	start time.Time // the Tester's clock at first
+	// first, if set, runs once before the next frame is built, after the
+	// input that asked for it: work done between the two.
+	first func()
 }
 
 // open shows chat ch of p with the messages ms.
@@ -61,8 +66,16 @@ func newFixture(t *testing.T, f *statetest.Fake, api state.API, ms ...jc.Message
 	x.st = state.NewStores(api, x.loop.Post)
 	t.Cleanup(x.st.Close)
 	x.scr = chat.New(x.st)
-	x.scr.Now = func() time.Time { return time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC) }
+	x.scr.Now = func() time.Time { return time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC).Add(x.past()) }
 	return x
+}
+
+// past is how far the Tester's clock has moved: the screen's moves with it.
+func (x *fixture) past() time.Duration {
+	if x.tt == nil {
+		return 0
+	}
+	return x.tt.Now().Sub(x.start)
 }
 
 // show opens chat ch and draws it.
@@ -73,6 +86,10 @@ func (x *fixture) show(t *testing.T, dark bool) {
 		t.Fatal("the chat did not open")
 	}
 	tt, err := kit.NewTester(func(c *kit.Context) {
+		if fn := x.first; fn != nil {
+			x.first = nil
+			fn()
+		}
 		kit.Root(c, func() {
 			if th := x.st.Threads.Threads[x.ch]; th != nil {
 				kit.Bar(c, func() { // the chat's header, as the shell's
@@ -88,6 +105,7 @@ func (x *fixture) show(t *testing.T, dark bool) {
 		t.Fatal(err)
 	}
 	tt.UseScreenReader()
+	x.start = tt.Now()
 	x.tt = tt
 	x.draw()
 }

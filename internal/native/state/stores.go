@@ -301,6 +301,14 @@ func (s *Stores) Error(err error) {
 	}
 }
 
+// TellOnce shows text, unless it waits to be shown already. The window
+// shows a text once at a time.
+func (s *Stores) TellOnce(text string) {
+	if !slices.ContainsFunc(s.Toasts, func(t Toast) bool { return t.Text == text }) {
+		s.Toasts = append(s.Toasts, Toast{Text: text})
+	}
+}
+
 // TakeToasts returns the toasts waiting and clears them.
 func (s *Stores) TakeToasts() []Toast {
 	t := s.Toasts

@@ -39,6 +39,7 @@ type Screen struct {
 	ask    *rewindAsk
 	dialog bool // the rewind dialog
 
+	unsent    []*unsent // failed sends to put back in their composers
 	refreshes map[id.Chat]*refresh
 	long      *refreshAsk // a long refresh asking first
 	longOpen  bool        // its dialog
@@ -113,6 +114,7 @@ type view struct {
 	results map[string]jc.ToolResult
 	running bool // as the last frame saw it, for "Answer finished"
 	older   bool // earlier turns are loading
+	noOlder bool // the last read of them failed: only a click tries again
 	ticking bool // a redraw is due in a second, for the retry's countdown
 	composer
 	items []item
@@ -171,6 +173,7 @@ func (s *Screen) viewOf(t *state.Thread) *view {
 // composer. mother is a Mother chat; readOnly a project open read-only.
 func (s *Screen) View(c *kit.Context, t *state.Thread, mother, readOnly bool) {
 	v := s.viewOf(t)
+	s.putBack(t.Chat.ID, nil)
 	running := t.State != jc.StateIdle
 	if v.running && !running {
 		kit.Announce(c, "Answer finished")
@@ -285,21 +288,23 @@ func (s *Screen) item(c *kit.Context, v *view, t *state.Thread, it item, mother 
 	})
 }
 
-// older loads earlier turns, as it comes into view or is clicked.
+// older loads earlier turns, as it comes into view or is clicked. After a
+// read that failed only a click loads them, until one works.
 func (s *Screen) older(c *kit.Context, v *view, t *state.Thread) {
 	kit.Row(c).Justify(kit.Center).Children(func() {
 		b := kit.SmallButton(c, nil, "Earlier messages", kit.Ghost)
 		if v.older {
 			kit.Disable(b, true)
 		}
-		if first, last := v.list.Visible(); (b.Clicked() || (first == 0 && last >= 0)) && !v.older {
+		first, last := v.list.Visible()
+		if (b.Clicked() || (first == 0 && last >= 0 && !v.noOlder)) && !v.older {
 			v.older = true
 			ch := t.Chat.ID
 			done := s.st.Threads.Older(ch)
 			go func() {
 				err := <-done
 				s.post(func() {
-					v.older = false
+					v.older, v.noOlder = false, err != nil
 					s.st.Error(err)
 				})
 			}()

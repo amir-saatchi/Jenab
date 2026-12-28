@@ -3,7 +3,6 @@ package logic
 import (
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
 )
@@ -82,42 +81,4 @@ func PickWaiting(messages []chat.Message, waiting *chat.Waiting) bool {
 	}
 	a := messages[i].Parts[waiting.Index].Approval
 	return a != nil && a.Kind == "desktop_window" && a.Answer == "" && !a.Stopped
-}
-
-// MoveGuard tells whether a card held still long enough for a click to be
-// meant for what is under the pointer now: it moved when its position
-// changed, its size changed, or it appeared. Its zero value has a hold of
-// 0; NewMoveGuard gives the React app's 500 ms.
-type MoveGuard struct {
-	Hold    time.Duration
-	seen    bool
-	x, y    float64
-	moved   bool
-	movedAt time.Time
-}
-
-// NewMoveGuard is a guard that wants hold of stillness; 0 is 500 ms.
-func NewMoveGuard(hold time.Duration) *MoveGuard {
-	if hold == 0 {
-		hold = 500 * time.Millisecond
-	}
-	return &MoveGuard{Hold: hold}
-}
-
-// Seen records the card's position at now.
-func (g *MoveGuard) Seen(x, y float64, now time.Time) {
-	if !g.seen || g.x != x || g.y != y {
-		g.seen, g.x, g.y = true, x, y
-		g.Moved(now)
-	}
-}
-
-// Moved records a change that keeps the position, such as a resize.
-func (g *MoveGuard) Moved(now time.Time) {
-	g.moved, g.movedAt = true, now
-}
-
-// Steady tells whether the card has held still for Hold at now.
-func (g *MoveGuard) Steady(now time.Time) bool {
-	return !g.moved || now.Sub(g.movedAt) >= g.Hold
 }

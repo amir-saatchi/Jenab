@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/amir-saatchi/jenab/internal/chat"
 )
@@ -88,26 +87,4 @@ func TestPickWaitingOnlyAnOpenWindowCardStopsAutoScroll(t *testing.T) {
 			t.Errorf("case %d: got %v, want %v", n, got, c.want)
 		}
 	}
-}
-
-func TestMoveGuardAClickRightAfterTheCardMovesIsIgnored(t *testing.T) {
-	t0 := time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
-	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
-	g := NewMoveGuard(500 * time.Millisecond)
-	steady := func(at int, want bool) {
-		t.Helper()
-		if got := g.Steady(ms(at)); got != want {
-			t.Errorf("Steady(%d) = %v, want %v", at, got, want)
-		}
-	}
-	g.Seen(10, 100, ms(0)) // the card appears
-	steady(200, false)
-	steady(500, true)
-	g.Seen(10, 100, ms(900)) // same place: still steady
-	steady(900, true)
-	g.Seen(10, 40, ms(1000)) // content above pushed it up
-	steady(1300, false)
-	steady(1500, true)
-	g.Moved(ms(2000)) // it resized in place
-	steady(2100, false)
 }

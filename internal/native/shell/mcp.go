@@ -20,7 +20,14 @@ func (s *Shell) mcpCards(c *kit.Context) {
 		return
 	}
 	w := m.Waiting[0]
-	kit.Column(c.Key("mcp:"+w.ID)).Padding(12, 16, 0, 16).AlignItems(kit.Stretch).Shrink(0).Children(func() {
+	if s.mcpShown != w.ID {
+		s.mcpShown, s.mcpGuard = w.ID, kit.MoveGuard{}
+	}
+	box := kit.Column(c.Key("mcp:"+w.ID)).Padding(12, 16, 0, 16).AlignItems(kit.Stretch).Shrink(0)
+	// As on the chat's cards: what allows a write counts only on a card at
+	// rest, as when the next card takes the place of one just answered.
+	s.mcpGuard.Watch(c, box, fmt.Sprint(w.Version, w.Card, m.Answering[w.ID]), s.now)
+	box.Children(func() {
 		s.mcpCard(c, w)
 		if n := len(m.Waiting) - 1; n > 0 {
 			kit.Muted(c, fmt.Sprintf("%d more waiting", n)).Padding(6, 4, 0, 4)
@@ -76,8 +83,12 @@ func (s *Shell) mcpCard(c *kit.Context, w app.MCPApproval) {
 					v = kit.Outline
 				}
 				deny = deny || o.Grant == chat.GrantDeny
-				if kit.Disable(kit.Button(c.Key(string(o.Grant)), o.Label, v), busy).Clicked() {
+				clicked, meant := s.mcpGuard.Clicked(c, kit.Disable(kit.Button(c.Key(string(o.Grant)), o.Label, v), busy), o.Grant)
+				switch {
+				case meant, clicked && o.Grant == chat.GrantDeny:
 					m.Answer(w.ID, o.Grant)
+				case clicked:
+					s.Stores.TellOnce(kit.MoveGuardText)
 				}
 			}
 			if deny {

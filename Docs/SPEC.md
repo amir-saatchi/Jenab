@@ -1969,6 +1969,8 @@ Decided in SPIKE-023.
   - A message sent after *Stop* starts a new turn, even while the stopped turn is still closing its tool calls.
   - A write the writer has already taken finishes; one still waiting in the queue is skipped (7.3).
   - *Undo turn* covers everything in the turn, including after the new message.
+- **A message that couldn't be sent** (TASK-109) comes back to the composer of its own chat, also when another chat is open. Its text goes before what was typed since, with a blank line between; the files of both stay, and a newer quote stays. It waits while an input method composes a word, and while *Send* or *Stop* is held down.
+- **Earlier messages** load as the user scrolls to them. After a failed read only a click on *Earlier messages* tries again, until one works (TASK-109).
 - **Rewind** (TASK-018): the user can take a chat back to an earlier turn. There are no branches.
   - **Where:** on a user message that starts a turn (not one that joined a running turn), between turns only, like *Clear*: not while the chat is in a turn, has a queued message or runs *Refresh memory*.
     - *Rewind to here* keeps that turn and takes out every later one. It shows only when there is a later turn.
@@ -2287,6 +2289,10 @@ Two chat parts ask the user something and make the turn wait: the **approval car
   - If the chat isn't on screen, it gets a badge in the chat list, and a desktop notification is shown.
   - If the card is scrolled out of view, a bar above the composer shows what is waiting, with a button that scrolls to it.
   - The card stays open until the user answers or presses *Stop*. If the user writes a message instead, the card is closed as *Deny*, with the message as the note. The answer isn't recorded for websites from data, as a *Deny* would stop runs the user said nothing about. *Stop* closes it as stopped, and nothing is recorded.
+- **Only a meant click counts** (TASK-109), on every approval card, also those of other apps (8.12):
+  - A click or key that allows something counts only if the card has kept its place, its size and what it offers for 500 ms. A card that has just appeared, or whose list was just unfolded, counts as moved, and so does scrolling.
+  - A mouse press counts from its start. Enter and Space count as they go down; the repeats of a key held down choose nothing.
+  - An ignored click sends nothing and says so, one message at a time. *Deny* always works.
 - **Record:** decisions are stored in `_jenab_approvals` with what, when, the answer and who gave it, as a source (2.5): `user`, or `auto` for the Auto level. The newest decision for a target counts, so a later *Deny* revokes an *Always*. The card then shows the result, e.g. "Approved 10:14".
   - The cards for other apps' writes over MCP have their own rules for *Once* while an *Always* is in force (8.12).
 - **Turns started by the app** (8.3) wait the same way. Scheduled runs never ask: everything they need is approved when the pipeline is saved (10).
@@ -2342,7 +2348,7 @@ questions:
     multi: false
 ```
 
-- **Shape:** 1–4 questions, each with a short header and 2–4 options. An *Other* field for free text is always added. With `multi: true`, several options can be picked.
+- **Shape:** 1–4 questions, each with a short header and 2–4 options. An *Other* field for free text is always added. With `multi: true`, several options can be picked, and *Other* is sent with them. Otherwise typing in *Other* takes the option out, and choosing an option takes the text out (TASK-109).
 - **Answer:** it returns as the tool result, e.g. `{ "Currency": "EUR" }`, with any note.
 - **Waiting:** as for the approval card. A message written instead is the answer.
 - **Text:** questions and options are shown as plain text, with no links or HTML.
@@ -2448,7 +2454,7 @@ An agent can read and use one window of another app, through [agent-desktop](htt
   - **None,** or an unknown or denied app: "Pick a window for the agent to use", with all the windows unfolded. The card doesn't repeat the agent's app, which is then often a window title or a description ("text editor").
   - **No app named:** the full list.
   - The list scrolls inside the card. The answer is the window picked (a pick grant, `pick:<window id>`) or *Deny*.
-- **The card holds still:** while it waits, the chat doesn't follow new content by itself; the user can still scroll. A click on a window is ignored if the card moved or changed size in the last 500 ms. In TASK-035 an auto-scroll moved the list under a click and the wrong window was picked.
+- **The card holds still:** while it waits, the chat doesn't follow new content by itself; the user can still scroll. A click counts only on a card that has held still (8.8). In TASK-035 an auto-scroll moved the list under a click and the wrong window was picked.
 - These can't be picked: Jenab itself; terminals and shells (Windows Terminal, cmd, PowerShell, pwsh, conhost, wsl, the Run box); Registry Editor, Task Manager, Task Scheduler, the management console, Control Panel and Settings; password managers, also a browser whose title names one ("Google Password Manager"), and a tab that turns into one ends the session; the sign-in, lock, credential and UAC screens; invisible windows. Windows of programs running as administrator can't be reached anyway (UIPI).
 - Apps that run commands themselves, such as the Claude desktop app, VS Code or Cursor, are left to the user's pick (decided 2026-11-05).
 - **Lock:** the session is locked to the window's id and agent-desktop's process instance, not the window owner's process (a UWP app's frame belongs to ApplicationFrameHost). Every command names the window. When the window closes, the app restarts or agent-desktop no longer lists the window, the session ends and the agent must ask again. An action can do this: Calculator's *Keep on top* turns it into an overlay that agent-desktop doesn't list.
